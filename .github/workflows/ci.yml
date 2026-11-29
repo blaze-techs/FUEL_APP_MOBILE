@@ -36,19 +36,32 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           if [ -z "${BASE_SHA:-}" ]; then
-            git fetch --no-tags origin main
-            BASE_SHA=$(git merge-base origin/main "$HEAD_SHA")
-          else
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git fetch --no-tags origin main || true
+            BASE_SHA=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || true)
           fi
-          changed_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'src/**/*.ts' 'src/**/*.tsx')
+          # A shallow checkout has no merge base with main, and `bash -e` would abort
+          # the step there without having examined a single file. Fall back to
+          # checking every tracked source file instead.
+          if [ -n "${BASE_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            have_base=1
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" >/dev/null 2>&1 || true
+            changed_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'src/**/*.ts' 'src/**/*.tsx')
+          else
+            echo "::notice::No merge base with main available; checking every tracked source file."
+            # An empty BASE_SHA must NOT reach the comparison below: `git cat-file
+            # -e ":path"` resolves against the index, which would compare a file
+            # with itself and let an unformatted file pass silently.
+            have_base=0
+            BASE_SHA=""
+            changed_files=$(git ls-files 'src/**/*.ts' 'src/**/*.tsx')
+          fi
           for file in $changed_files; do
             [ -f "$file" ] || continue
             if npx prettier --check "$file" >/dev/null 2>&1; then
               echo "Prettier passed: $file"
               continue
             fi
-            if git cat-file -e "$BASE_SHA:$file" 2>/dev/null; then
+            if [ "$have_base" = "1" ] && git cat-file -e "$BASE_SHA:$file" 2>/dev/null; then
               suffix="${file##*.}"
               base_file="${file%.*}.prettier-base-$.$suffix"
               git show "$BASE_SHA:$file" > "$base_file"
