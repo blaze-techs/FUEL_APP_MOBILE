@@ -197,10 +197,11 @@ export default function SalesFormatGenerator(props: Props) {
           ? topLitres - bottomLitres
           : null;
       const counterCheck =
-        salesKsh !== null && salesLitres !== null &&
-        (salesKsh < 0 || salesLitres < 0)
-          ? "BACKWARD COUNTER — closing is below opening"
-          : "OK";
+        salesKsh === null || salesLitres === null
+          ? "UNVERIFIED — missing counter"
+          : salesKsh < 0 || salesLitres < 0
+            ? "BACKWARD COUNTER — closing is below opening"
+            : "OK";
 
       if (nozzle.fuel === "PETROL" && salesKsh !== null && salesLitres !== null) {
         petrolKsh += salesKsh;
@@ -255,14 +256,14 @@ export default function SalesFormatGenerator(props: Props) {
       `*${dateLabel(props.date)} ${props.shift}*`,
       `Petrol: ${props.currencySymbol} ${money(petrolKsh)}`,
       `Diesel: ${props.currencySymbol} ${money(dieselKsh)}`,
-      `Total sales - ${props.currencySymbol} ${money(totalSales)}`,
+      `${verifiedNozzles === 6 ? "Total sales" : "Total sales (PARTIAL — missing nozzle readings)"} - ${props.currencySymbol} ${money(totalSales)}`,
       `Till - ${props.currencySymbol} ${money(props.till)}`,
       ...props.expenses.map(
         (expense) =>
           `${expense.desc || expense.name || "Unlabelled expense"} - ${props.currencySymbol} ${money(Number(expense.amount || 0))}`,
       ),
       `Total expenses - ${props.currencySymbol} ${money(totalExpenses)}`,
-      `Cash - ${props.currencySymbol} ${money(cash)}`,
+      `${verifiedNozzles === 6 ? "Cash" : "Cash (PARTIAL — verify missing nozzle readings)"} - ${props.currencySymbol} ${money(cash)}`,
     ];
 
     const previousPetrolDip = positiveValue(previous?.pmsTankClosing);
