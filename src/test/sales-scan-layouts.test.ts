@@ -175,3 +175,36 @@ PUMP   OPENING KSH   CLOSING KSH   OPENING LTR   CLOSING LTR
     expect(result.pumps[0].openingReading).toBe(1234567);
   });
 });
+
+describe("single-space OCR output", () => {
+  // Tesseract collapses a table to single spaces. The reader must not depend on
+  // the column padding a human wrote.
+  it("reads a row-per-pump table with no column padding", () => {
+    const sheet = `PUMP OPENING KSH CLOSING KSH OPENING LTR CLOSING LTR SALES KSH
+1 1234567 1240000 45678 45890 5433
+2 2345678 2350000 56789 56875 4322`;
+    const result = extractSalesSheetFromText(sheet);
+    expect(result.pumps).toHaveLength(2);
+    expect(result.pumps[0]).toMatchObject({
+      openingReading: 1234567,
+      closingReading: 1240000,
+      openingLitres: 45678,
+      closingLitres: 45890,
+      salesAmount: 5433,
+    });
+  });
+
+  it("reads a column-per-pump table with no column padding", () => {
+    const sheet = `PUMP 1 PUMP 2
+OPENING KSH 1234567 2345678
+CLOSING KSH 1240000 2350000
+OPENING LTR 45678 56789
+CLOSING LTR 45890 56875`;
+    const result = extractSalesSheetFromText(sheet);
+    expect(result.pumps).toHaveLength(2);
+    expect(result.pumps[1]).toMatchObject({
+      openingReading: 2345678,
+      closingReading: 2350000,
+    });
+  });
+});

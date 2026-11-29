@@ -370,6 +370,17 @@ function splitCells(line: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * OCR frequently collapses a table to single spaces, which the strict splitter
+ * cannot see. Header detection must keep multi-word cells intact, so only data
+ * rows fall back to whitespace tokens.
+ */
+function rowCells(line: string): string[] {
+  const strict = splitCells(line);
+  if (strict.length >= 2) return strict;
+  return line.trim().split(/\s+/).filter(Boolean);
+}
+
 function classifyHeaderCell(cell: string): SheetColumn {
   const text = cell.toLowerCase();
   const litres = /\b(l|ltr|lt|ltrs|litre|liter|litres|liters)\b/.test(text);
@@ -394,9 +405,29 @@ function classifyHeaderCell(cell: string): SheetColumn {
   return "unknown";
 }
 
+/**
+ * Rebuild header cells from single-space OCR output, e.g.
+ * "PUMP OPENING KSH CLOSING KSH" -> ["PUMP", "OPENING KSH", "CLOSING KSH"].
+ * A counter word starts a cell and the unit that follows it belongs to it.
+ */
+function groupHeaderTokens(line: string): string[] {
+  const starters =
+    /^(pump|pmp|nozzle|dispenser|hose|opening|open|closing|close|sales?|sold|total|start|end)$/i;
+  const units =
+    /^(ksh|kshs|sh|shs|kes|amount|amt|value|val|l|ltr|lt|litre|liter|litres|liters)$/i;
+  const cells: string[] = [];
+  for (const token of line.split(/\s+/).filter(Boolean)) {
+    if (!cells.length || starters.test(token)) cells.push(token);
+    else if (units.test(token)) cells[cells.length - 1] += ` ${token}`;
+    else cells.push(token);
+  }
+  return cells;
+}
+
 /** Recognise a header row: at least two counter columns and no readings on it. */
 function parseHeaderRow(line: string): SheetColumn[] | null {
-  const cells = splitCells(line);
+  const strict = splitCells(line);
+  const cells = strict.length >= 3 ? strict : groupHeaderTokens(line.trim());
   if (cells.length < 3) return null;
   const kinds = cells.map(classifyHeaderCell);
   const counters = kinds.filter(
@@ -492,7 +523,7 @@ function extractTabularPumps(
       continue;
     }
     if (!columns) continue;
-    const cells = splitCells(line);
+    const cells = rowCells(line);
     if (cells.length < 2) continue;
     const hasName = /^(?:[a-z]{1,6}[\s-]?\d{1,3}|\d{1,3})$/i.test(cells[0]);
     if (!hasName) continue;
@@ -501,9 +532,12 @@ function extractTabularPumps(
     // The header wins when it lines up; otherwise fall back to the positional
     // order so a sheet with merged or missing header cells still reads.
     const counterColumns = columns.filter((kind) => kind !== "pump");
+    // A trailing column is often left blank on the sheet, so a short row maps
+    // to the leading columns. Only an over-long row falls back to the
+    // positional order, which means the header did not line up at all.
     const usable =
-      counterColumns.length === values.length
-        ? counterColumns
+      values.length <= counterColumns.length
+        ? counterColumns.slice(0, values.length)
         : values.length >= 6
           ? POSITIONAL_SIX
           : POSITIONAL_FOUR;
@@ -530,11 +564,12 @@ function extractTransposedPumps(
 ): Set<number> {
   const consumed = new Set<number>();
   for (let i = 0; i < lines.length; i++) {
-    const cells = splitCells(lines[i]);
-    const ids = cells
-      .map((cell) => cell.match(/^(?:pump|pmp|nozzle|p)\s*[-#]?\s*(\d{1,3})$/i))
-      .filter(Boolean)
-      .map((match) => `PUMP-${match![1]}`);
+    // Pump headings, however the OCR spaced them: "PUMP 1", "Pump1", "P-1".
+    const ids = (
+      lines[i].match(/(?:pump|pmp|nozzle)\s*[-#]?\s*\d{1,3}/gi) || []
+    )
+      .map((match) => match.match(/(\d{1,3})/)![1])
+      .map((id) => `PUMP-${id}`);
     if (ids.length < 2) continue;
     const readings = ids.map(() => ({
       openingKsh: 0,
@@ -544,9 +579,9 @@ function extractTransposedPumps(
     }));
     consumed.add(i);
     for (let j = i + 1; j < lines.length; j++) {
-      const cellsInner = splitCells(lines[j]);
-      if (cellsInner.length < 2) break;
-      const kind = classifyHeaderCell(cellsInner[0]);
+      const kind = classifyHeaderCell(
+        lines[j].replace(/[\d.,]+/g, " ").trim() || lines[j],
+      );
       if (
         kind !== "openingKsh" &&
         kind !== "closingKsh" &&
@@ -554,7 +589,7 @@ function extractTransposedPumps(
         kind !== "closingL"
       )
         break;
-      const values = numericValues(cellsInner.slice(1).join(" "));
+      const values = numericValues(lines[j]);
       if (values.length !== ids.length) break;
       values.forEach((value, index) => {
         readings[index][kind] = value;
