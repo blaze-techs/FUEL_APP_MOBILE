@@ -16,10 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
       - name: Format SalesFormatGenerator
-        run: npx prettier --write src/react-app/components/SalesFormatGenerator.tsx
+        run: npx --yes prettier@3.7.4 --write src/react-app/components/SalesFormatGenerator.tsx
       - name: Emit formatted source
         run: |
           echo FORMAT_BEGIN
