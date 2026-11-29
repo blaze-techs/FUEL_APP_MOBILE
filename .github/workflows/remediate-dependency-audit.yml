@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - fix/production-dependency-audit
+  pull_request:
+    branches:
+      - feat/sales-photo-format-generation
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: write
@@ -15,12 +19,13 @@ concurrency:
 
 jobs:
   refresh-and-verify:
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    if: "!contains(github.event.head_commit.message || github.event.pull_request.head.sha, '[skip ci]')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout remediation branch
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
           fetch-depth: 0
       - name: Set up Node.js 22
         uses: actions/setup-node@v7
@@ -42,7 +47,7 @@ jobs:
           npm run build
       - name: Commit verified lockfile
         env:
-          BRANCH: ${{ github.ref_name }}
+          BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
