@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Explicitly authorize deployment to Vercel and Cloudflare production'
+        required: true
+        type: boolean
+        default: false
 
 env:
   NODE_VERSION: '22'
@@ -11,13 +17,71 @@ env:
 
 concurrency:
   group: fuelpro-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Production preflight (Node 22, lint, types, tests, build)
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Verify Node runtime
+        run: node -e 'if (process.versions.node.split(".")[0] !== "22") process.exit(1); console.log(process.version)'
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npm run check
+      - name: Unit tests
+        run: npm run test
+      - name: Production build
+        run: npm run build:static
+      - name: Verify changed TypeScript formatting
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA:-}" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            BASE_SHA=$(git rev-parse HEAD^)
+          fi
+          changed_files=$(git diff --name-only "$BASE_SHA" HEAD -- 'src/**/*.ts' 'src/**/*.tsx')
+          for file in $changed_files; do
+            [ -f "$file" ] || continue
+            npx --no-install prettier --check "$file"
+          done
+
+  dependency-audit:
+    name: Production dependency security audit
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    needs: [preflight, dependency-audit]
     permissions:
       contents: write
     steps:
@@ -33,12 +97,13 @@ jobs:
   deploy-vercel:
     name: Deploy to Vercel Production
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [preflight, dependency-audit]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -54,17 +119,19 @@ jobs:
             exit 1
           fi
           npx --yes vercel@latest deploy --prod --yes --token="$VERCEL_TOKEN" \
+            --build-env GITHUB_SHA="$GITHUB_SHA" \
             --build-env VERCEL_GIT_COMMIT_SHA="$GITHUB_SHA"
 
   deploy-cloudflare:
     name: Deploy to Cloudflare Pages
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [preflight, dependency-audit]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -88,11 +155,79 @@ jobs:
           fi
           npx wrangler pages deploy dist --project-name=fuel-app-mobile --branch=main
 
+  deploy-cloudflare-worker:
+    name: Deploy Cloudflare Worker production service
+    runs-on: ubuntu-latest
+    needs: [preflight, dependency-audit]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+      - name: Enforce Cloudflare Worker production branch, Node 22 and deploy command
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Cloudflare credentials are missing. Store a newly rotated user-owned API token in CLOUDFLARE and the account ID in CLOUDFLARE_ACCOUNT_ID."
+            exit 1
+          fi
+          scripts=$(curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          worker_tag=$(printf '%s' "$scripts" | jq -er '.result[] | select(.id == "fuelappmobile") | .tag')
+          payload=$(jq -n '{
+            git_repository: {branch: "main"},
+            production_settings: {
+              build_command: "npm run build",
+              deploy_command: "npx wrangler deploy",
+              environment_variables: {
+                NODE_VERSION: {value: "22", is_secret: false}
+              }
+            },
+            previews_enabled: true,
+            previews_base_config: {
+              build_command: "npm run build",
+              deploy_command: "npx wrangler preview",
+              environment_variables: {
+                NODE_VERSION: {value: "22", is_secret: false}
+              }
+            }
+          }')
+          response=$(curl -sS -X PATCH "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/builds/workers/$worker_tag" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "$payload")
+          if ! printf '%s' "$response" | jq -e '.success == true' >/dev/null; then
+            echo "::error::Could not enforce Cloudflare Worker build settings. The CLOUDFLARE token must be user-owned and include Workers Builds Configuration: Edit and Workers Scripts: Read, in addition to deployment permissions."
+            printf '%s' "$response" | jq -r '.errors[]?.message // empty'
+            exit 1
+          fi
+          echo "Cloudflare Worker production branch is main; production deploy command is wrangler deploy; Node.js is pinned to 22; branch previews are isolated."
+      - name: Deploy Worker and static assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Cloudflare credentials are missing. Rotate the exposed token and save the replacement as CLOUDFLARE; set CLOUDFLARE_ACCOUNT_ID."
+            exit 1
+          fi
+          npx --no-install wrangler deploy
+
   verify-deploy:
     name: Verify exact commit on production
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [release, deploy-cloudflare, deploy-vercel]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    needs: [release, deploy-cloudflare, deploy-cloudflare-worker, deploy-vercel]
     steps:
       - name: Verify Vercel HTTP and exact commit
         run: |
@@ -103,7 +238,16 @@ jobs:
           actual=$(curl -fsS https://fuel-app-mobile.vercel.app/version.json | python -c 'import json,sys; print(json.load(sys.stdin)["version"])')
           echo "vercel version -> $actual"
           test "$actual" = "${GITHUB_SHA}"
-      - name: Verify Cloudflare HTTP and exact commit
+      - name: Verify Cloudflare Worker HTTP and exact commit
+        run: |
+          set -euo pipefail
+          code=$(curl -fsS -o /dev/null -w "%{http_code}" https://fuelappmobile.leonibuyanawose.workers.dev/)
+          echo "workers.dev -> HTTP $code"
+          test "$code" = "200"
+          actual=$(curl -fsS https://fuelappmobile.leonibuyanawose.workers.dev/version.json | python -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          echo "Worker version -> $actual"
+          test "$actual" = "${GITHUB_SHA}"
+      - name: Verify Cloudflare Pages HTTP and exact commit
         run: |
           set -euo pipefail
           code=$(curl -fsS -o /dev/null -w "%{http_code}" https://fuel-app-mobile.pages.dev/)

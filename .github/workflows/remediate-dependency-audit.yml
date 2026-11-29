@@ -1,0 +1,78 @@
+name: Remediate production dependency audit
+
+on:
+  push:
+    branches:
+      - fix/production-dependency-audit
+  pull_request:
+    branches:
+      - feat/sales-photo-format-generation
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: fuelpro-dependency-audit-remediation
+  cancel-in-progress: false
+
+jobs:
+  refresh-and-verify:
+    # GitHub honours [skip ci] on push events only, so check the push message and
+    # let pull_request events through. The commit step below is a no-op once the
+    # lockfile is current, which is what keeps this job from looping.
+    if: github.event_name == 'pull_request' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout remediation branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          fetch-depth: 0
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Regenerate lockfile with explicit safe dependency resolutions
+        run: npm install --package-lock-only --ignore-scripts --no-audit
+      - name: Apply non-breaking npm lockfile remediations
+        # `npm audit fix` exits non-zero whenever ANY finding remains, even when it
+        # applied everything it safely could. That is not a failure: the enforced
+        # threshold is the production audit below. Failing here is what stopped this
+        # workflow before it ever installed or tested the resulting dependency tree.
+        run: |
+          npm audit fix --package-lock-only --ignore-scripts || true
+          echo "::notice::Non-breaking fixes applied where available; remaining findings are reported below."
+      - name: Install exact locked dependency tree
+        run: npm ci --ignore-scripts
+      - name: Report full dependency audit
+        # Informational only. Dev/build tooling advisories are tracked, but they are
+        # not shipped to production and must not block a release.
+        run: |
+          npm audit || true
+          echo "::notice::Full-tree audit is informational; the production gate is the next step."
+      - name: Enforce production dependency security threshold
+        run: npm audit --omit=dev --audit-level=high
+      - name: Verify TypeScript, unit tests, and production build
+        run: |
+          npm run check
+          npm test
+          npm run build
+      - name: Commit verified lockfile
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- package-lock.json; then
+            echo "package-lock.json is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "fix: regenerate secure production dependency lockfile [skip ci]"
+          git push origin "HEAD:$BRANCH"
+          gh workflow run ci.yml --ref "$BRANCH"
