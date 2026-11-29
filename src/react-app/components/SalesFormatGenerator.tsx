@@ -376,7 +376,8 @@ export default function SalesFormatGenerator(props: Props) {
           <h3 className="text-lg font-bold">Generate Shift Formats</h3>
           <p className="text-xs text-gray-500">
             Generate from reviewed photo extraction or the current shift form
-            for {dateLabel(props.date)} — {props.shift} Shift. Slot numbering follows fuel arrays, not a verified physical nozzle map.
+            for {dateLabel(props.date)} — {props.shift} Shift. Slot numbering
+            follows fuel arrays, not a verified physical nozzle map.
           </p>
         </div>
       </div>
@@ -413,7 +414,9 @@ export default function SalesFormatGenerator(props: Props) {
       </div>
 
       <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-        Physical nozzle numbering is not yet linked to a verified station layout. Treat the numbered entries as logical pump slots until the station mapping is confirmed.
+        Physical nozzle numbering is not yet linked to a verified station
+        layout. Treat the numbered entries as logical pump slots until the
+        station mapping is confirmed.
       </p>
 
       {!props.previousShiftRecord && (
