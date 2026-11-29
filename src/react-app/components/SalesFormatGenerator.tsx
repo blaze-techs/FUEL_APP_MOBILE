@@ -102,7 +102,7 @@ export default function SalesFormatGenerator(props: Props) {
         `- Bottom - ${bottomK === null ? "MISSING" : money(bottomK)} - ${bottomL === null ? "MISSING" : number(bottomL)}`,
         `- _Ksh Sales - ${salesK === null ? "UNVERIFIED" : money(salesK)}_`,
         `- _Litres - ${salesL === null ? "UNVERIFIED" : number(salesL)}_`,
-        `- Price check - ${salesL && salesL > 0 && salesK !== null ? `${money(salesK)} / ${number(salesL)} = ${money(salesK / salesL)}; station price ${money(spec.price)}; difference ${money(salesK / salesL - spec.price)} / L` : "Not available"}`,
+        `- Price check - ${salesL && salesL > 0 && salesK !== null ? `${money(salesK)} / ${number(salesL)} = ${money(salesK / salesL)}; station price ${spec.price > 0 ? money(spec.price) : "UNAVAILABLE"}; difference ${spec.price > 0 ? money(salesK / salesL - spec.price) : "UNAVAILABLE"} / L` : "Not available"}`,
         ...(hasCurrent && topK === bottomK && topL === bottomL ? ["- No sale - Opening = Closing"] : []),
         `- Continuity - ${continuity}`,
       );
@@ -117,6 +117,7 @@ export default function SalesFormatGenerator(props: Props) {
       `\n_PETROL TOTAL - ${money(petrolKsh)} / ${number(petrolLitres)} L_`,
       `_DIESEL TOTAL - ${money(dieselKsh)} / ${number(dieselLitres)} L_`,
       `_GRAND TOTAL - ${money(petrolKsh + dieselKsh)} / ${number(petrolLitres + dieselLitres)} L_`,
+      `\\nNozzle readings verified: ${verifiedNozzles}/6. Totals are partial if fewer than six nozzles are verified.`,
       `\nDeepstick verification (previous shift: ${props.previousShiftLabel})`,
       `Petrol: previous closing ${prevPetrolDip === null ? "UNAVAILABLE" : number(prevPetrolDip)} L; current closing ${currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(petrolLitres)}; variance ${petrolDipSold === null ? "UNVERIFIED" : number(petrolLitres - petrolDipSold) + " L"}`,
       `Diesel: previous closing ${prevDieselDip === null ? "UNAVAILABLE" : number(prevDieselDip)} L; current closing ${currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(dieselLitres)}; variance ${dieselDipSold === null ? "UNVERIFIED" : number(dieselLitres - dieselDipSold) + " L"}`,
