@@ -547,9 +547,10 @@ export default function ImageCropper({
       {/* Canvas Container */}
       <div
         ref={canvasContainerRef}
-        className="grid min-h-0 min-w-0 w-full place-items-center overflow-hidden bg-gray-950 p-2 sm:p-4"
+        className="min-h-0 min-w-0 w-full overflow-auto bg-gray-950 p-2 sm:p-4"
       >
-        {image ? (
+        <div className="grid min-h-full min-w-full place-items-center">
+          {image ? (
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -567,7 +568,8 @@ export default function ImageCropper({
             <div className="animate-spin w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full mx-auto mb-2"></div>
             <p>Loading image...</p>
           </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Tools */}
