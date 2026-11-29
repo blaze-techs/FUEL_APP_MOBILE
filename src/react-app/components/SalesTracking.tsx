@@ -2315,8 +2315,6 @@ export default function SalesTracking() {
         )}
         expenses={state.expenses || []}
         till={state.tillPayment || 0}
-        petrolPrice={priceForType("petrol")}
-        dieselPrice={priceForType("diesel")}
         petrolDeepstickClosing={state.pmsTankClosing || 0}
         dieselDeepstickClosing={state.agoTankClosing || 0}
         previousShiftRecord={continuitySourceRecord || null}
