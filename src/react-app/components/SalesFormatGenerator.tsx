@@ -171,7 +171,8 @@ export default function SalesFormatGenerator(props: Props) {
     let continuousNozzles = 0;
 
     const nozzleLines = [
-      `_${props.date.split("-").reverse().join("/")} ${props.shift} - 6 nozzles_`,
+      `_${props.date.split("-").reverse().join("/")} ${props.shift} - 6 configured pump slots_`,
+      "_Mapping notice: slot numbers below are generated from the Petrol/Diesel pump arrays; physical nozzle numbering has not been verified against this station's layout._",
     ];
 
     for (const nozzle of nozzleSpecs) {
@@ -277,7 +278,7 @@ export default function SalesFormatGenerator(props: Props) {
           : "Not available";
 
       nozzleLines.push(
-        `\n_${nozzle.no}. ${nozzle.fuel}_`,
+        `\n_Slot ${nozzle.no} — ${nozzle.fuel}_`,
         `- Top - ${topKsh === null ? "MISSING" : money(topKsh)} - ${topLitres === null ? "MISSING" : number(topLitres)}`,
         `- Bottom - ${bottomKsh === null ? "MISSING" : money(bottomKsh)} - ${bottomLitres === null ? "MISSING" : number(bottomLitres)}`,
         `- _Ksh Sales - ${salesKsh === null ? "UNVERIFIED" : money(salesKsh)}_`,
@@ -375,7 +376,7 @@ export default function SalesFormatGenerator(props: Props) {
           <h3 className="text-lg font-bold">Generate Shift Formats</h3>
           <p className="text-xs text-gray-500">
             Generate from reviewed photo extraction or the current shift form
-            for {dateLabel(props.date)} — {props.shift} Shift.
+            for {dateLabel(props.date)} — {props.shift} Shift. Slot numbering follows fuel arrays, not a verified physical nozzle map.
           </p>
         </div>
       </div>
@@ -410,6 +411,10 @@ export default function SalesFormatGenerator(props: Props) {
           <Download size={15} /> Download TXT
         </button>
       </div>
+
+      <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+        Physical nozzle numbering is not yet linked to a verified station layout. Treat the numbered entries as logical pump slots until the station mapping is confirmed.
+      </p>
 
       {!props.previousShiftRecord && (
         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
