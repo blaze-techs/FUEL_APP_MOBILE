@@ -188,14 +188,19 @@ export default function SalesFormatGenerator(props: Props) {
           ? "CONTINUOUS"
           : `DISCONTINUITY — Ksh difference ${money(kshDifference || 0)}; litres difference ${number(litresDifference || 0)}`;
 
-      const salesKsh = hasCurrent
-        ? numericValue(current?.salesKsh) ??
-          Math.abs((topKsh || 0) - (bottomKsh || 0))
-        : null;
-      const salesLitres = hasCurrent
-        ? numericValue(current?.salesL) ??
-          Math.abs((topLitres || 0) - (bottomLitres || 0))
-        : null;
+      const salesKsh =
+        hasCurrent && topKsh !== null && bottomKsh !== null
+          ? topKsh - bottomKsh
+          : null;
+      const salesLitres =
+        hasCurrent && topLitres !== null && bottomLitres !== null
+          ? topLitres - bottomLitres
+          : null;
+      const counterCheck =
+        salesKsh !== null && salesLitres !== null &&
+        (salesKsh < 0 || salesLitres < 0)
+          ? "BACKWARD COUNTER — closing is below opening"
+          : "OK";
 
       if (nozzle.fuel === "PETROL" && salesKsh !== null && salesLitres !== null) {
         petrolKsh += salesKsh;
@@ -229,6 +234,7 @@ export default function SalesFormatGenerator(props: Props) {
         `- _Ksh Sales - ${salesKsh === null ? "UNVERIFIED" : money(salesKsh)}_`,
         `- _Litres - ${salesLitres === null ? "UNVERIFIED" : number(salesLitres)}_`,
         `- Price check - ${priceCheck}`,
+        `- Counter check - ${counterCheck}`,
         ...(hasCurrent &&
         topKsh === bottomKsh &&
         topLitres === bottomLitres
