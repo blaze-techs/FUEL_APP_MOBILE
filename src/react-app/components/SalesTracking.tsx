@@ -577,20 +577,71 @@ export default function SalesTracking() {
     }
   };
 
+  // Batch OCR for shift records photographed across multiple pages.
+  const handleMultipleImageFiles = async (files: File[]) => {
+    setScanStep("analyzing");
+    setScanError(null);
+    setScanSuggestion(null);
+    setScanResult(null);
+    setEditableResult(null);
+    setScanProgress(0);
+    setShowScanPanel(true);
+    try {
+      const pages: ScanResultData[] = [];
+      for (const file of files) pages.push(await extractScanData(file));
+      const pumpRows = new Map<string, ExtractedPump>();
+      for (const page of pages) {
+        for (const pump of page.pumps || []) {
+          const key = [pump.name, pump.fuelType, pump.openingReading, pump.openingLitres].join("|");
+          pumpRows.set(key, pump);
+        }
+      }
+      const merged: ScanResultData = {
+        date: pages.find((page) => page.date)?.date,
+        shift: pages.find((page) => page.shift)?.shift,
+        pumps: Array.from(pumpRows.values()),
+        expenses: pages.flatMap((page) => page.expenses || []),
+        totalSales: pages.find((page) => page.totalSales != null)?.totalSales,
+        tillAmount: pages.find((page) => page.tillAmount != null)?.tillAmount,
+        cashAmount: pages.find((page) => page.cashAmount != null)?.cashAmount,
+        fuelPricing: Object.assign({}, ...pages.map((page) => page.fuelPricing || {})),
+        tanks: pages.flatMap((page) => page.tanks || []),
+        otherDetails: pages.flatMap((page) => page.otherDetails || []),
+        confidence: pages.every((page) => page.confidence === "high") ? "high" : pages.some((page) => page.confidence === "medium") ? "medium" : "low",
+        additionalNotes: [
+          `Combined OCR from ${files.length} images: ${files.map((file) => file.name).join(", ")}.`,
+          ...pages.map((page) => page.additionalNotes || "").filter(Boolean),
+          "Review every merged field before applying. Expense rows are retained individually; matching pump rows with identical opening counters are collapsed.",
+        ].join(" "),
+      };
+      setScanResult(merged);
+      setEditableResult(JSON.parse(JSON.stringify(merged)));
+      setScanStep("review");
+    } catch (error: any) {
+      setScanError(error?.message || "Could not analyze the selected images.");
+      setScanSuggestion("Try clearer photos or process each page separately.");
+      setScanStep("error");
+    } finally {
+      setScanProgress(0);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setShowScanPanel(true);
-      if (
-        /\.xlsx?$/i.test(file.name) ||
-        /spreadsheetml|ms-excel/i.test(file.type)
-      ) {
-        void handleExcelWorkbook(file);
-      } else if (file.type.startsWith("image/")) {
-        setPendingFile(file);
-        setShowCropper(true);
-      } else {
-        handleScanDocument(file);
+    const files = Array.from(e.target.files || []);
+    if (files.length > 1 && files.every((file) => file.type.startsWith("image/"))) {
+      void handleMultipleImageFiles(files);
+    } else {
+      const file = files[0];
+      if (file) {
+        setShowScanPanel(true);
+        if (/\\.xlsx?$/i.test(file.name) || /spreadsheetml|ms-excel/i.test(file.type)) {
+          void handleExcelWorkbook(file);
+        } else if (file.type.startsWith("image/")) {
+          setPendingFile(file);
+          setShowCropper(true);
+        } else {
+          handleScanDocument(file);
+        }
       }
     }
     e.target.value = "";
@@ -2189,6 +2240,7 @@ export default function SalesTracking() {
         ref={fileInputRef}
         onChange={handleFileChange}
         accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+        multiple
         className="hidden"
       />
 
