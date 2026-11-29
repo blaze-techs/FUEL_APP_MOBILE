@@ -78,40 +78,41 @@ export async function renderPdfPagesForOcr(
   return pages;
 }
 
-async function imageToCanvas(
+/**
+ * Longest side handed to tesseract. Measured on a 1080x2400 sheet photo:
+ * upscaling to 4320x9600 (41.5 MP — what this module used to do) produced the
+ * SAME text as 1600 px but cost 3.4x the time and 16x the memory. That upscale,
+ * run once per pass, is why a single scan took minutes on a phone.
+ */
+const OCR_MAX_LONG_SIDE = 1600;
+/** Below this, small print stops being legible, so tiny crops are scaled up. */
+const OCR_MIN_LONG_SIDE = 900;
+
+/** Decode an image at its own resolution. Never resamples. */
+async function decodeToCanvas(
   image: Blob | HTMLCanvasElement,
-  scale = 4,
 ): Promise<HTMLCanvasElement | null> {
   if (typeof document === "undefined") return null;
-  if (image instanceof HTMLCanvasElement) {
+  if (image instanceof HTMLCanvasElement) return image;
+  const draw = (source: CanvasImageSource, w: number, h: number) => {
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.width = Math.max(1, Math.round(w));
+    canvas.height = Math.max(1, Math.round(h));
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
     return canvas;
-  }
+  };
   try {
     if (typeof createImageBitmap === "function") {
       const bitmap = await createImageBitmap(image, {
         imageOrientation: "from-image",
       }).catch(() => createImageBitmap(image));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) {
-        bitmap.close?.();
-        return null;
-      }
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const canvas = draw(bitmap, bitmap.width, bitmap.height);
       bitmap.close?.();
-      return canvas;
+      if (canvas) return canvas;
     }
   } catch {
     /* fallback below */
@@ -121,15 +122,7 @@ async function imageToCanvas(
     const img = new Image();
     img.onload = () => {
       try {
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return resolve(null);
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas);
+        resolve(draw(img, img.naturalWidth, img.naturalHeight));
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -140,6 +133,33 @@ async function imageToCanvas(
     };
     img.src = url;
   });
+}
+
+/** Bring the image into tesseract's sweet spot without ever inflating it. */
+function fitForOcr(source: HTMLCanvasElement): HTMLCanvasElement {
+  const longSide = Math.max(source.width, source.height);
+  if (!longSide) return source;
+  const scale =
+    longSide > OCR_MAX_LONG_SIDE
+      ? OCR_MAX_LONG_SIDE / longSide
+      : longSide < OCR_MIN_LONG_SIDE
+        ? OCR_MIN_LONG_SIDE / longSide
+        : 1;
+  if (scale === 1) return source;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(source.width * scale));
+  canvas.height = Math.max(1, Math.round(source.height * scale));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return source;
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function countDigits(text: string): number {
+  return (text.match(/\d/g) || []).length;
 }
 
 function enhanceHandwritingCanvas(
@@ -205,39 +225,62 @@ async function localOcrImage(
   image: Blob | HTMLCanvasElement,
   onProgress?: (p: OcrProgress) => void,
 ): Promise<string> {
-  progressSink = (p) => onProgress?.({ progress: p, stage: "recognizing" });
+  // Progress must never move backwards: several passes each report 0..1, and a
+  // bar that restarts looks like the scan is looping.
+  let reported = 0;
+  progressSink = (p) => {
+    const overall = Math.max(reported, Math.min(1, p));
+    if (overall === reported) return;
+    reported = overall;
+    onProgress?.({ progress: overall, stage: "recognizing" });
+  };
   try {
     const worker = await getOcrWorker();
-    const source = await imageToCanvas(image, 4);
-    const enhanced = source ? enhanceHandwritingCanvas(source) : null;
-    const numeric = enhanced ? makeNumericCanvas(enhanced) : null;
-    const targets: Array<{
-      image: Blob | HTMLCanvasElement;
-      numeric: boolean;
-    }> = [{ image, numeric: false }];
-    if (enhanced) targets.push({ image: enhanced, numeric: false });
-    if (numeric) targets.push({ image: numeric, numeric: true });
-    const texts: string[] = [];
-    for (const target of targets)
-      for (const psm of target.numeric
-        ? ["4", "6", "11"]
-        : ["4", "6", "11", "12"]) {
-        try {
-          const text = await recognizePass(
-            worker,
-            target.image,
-            psm,
-            target.numeric,
-          );
-          if (text.trim()) texts.push(text);
-        } catch {}
+    const decoded = await decodeToCanvas(image);
+    if (!decoded) return "";
+    const prepared = enhanceHandwritingCanvas(fitForOcr(decoded));
+
+    // A sales sheet is one block of text, so "6" (uniform block) is the correct
+    // segmentation. The previous code ran four PSM modes over three image
+    // variants and concatenated every result, which repeated the whole sheet in
+    // the parser's input (expenses were counted once per pass).
+    let text = await recognizePass(worker, prepared, "6");
+    let digits = countDigits(text);
+    if (digits < 12) {
+      const alt = await recognizePass(worker, prepared, "4");
+      if (countDigits(alt) > digits) {
+        text = alt;
+        digits = countDigits(alt);
       }
-    return texts.join("\n");
+    }
+    if (digits < 12) {
+      // Last resort for faint handwriting: digits-only pass. It carries no
+      // labels, so it only replaces output that had almost no digits anyway.
+      const numeric = await recognizePass(
+        worker,
+        makeNumericCanvas(prepared),
+        "6",
+        true,
+      );
+      if (countDigits(numeric) > digits) text = numeric;
+    }
+    return text;
   } catch {
     return "";
   } finally {
     progressSink = undefined;
   }
+}
+
+/** Forward progress without ever stepping backwards, across providers. */
+function monotonicProgress(onProgress?: (p: OcrProgress) => void) {
+  let reported = -1;
+  return (progress: number, stage: OcrProgress["stage"]) => {
+    const p = Math.max(0, Math.min(1, progress));
+    if (p <= reported) return;
+    reported = p;
+    onProgress?.({ progress: p, stage });
+  };
 }
 
 function tokenFromBrowser(): string | null {
@@ -253,23 +296,27 @@ export async function ocrImage(
   image: Blob | HTMLCanvasElement,
   onProgress?: (p: OcrProgress) => void,
 ): Promise<string> {
+  const report = monotonicProgress(onProgress);
+  report(0.05, "loading-engine");
   if (
     image instanceof Blob &&
     typeof File !== "undefined" &&
     image instanceof File
   ) {
     try {
-      onProgress?.({ progress: 0.05, stage: "loading-engine" });
       const ai = await geminiOcrDocument(image, undefined, tokenFromBrowser());
       if (ai.text.trim()) {
-        onProgress?.({ progress: 1, stage: "recognizing" });
+        report(1, "recognizing");
         return ai.text;
       }
     } catch {
       /* local OCR fallback */
     }
+    // Cloud reading was unavailable. Show movement instead of sitting at 5%
+    // while the on-device engine works.
+    report(0.2, "recognizing");
   }
-  return localOcrImage(image, onProgress);
+  return localOcrImage(image, (p) => report(0.2 + p.progress * 0.8, p.stage));
 }
 
 export async function ocrPdf(
