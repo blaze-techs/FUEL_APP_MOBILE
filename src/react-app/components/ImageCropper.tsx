@@ -29,6 +29,8 @@ export default function ImageCropper({
   onCancel,
 }: ImageCropperProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [sourceDimensions, setSourceDimensions] = useState({
     width: 0,
@@ -110,15 +112,32 @@ export default function ImageCropper({
     };
   }, [file]);
 
-  // Resize the preview only. Rotation swaps the rendered bounds; it never
-  // changes the source image itself until the user explicitly rotates it.
+  // Measure the actual space left by the editor controls. Using the viewport
+  // minus a guessed fixed height can shrink the preview or distort its fit on
+  // short landscape screens and mobile browsers with dynamic toolbars.
   useEffect(() => {
-    if (!image) return;
+    const container = canvasContainerRef.current;
+    if (!container) return;
 
-    const viewportHeight = window.innerHeight;
-    const viewportWidth = window.innerWidth;
-    const availableHeight = Math.max(240, viewportHeight - 300);
-    const availableWidth = Math.max(280, Math.min(viewportWidth - 32, 900));
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      setContainerSize({
+        width: entry.contentRect.width,
+        height: entry.contentRect.height,
+      });
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [image]);
+
+  // Fit the full source image inside the measured canvas viewport while
+  // preserving its aspect ratio. The preview can grow to the full available
+  // height in portrait mode and remains portrait in landscape mode.
+  useEffect(() => {
+    if (!image || containerSize.width <= 0 || containerSize.height <= 0) return;
+
+    const availableHeight = Math.max(1, containerSize.height - 8);
+    const availableWidth = Math.max(1, containerSize.width - 8);
 
     const rotated = rotation % 180 !== 0;
     const sourceW = rotated ? image.naturalHeight : image.naturalWidth;
@@ -133,7 +152,7 @@ export default function ImageCropper({
       width: Math.max(1, Math.round(displayW)),
       height: Math.max(1, Math.round(displayH)),
     });
-  }, [image, rotation, zoom]);
+  }, [image, rotation, zoom, containerSize]);
 
   // Draw image on canvas
   useEffect(() => {
@@ -508,7 +527,10 @@ export default function ImageCropper({
       </div>
 
       {/* Canvas Container */}
-      <div className="flex-1 flex items-center justify-center p-4 overflow-auto bg-gray-950 min-h-0">
+      <div
+        ref={canvasContainerRef}
+        className="flex-1 flex items-center justify-center p-4 overflow-auto bg-gray-950 min-h-0 min-w-0 w-full"
+      >
         {image ? (
           <canvas
             ref={canvasRef}
@@ -516,13 +538,12 @@ export default function ImageCropper({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="block shrink-0 cursor-crosshair border-2 border-gray-600 rounded-lg touch-none select-none shadow-2xl object-contain max-w-full max-h-full"
+            className="block shrink-0 cursor-crosshair border-2 border-gray-600 rounded-lg touch-none select-none shadow-2xl"
             style={{
               width: `${canvasSize.width}px`,
               height: `${canvasSize.height}px`,
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
+              maxWidth: "none",
+              maxHeight: "none",
             }}
           />
         ) : (
