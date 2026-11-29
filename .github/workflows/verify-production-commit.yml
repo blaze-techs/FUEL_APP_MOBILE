@@ -1,0 +1,63 @@
+name: Verify production serves main
+
+# A merge can land without deploying. The usual cause is a skip directive in
+# the commit message: GitHub reads `[skip ci]` from the squash-merge body too,
+# so a bot commit inside the PR silently suppressed every workflow for that
+# merge. A cron trigger cannot be skipped that way, so this job is the
+# independent check that production actually carries main.
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuelpro-verify-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Compare production version.json with main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve main HEAD
+        id: head
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse origin/main)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "main -> $sha"
+
+      - name: Verify every host serves that commit
+        env:
+          EXPECTED: ${{ steps.head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for host in \
+            fuel-app-mobile.pages.dev \
+            fuel-app-mobile.vercel.app \
+            fuelappmobile.leonibuyanawose.workers.dev
+          do
+            actual=$(curl -fsS "https://$host/version.json" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' \
+              2>/dev/null || echo "unreachable")
+            echo "$host -> $actual (expected $EXPECTED)"
+            if [ "$actual" != "$EXPECTED" ]; then
+              echo "::error file=.github/workflows/verify-production-commit.yml::Production host $host serves $actual but main is $EXPECTED"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::Production is behind main. Check that no commit message contains a GitHub skip directive, then run the Deploy workflow (Actions -> Deploy -> Run workflow, confirm_production=true)."
+            exit 1
+          fi
+          echo "All hosts serve main ($EXPECTED)."
