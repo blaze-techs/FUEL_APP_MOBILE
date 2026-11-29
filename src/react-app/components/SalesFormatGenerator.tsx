@@ -70,13 +70,15 @@ const dateLabel = (iso: string) => {
   return `${Number(day)} ${monthName} ${year}`;
 };
 
-const matchPreviousPump = (
-  previousRows: Pump[] | undefined,
-  current: Pump | undefined,
-  index: number,
-) =>
-  previousRows?.find((row) => row.id && current?.id && row.id === current.id) ??
-  previousRows?.[index];
+const previousPumpsForFuel = (
+  record: ShiftRecord | null | undefined,
+  fuel: string,
+) => {
+  if (!record) return [];
+  if (fuel === "petrol") return record.pmsPumps || [];
+  if (fuel === "diesel") return record.agoPumps || [];
+  return record.fuelPumpsByType?.[fuel] || [];
+};
 
 export default function SalesFormatGenerator(props: Props) {
   const [format, setFormat] = useState<"sales" | "pump" | "combined">(
