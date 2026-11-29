@@ -102,7 +102,7 @@ jobs:
             exit 1
           fi
           npx --yes vercel@latest deploy --prod --yes --token="$VERCEL_TOKEN" \
-            --build-env GITHUB_SHA="$GITHUB_SHA" \\
+            --build-env GITHUB_SHA="$GITHUB_SHA" \
             --build-env VERCEL_GIT_COMMIT_SHA="$GITHUB_SHA"
 
   deploy-cloudflare:
