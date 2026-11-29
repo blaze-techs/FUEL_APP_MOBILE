@@ -1324,28 +1324,36 @@ export default function SalesTracking() {
   const exportHandlers = {
     pdf: async () => {
       if (hasBackwardPumpCounters()) {
-        toastError("Correct backward pump counters before printing or exporting this report.");
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
         return;
       }
       await exportSalesPDF(getExportSnapshot());
     },
     excel: () => {
       if (hasBackwardPumpCounters()) {
-        toastError("Correct backward pump counters before printing or exporting this report.");
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
         return;
       }
       exportSalesExcel(getExportSnapshot());
     },
     txt: () => {
       if (hasBackwardPumpCounters()) {
-        toastError("Correct backward pump counters before printing or exporting this report.");
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
         return;
       }
       exportSalesTXT(getExportSnapshot());
     },
     whatsapp: () => {
       if (hasBackwardPumpCounters()) {
-        toastError("Correct backward pump counters before sharing this report.");
+        toastError(
+          "Correct backward pump counters before sharing this report.",
+        );
         return;
       }
       const data = getSalesData();
@@ -1355,7 +1363,9 @@ export default function SalesTracking() {
     },
     email: () => {
       if (hasBackwardPumpCounters()) {
-        toastError("Correct backward pump counters before sharing this report.");
+        toastError(
+          "Correct backward pump counters before sharing this report.",
+        );
         return;
       }
       const data = getSalesData();
