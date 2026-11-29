@@ -98,8 +98,8 @@ export default function SalesFormatGenerator(props: Props) {
       const salesL = !hasCurrent ? null : value(p?.salesL) ?? Math.abs((topL || 0) - (bottomL || 0));
       nozzleLines.push(
         `\n_${spec.no}. ${spec.fuel}_`,
-        `- Top - ${topK === null ? "MISSING" : money(topK)} - ${topL === null ? "MISSING" : number(topL)}`,
-        `- Bottom - ${bottomK === null ? "MISSING" : money(bottomK)} - ${bottomL === null ? "MISSING" : number(bottomL)}`,
+        `- Top - ${topK === null || topK <= 0 ? "MISSING" : money(topK)} - ${topL === null || topL <= 0 ? "MISSING" : number(topL)}`,
+        `- Bottom - ${bottomK === null || bottomK <= 0 ? "MISSING" : money(bottomK)} - ${bottomL === null || bottomL <= 0 ? "MISSING" : number(bottomL)}`,
         `- _Ksh Sales - ${salesK === null ? "UNVERIFIED" : money(salesK)}_`,
         `- _Litres - ${salesL === null ? "UNVERIFIED" : number(salesL)}_`,
         `- Price check - ${salesL && salesL > 0 && salesK !== null ? `${money(salesK)} / ${number(salesL)} = ${money(salesK / salesL)}; station price ${spec.price > 0 ? money(spec.price) : "UNAVAILABLE"}; difference ${spec.price > 0 ? money(salesK / salesL - spec.price) : "UNAVAILABLE"} / L` : "Not available"}`,
