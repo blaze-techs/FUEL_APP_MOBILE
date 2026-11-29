@@ -547,9 +547,9 @@ export default function ImageCropper({
       {/* Canvas Container */}
       <div
         ref={canvasContainerRef}
-        className="min-h-0 min-w-0 w-full overflow-auto bg-gray-950 p-2 sm:p-4"
+        className="flex min-h-0 min-w-0 w-full items-center justify-center overflow-hidden bg-gray-950 p-2 sm:p-4"
       >
-        <div className="grid min-h-full min-w-full place-items-center">
+        <div className="flex h-full w-full min-h-0 min-w-0 items-center justify-center overflow-hidden">
           {image ? (
             <canvas
               ref={canvasRef}
@@ -557,10 +557,11 @@ export default function ImageCropper({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="block max-w-none max-h-none shrink-0 cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
+              className="block max-w-full max-h-full shrink cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
               style={{
                 width: canvasSize.width + "px",
                 height: canvasSize.height + "px",
+                objectFit: "contain",
               }}
             />
           ) : (
