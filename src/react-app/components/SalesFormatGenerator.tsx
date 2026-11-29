@@ -101,7 +101,8 @@ export default function SalesFormatGenerator(props: Props) {
         `- Bottom - ${bottomK === null ? "MISSING" : money(bottomK)} - ${bottomL === null ? "MISSING" : number(bottomL)}`,
         `- _Ksh Sales - ${salesK === null ? "UNVERIFIED" : money(salesK)}_`,
         `- _Litres - ${salesL === null ? "UNVERIFIED" : number(salesL)}_`,
-        `- Price check - ${salesL && salesL > 0 && salesK !== null ? `${money(salesK)} / ${number(salesL)} = ${money(salesK / salesL)}` : "Not available"}`,
+        `- Price check - ${salesL && salesL > 0 && salesK !== null ? `${money(salesK)} / ${number(salesL)} = ${money(salesK / salesL)}; station price ${money(spec.price)}; difference ${money(salesK / salesL - spec.price)} / L` : "Not available"}`,
+        ...(hasCurrent && topK === bottomK && topL === bottomL ? ["- No sale - Opening = Closing"] : []),
         `- Continuity - ${continuity}`,
       );
     }
