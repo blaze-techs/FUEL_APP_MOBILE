@@ -62,9 +62,12 @@ const numericValue = (input: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-const positiveValue = (input: unknown): number | null => {
+// Cumulative counters and tank dips may legitimately be 0.00 (for example,
+ // a newly commissioned/reset meter). Treat only absent or non-numeric values
+ // as missing; negative values remain visible for backward-counter checks.
+const readingValue = (input: unknown): number | null => {
   const parsed = numericValue(input);
-  return parsed !== null && parsed > 0 ? parsed : null;
+  return parsed !== null && parsed >= 0 ? parsed : null;
 };
 
 const dateLabel = (iso: string) => {
@@ -174,13 +177,13 @@ export default function SalesFormatGenerator(props: Props) {
       const current = nozzle.current;
       const previousPump = nozzle.previous;
 
-      const topKsh = positiveValue(current?.closingKsh);
-      const topLitres = positiveValue(current?.closingL);
-      const bottomKsh = positiveValue(current?.openingKsh);
-      const bottomLitres = positiveValue(current?.openingL);
+      const topKsh = readingValue(current?.closingKsh);
+      const topLitres = readingValue(current?.closingL);
+      const bottomKsh = readingValue(current?.openingKsh);
+      const bottomLitres = readingValue(current?.openingL);
 
-      const previousTopKsh = positiveValue(previousPump?.closingKsh);
-      const previousTopLitres = positiveValue(previousPump?.closingL);
+      const previousTopKsh = readingValue(previousPump?.closingKsh);
+      const previousTopLitres = readingValue(previousPump?.closingL);
 
       const hasCurrent =
         Boolean(current) &&
@@ -194,7 +197,15 @@ export default function SalesFormatGenerator(props: Props) {
         previousTopKsh !== null &&
         previousTopLitres !== null;
 
-      if (hasCurrent) verifiedNozzles += 1;
+      const countersNonNegative =
+        hasCurrent &&
+        topKsh !== null &&
+        topLitres !== null &&
+        bottomKsh !== null &&
+        bottomLitres !== null &&
+        topKsh >= bottomKsh &&
+        topLitres >= bottomLitres;
+      if (countersNonNegative) verifiedNozzles += 1;
 
       const kshDifference =
         hasPrevious && bottomKsh !== null && previousTopKsh !== null
@@ -227,17 +238,24 @@ export default function SalesFormatGenerator(props: Props) {
             ? "BACKWARD COUNTER — closing is below opening"
             : "OK";
 
+      // Never let a backwards/reset meter reduce shift revenue totals. Keep
+      // the raw difference visible above, but exclude it from calculated
+      // totals until an authorized correction/reconciliation is made.
       if (
         nozzle.fuel === "PETROL" &&
         salesKsh !== null &&
-        salesLitres !== null
+        salesLitres !== null &&
+        salesKsh >= 0 &&
+        salesLitres >= 0
       ) {
         petrolKsh += salesKsh;
         petrolLitres += salesLitres;
       } else if (
         nozzle.fuel === "DIESEL" &&
         salesKsh !== null &&
-        salesLitres !== null
+        salesLitres !== null &&
+        salesKsh >= 0 &&
+        salesLitres >= 0
       ) {
         dieselKsh += salesKsh;
         dieselLitres += salesLitres;
@@ -292,10 +310,10 @@ export default function SalesFormatGenerator(props: Props) {
       `${verifiedNozzles === 6 ? "Cash" : "Cash (PARTIAL — verify missing nozzle readings)"} - ${props.currencySymbol} ${money(cash)}`,
     ];
 
-    const previousPetrolDip = positiveValue(previous?.pmsTankClosing);
-    const previousDieselDip = positiveValue(previous?.agoTankClosing);
-    const currentPetrolDip = positiveValue(props.petrolDeepstickClosing);
-    const currentDieselDip = positiveValue(props.dieselDeepstickClosing);
+    const previousPetrolDip = readingValue(previous?.pmsTankClosing);
+    const previousDieselDip = readingValue(previous?.agoTankClosing);
+    const currentPetrolDip = readingValue(props.petrolDeepstickClosing);
+    const currentDieselDip = readingValue(props.dieselDeepstickClosing);
 
     const petrolDipSold =
       previousPetrolDip === null || currentPetrolDip === null
