@@ -115,8 +115,8 @@ export default function SalesFormatGenerator(props: Props) {
       `_DIESEL TOTAL - ${money(dieselKsh)} / ${number(dieselLitres)} L_`,
       `_GRAND TOTAL - ${money(petrolKsh + dieselKsh)} / ${number(petrolLitres + dieselLitres)} L_`,
       `\nDeepstick verification (previous shift: ${props.previousShiftLabel})`,
-      `Petrol: previous closing ${prevPetrolDip === null ? "UNAVAILABLE" : number(prevPetrolDip)} L; current closing ${number(props.petrolDeepstickClosing)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(petrolLitres)}; variance ${petrolDipSold === null ? "UNVERIFIED" : number(petrolLitres - petrolDipSold) + " L"}`,
-      `Diesel: previous closing ${prevDieselDip === null ? "UNAVAILABLE" : number(prevDieselDip)} L; current closing ${number(props.dieselDeepstickClosing)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(dieselLitres)}; variance ${dieselDipSold === null ? "UNVERIFIED" : number(dieselLitres - dieselDipSold) + " L"}`,
+      `Petrol: previous closing ${prevPetrolDip === null ? "UNAVAILABLE" : number(prevPetrolDip)} L; current closing ${currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(petrolLitres)}; variance ${petrolDipSold === null ? "UNVERIFIED" : number(petrolLitres - petrolDipSold) + " L"}`,
+      `Diesel: previous closing ${prevDieselDip === null ? "UNAVAILABLE" : number(prevDieselDip)} L; current closing ${currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(dieselLitres)}; variance ${dieselDipSold === null ? "UNVERIFIED" : number(dieselLitres - dieselDipSold) + " L"}`,
     );
     const pumpText = nozzleLines.join("\n");
     return { salesText: salesLines.join("\n"), pumpText, combinedText: `${salesLines.join("\n")}\n\n---------------- PUMP READINGS ----------------\n\n${pumpText}` };
