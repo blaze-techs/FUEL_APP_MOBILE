@@ -100,28 +100,6 @@ function previousShiftHistoryKey(date: string, shift: string): string {
   return `${d.toISOString().slice(0, 10)}_Night`;
 }
 
-/**
- * Cash in hand implied by a scan: scanned pump revenue minus scanned expenses
- * minus till. Returns null when no pumps were read, because revenue would be
- * unknown and any comparison would be misleading.
- */
-function projectedCashFromScan(
-  data: ScanResultData,
-  fallbackTill: number,
-): number | null {
-  if (!data.pumps?.length) return null;
-  const revenue = data.pumps.reduce(
-    (s, p) => s + Number(p.salesAmount || 0),
-    0,
-  );
-  const expenses = (data.expenses || []).reduce(
-    (s, e) => s + Number(e.amount || 0),
-    0,
-  );
-  const till = data.tillAmount ?? data.tillPayment ?? fallbackTill;
-  return revenue - expenses - till;
-}
-
 export default function SalesTracking() {
   const { state, dispatch, syncPriceToFuelTypes } = useFuel();
   const { currentStation } = useStations();
@@ -866,7 +844,7 @@ export default function SalesTracking() {
       Number.isFinite(Number(data.cashAmount))
     ) {
       const scannedCash = Number(data.cashAmount);
-      const expenseTotal = data.expenses && data.expenses.length > 0
+      const expenseTotal = data.expenses && (data.expenses.length > 0 || data.confidence === "high")
         ? data.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
         : state.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
       const effectiveTill = tillValue ?? state.tillPayment;
