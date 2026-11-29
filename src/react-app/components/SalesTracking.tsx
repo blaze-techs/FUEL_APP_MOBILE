@@ -636,9 +636,7 @@ export default function SalesTracking() {
           `Combined OCR from ${files.length} images: ${files
             .map((file) => file.name)
             .join(", ")}.`,
-          ...pages
-            .map((page) => page.additionalNotes || "")
-            .filter(Boolean),
+          ...pages.map((page) => page.additionalNotes || "").filter(Boolean),
           "Review every merged field before applying. Expense rows are retained individually; matching pump rows with identical opening counters are collapsed.",
         ].join(" "),
       };
@@ -648,9 +646,7 @@ export default function SalesTracking() {
       setScanStep("review");
     } catch (error: any) {
       setScanError(error?.message || "Could not analyze the selected images.");
-      setScanSuggestion(
-        "Try clearer photos or process each page separately.",
-      );
+      setScanSuggestion("Try clearer photos or process each page separately.");
       setScanStep("error");
     } finally {
       setScanProgress(0);
