@@ -503,18 +503,15 @@ export default function ImageCropper({
     // Cropping/rotation/enhancement must not introduce another lossy JPEG
     // generation step. PNG retains the selected source pixels losslessly and
     // gives OCR the clearest available text edges.
-    outputCanvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        onCrop(
-          new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
-            type: "image/png",
-            lastModified: Date.now(),
-          }),
-        );
-      },
-      "image/png",
-    );
+    outputCanvas.toBlob((blob) => {
+      if (!blob) return;
+      onCrop(
+        new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
+          type: "image/png",
+          lastModified: Date.now(),
+        }),
+      );
+    }, "image/png");
   };
 
   return (
