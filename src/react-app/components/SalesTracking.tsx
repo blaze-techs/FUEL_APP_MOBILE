@@ -704,6 +704,24 @@ export default function SalesTracking() {
     pumps[index] = { ...pumps[index], [field]: value };
     setEditableResult({ ...editableResult, pumps });
   };
+  const updateEditablePrice = (fuel: string, value: number) => {
+    if (!editableResult) return;
+    setEditableResult({
+      ...editableResult,
+      fuelPricing: { ...(editableResult.fuelPricing || {}), [fuel]: value },
+    });
+  };
+  const updateEditableTank = (
+    index: number,
+    field: "opening" | "closing",
+    value: number,
+  ) => {
+    if (!editableResult?.tanks) return;
+    const tanks = editableResult.tanks.map((tank, i) =>
+      i === index ? { ...tank, [field]: value } : tank,
+    );
+    setEditableResult({ ...editableResult, tanks });
+  };
 
   // Update editable expense
   const updateEditableExpense = (index: number, field: string, value: any) => {
@@ -2324,6 +2342,146 @@ export default function SalesTracking() {
                       </div>
                     </div>
                   )}
+
+                {/* What the scan actually recovered. Every figure here feeds
+                    the Sales / Pump Reading / Combined formats, so the operator
+                    can see at a glance what still needs typing. */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {[
+                    {
+                      label: "pumps",
+                      count: editableResult.pumps?.length || 0,
+                    },
+                    {
+                      label: "expenses",
+                      count: editableResult.expenses?.length || 0,
+                    },
+                    {
+                      label: "fuel prices",
+                      count: Object.keys(editableResult.fuelPricing || {})
+                        .length,
+                    },
+                    {
+                      label: "tank dips",
+                      count: editableResult.tanks?.length || 0,
+                    },
+                  ].map(({ label, count }) => (
+                    <span
+                      key={label}
+                      className={`px-2 py-0.5 rounded-full ${
+                        count > 0
+                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
+                          : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
+                      }`}
+                    >
+                      {count} {label}
+                    </span>
+                  ))}
+                </div>
+
+                {(!editableResult.pumps ||
+                  editableResult.pumps.length === 0) && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    No pump rows were recognised. Make sure the pump table is in
+                    frame and in focus, or add the readings by hand below.
+                  </p>
+                )}
+
+                {/* Fuel prices — printed in the Sales and Combined formats */}
+                {Object.keys(editableResult.fuelPricing || {}).length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-sm mb-2">
+                      Fuel prices ({currencySymbol}/L)
+                    </h4>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                      {Object.entries(editableResult.fuelPricing || {}).map(
+                        ([fuel, price]) => (
+                          <div key={fuel} className="form-group">
+                            <label className="text-xs">
+                              {getFuelLabel(fuel)} ({getFuelCode(fuel)})
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={price ?? ""}
+                              onChange={(e) =>
+                                updateEditablePrice(
+                                  fuel,
+                                  parseInputNumber(e.target.value) ?? 0,
+                                )
+                              }
+                              className="text-sm"
+                            />
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Tank dips — printed in the Pump Reading format */}
+                {(editableResult.tanks?.length || 0) > 0 && (
+                  <div>
+                    <h4 className="font-medium text-sm mb-2">Tank dips (L)</h4>
+                    <div className="space-y-2">
+                      {editableResult.tanks!.map((tank, i) => (
+                        <div
+                          key={`${tank.fuelType}-${i}`}
+                          className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
+                        >
+                          <span className="flex-1 min-w-0 truncate">
+                            {getFuelLabel(tank.fuelType)} (
+                            {getFuelCode(tank.fuelType)})
+                          </span>
+                          <input
+                            type="number"
+                            value={tank.opening ?? ""}
+                            onChange={(e) =>
+                              updateEditableTank(
+                                i,
+                                "opening",
+                                parseInputNumber(e.target.value) ?? 0,
+                              )
+                            }
+                            className="w-28 px-2 py-1 rounded border text-xs"
+                            placeholder="Opening"
+                          />
+                          <input
+                            type="number"
+                            value={tank.closing ?? ""}
+                            onChange={(e) =>
+                              updateEditableTank(
+                                i,
+                                "closing",
+                                parseInputNumber(e.target.value) ?? 0,
+                              )
+                            }
+                            className="w-28 px-2 py-1 rounded border text-xs"
+                            placeholder="Closing"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Any other figure the scan parked, so nothing is invisible */}
+                {(editableResult.otherDetails?.length || 0) > 0 && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-gray-600 dark:text-gray-400">
+                      Other figures read from the sheet (
+                      {editableResult.otherDetails!.length})
+                    </summary>
+                    <ul className="mt-1 space-y-0.5 text-gray-600 dark:text-gray-400">
+                      {editableResult.otherDetails!.map((detail, i) => (
+                        <li key={`${detail.label}-${i}`}>
+                          {detail.label}: {currencySymbol}{" "}
+                          {formatNumber(detail.value, 2)}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
 
                 {/* Actions */}
                 <div className="flex gap-3 pt-2">
