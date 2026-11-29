@@ -97,7 +97,7 @@ jobs:
   deploy-vercel:
     name: Deploy to Vercel Production
     runs-on: ubuntu-latest
-    needs: [preflight]
+    needs: [preflight, dependency-audit]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
@@ -125,7 +125,7 @@ jobs:
   deploy-cloudflare:
     name: Deploy to Cloudflare Pages
     runs-on: ubuntu-latest
-    needs: [preflight]
+    needs: [preflight, dependency-audit]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
@@ -158,7 +158,7 @@ jobs:
   deploy-cloudflare-worker:
     name: Deploy Cloudflare Worker production service
     runs-on: ubuntu-latest
-    needs: [preflight]
+    needs: [preflight, dependency-audit]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
