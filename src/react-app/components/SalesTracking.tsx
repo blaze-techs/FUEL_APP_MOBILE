@@ -47,6 +47,7 @@ import {
 } from "@/react-app/lib/currency";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import ImageCropper from "@/react-app/components/ImageCropper";
+import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
@@ -2157,6 +2158,22 @@ export default function SalesTracking() {
           </div>
         )}
       </div>
+
+      <SalesFormatGenerator
+        date={state.salesDate}
+        shift={state.shift}
+        petrolPumps={state.pmsPumps || []}
+        dieselPumps={state.agoPumps || []}
+        expenses={state.expenses || []}
+        till={state.tillPayment || 0}
+        petrolPrice={priceForType("petrol")}
+        dieselPrice={priceForType("diesel")}
+        petrolDeepstickClosing={state.pmsTankClosing || 0}
+        dieselDeepstickClosing={state.agoTankClosing || 0}
+        previousShiftRecord={continuitySourceRecord || null}
+        previousShiftLabel={continuitySourceKey.replace("_", " — ")}
+        currencySymbol={currencySymbol}
+      />
 
       {/* Hidden file inputs */}
       <input
