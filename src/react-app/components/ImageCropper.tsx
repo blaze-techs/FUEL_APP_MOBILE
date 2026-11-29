@@ -314,36 +314,36 @@ export default function ImageCropper({
     enhancedImg.src = enhanceCanvas.toDataURL("image/jpeg", 0.95);
   }, [image]);
 
+  // Pointer events unify mouse, touch and stylus input. Coordinates are
+  // converted from the displayed CSS box into the canvas backing pixels, so
+  // crop selection remains accurate when the preview is fitted or zoomed.
   const getCanvasCoords = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
-      if (!canvasRef.current) return { x: 0, y: 0 };
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0, y: 0 };
 
-      const rect = canvasRef.current.getBoundingClientRect();
-      let clientX, clientY;
-
-      if ("touches" in e) {
-        clientX = e.touches[0].clientX;
-        clientY = e.touches[0].clientY;
-      } else {
-        clientX = e.clientX;
-        clientY = e.clientY;
-      }
-
-      // Scale coordinates to match actual canvas size
-      const scaleX = canvasRef.current.width / rect.width;
-      const scaleY = canvasRef.current.height / rect.height;
-
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / Math.max(1, rect.width);
+      const scaleY = canvas.height / Math.max(1, rect.height);
       return {
-        x: (clientX - rect.left) * scaleX,
-        y: (clientY - rect.top) * scaleY,
+        x: Math.max(
+          0,
+          Math.min(canvas.width, (e.clientX - rect.left) * scaleX),
+        ),
+        y: Math.max(
+          0,
+          Math.min(canvas.height, (e.clientY - rect.top) * scaleY),
+        ),
       };
     },
     [],
   );
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
       e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
       const coords = getCanvasCoords(e);
       setIsDragging(true);
       setDragStart(coords);
@@ -352,36 +352,40 @@ export default function ImageCropper({
     [getCanvasCoords],
   );
 
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (!isDragging || !canvasRef.current) return;
       e.preventDefault();
 
       const coords = getCanvasCoords(e);
       const canvas = canvasRef.current;
+      const left = Math.min(dragStart.x, coords.x);
+      const top = Math.min(dragStart.y, coords.y);
+      const right = Math.max(dragStart.x, coords.x);
+      const bottom = Math.max(dragStart.y, coords.y);
 
-      const x = Math.max(0, Math.min(dragStart.x, coords.x));
-      const y = Math.max(0, Math.min(dragStart.y, coords.y));
-      const width = Math.min(
-        Math.abs(coords.x - dragStart.x),
-        canvas.width - x,
-      );
-      const height = Math.min(
-        Math.abs(coords.y - dragStart.y),
-        canvas.height - y,
-      );
-
-      setCropArea({ x, y, width, height });
+      setCropArea({
+        x: Math.max(0, Math.min(canvas.width, left)),
+        y: Math.max(0, Math.min(canvas.height, top)),
+        width: Math.max(0, Math.min(canvas.width, right) - Math.max(0, left)),
+        height: Math.max(0, Math.min(canvas.height, bottom) - Math.max(0, top)),
+      });
     },
     [isDragging, dragStart, getCanvasCoords],
   );
 
-  const handleMouseUp = useCallback(() => {
-    setIsDragging(false);
-    if (cropArea && (cropArea.width < 20 || cropArea.height < 20)) {
-      setCropArea(null);
-    }
-  }, [cropArea]);
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      setIsDragging(false);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      setCropArea((current) =>
+        current && (current.width < 20 || current.height < 20) ? null : current,
+      );
+    },
+    [],
+  );
 
   const handleRotate = () => {
     setRotation((prev) => (prev + 90) % 360);
@@ -422,16 +426,20 @@ export default function ImageCropper({
     let outputCanvas = rotatedCanvas;
 
     if (cropArea && cropArea.width >= 20 && cropArea.height >= 20) {
-      const cropScale = displayScale || 1;
-      const cropX = Math.max(0, Math.round(cropArea.x / cropScale));
-      const cropY = Math.max(0, Math.round(cropArea.y / cropScale));
+      // Map the selection using the actual backing-canvas dimensions. This
+      // avoids off-by-one and aspect-ratio errors introduced by rounded
+      // preview dimensions, especially on narrow portrait phone screens.
+      const cropScaleX = rotatedW / Math.max(1, canvasRef.current?.width || 1);
+      const cropScaleY = rotatedH / Math.max(1, canvasRef.current?.height || 1);
+      const cropX = Math.max(0, Math.round(cropArea.x * cropScaleX));
+      const cropY = Math.max(0, Math.round(cropArea.y * cropScaleY));
       const cropW = Math.min(
         rotatedW - cropX,
-        Math.round(cropArea.width / cropScale),
+        Math.round(cropArea.width * cropScaleX),
       );
       const cropH = Math.min(
         rotatedH - cropY,
-        Math.round(cropArea.height / cropScale),
+        Math.round(cropArea.height * cropScaleY),
       );
 
       if (cropW > 1 && cropH > 1) {
@@ -504,14 +512,11 @@ export default function ImageCropper({
         {image ? (
           <canvas
             ref={canvasRef}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={handleMouseUp}
-            onTouchStart={handleMouseDown}
-            onTouchMove={handleMouseMove}
-            onTouchEnd={handleMouseUp}
-            className="cursor-crosshair border-2 border-gray-600 rounded-lg touch-none shadow-2xl object-contain max-w-full max-h-full"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className="block shrink-0 cursor-crosshair border-2 border-gray-600 rounded-lg touch-none select-none shadow-2xl object-contain max-w-full max-h-full"
             style={{
               width: `${canvasSize.width}px`,
               height: `${canvasSize.height}px`,
