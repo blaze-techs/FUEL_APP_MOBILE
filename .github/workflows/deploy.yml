@@ -38,8 +38,6 @@ jobs:
         run: node -e 'if (process.versions.node.split(".")[0] !== "22") process.exit(1); console.log(process.version)'
       - name: Install dependencies
         run: npm ci
-      - name: Audit production dependencies for high-severity vulnerabilities
-        run: npm audit --omit=dev --audit-level=high
       - name: Lint
         run: npm run lint
       - name: Type check
@@ -62,11 +60,28 @@ jobs:
             npx --no-install prettier --check "$file"
           done
 
+  dependency-audit:
+    name: Production dependency security audit
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
-    needs: [preflight]
+    needs: [preflight, dependency-audit]
     permissions:
       contents: write
     steps:
