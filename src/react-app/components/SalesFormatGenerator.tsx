@@ -28,8 +28,8 @@ type Props = {
   till: number;
   petrolPrice: number;
   dieselPrice: number;
-  petrolDeepstickClosing: number;
-  dieselDeepstickClosing: number;
+  petrolDeepstickClosing: number | null;
+  dieselDeepstickClosing: number | null;
   previousShiftRecord?: ShiftRecord | null;
   previousShiftLabel: string;
   currencySymbol: string;
@@ -86,8 +86,8 @@ export default function SalesFormatGenerator(props: Props) {
       const topK = value(p?.closingKsh), topL = value(p?.closingL);
       const bottomK = value(p?.openingKsh), bottomL = value(p?.openingL);
       const prevK = value(prior?.closingKsh), prevL = value(prior?.closingL);
-      const hasCurrent = topK !== null && topL !== null && bottomK !== null && bottomL !== null;
-      const hasPrevious = prevK !== null && prevL !== null;
+      const hasCurrent = Boolean(p) && topK !== null && topL !== null && bottomK !== null && bottomL !== null && (topK > 0 || topL > 0 || bottomK > 0 || bottomL > 0);
+      const hasPrevious = Boolean(prior) && prevK !== null && prevL !== null && (prevK > 0 || prevL > 0);
       const kDiff = hasPrevious && bottomK !== null ? bottomK - prevK : null;
       const lDiff = hasPrevious && bottomL !== null ? bottomL - prevL : null;
       const continuity = !hasCurrent || !hasPrevious ? "UNVERIFIED — previous/current reading missing" :
@@ -108,8 +108,10 @@ export default function SalesFormatGenerator(props: Props) {
     }
     const prevPetrolDip = value(prev?.pmsTankClosing);
     const prevDieselDip = value(prev?.agoTankClosing);
-    const petrolDipSold = prevPetrolDip === null ? null : prevPetrolDip - props.petrolDeepstickClosing;
-    const dieselDipSold = prevDieselDip === null ? null : prevDieselDip - props.dieselDeepstickClosing;
+    const currentPetrolDip = props.petrolDeepstickClosing !== null && props.petrolDeepstickClosing > 0 ? props.petrolDeepstickClosing : null;
+    const currentDieselDip = props.dieselDeepstickClosing !== null && props.dieselDeepstickClosing > 0 ? props.dieselDeepstickClosing : null;
+    const petrolDipSold = prevPetrolDip === null || currentPetrolDip === null ? null : prevPetrolDip - currentPetrolDip;
+    const dieselDipSold = prevDieselDip === null || currentDieselDip === null ? null : prevDieselDip - currentDieselDip;
     nozzleLines.push(
       `\n_PETROL TOTAL - ${money(petrolKsh)} / ${number(petrolLitres)} L_`,
       `_DIESEL TOTAL - ${money(dieselKsh)} / ${number(dieselLitres)} L_`,
