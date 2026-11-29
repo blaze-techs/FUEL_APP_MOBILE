@@ -115,6 +115,12 @@ async function callGemini<T>(
 ): Promise<T> {
   const { mimeType, data } = await fileToBase64(file);
   const token = accessToken ?? authTokenFromBrowser();
+  // Without a deadline a stalled request leaves the scan spinning forever at
+  // "5%", because the on-device fallback is only reached after this settles.
+  const signal =
+    typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+      ? AbortSignal.timeout(25_000)
+      : undefined;
   const response = await fetch("/api/gemini-ocr", {
     method: "POST",
     headers: {
@@ -122,6 +128,7 @@ async function callGemini<T>(
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({ mimeType, data, task, context }),
+    signal,
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload?.success)

@@ -311,16 +311,40 @@ function extractTanks(lines: string[]): SalesSheetTank[] {
   );
 }
 
+/**
+ * OCR can hand the parser the same sheet more than once (multiple recognition
+ * passes were concatenated). Collapsing an exactly repeated block keeps the
+ * parse identical to a single read; without it every expense line was counted
+ * once per copy — a KSh 1,800 expense sheet was read as 19,800.
+ */
+function collapseRepeatedBlocks(lines: string[]): {
+  lines: string[];
+  repeated: boolean;
+} {
+  const n = lines.length;
+  for (let size = Math.floor(n / 2); size >= 3; size--) {
+    if (n % size !== 0) continue;
+    const head = lines.slice(0, size).join("\n");
+    let same = true;
+    for (let i = size; i < n && same; i += size)
+      if (lines.slice(i, i + size).join("\n") !== head) same = false;
+    if (same) return { lines: lines.slice(0, size), repeated: true };
+  }
+  return { lines, repeated: false };
+}
+
 export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   const text = String(rawText || ""),
     notes: string[] = [],
     pumps: SalesSheetPump[] = [],
     expenses: SalesSheetExpense[] = [],
     otherDetails: Array<{ label: string; value: number }> = [];
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => fixNumericConfusions(l).trim())
-    .filter(Boolean);
+  const { lines, repeated } = collapseRepeatedBlocks(
+    text
+      .split(/\r?\n/)
+      .map((l) => fixNumericConfusions(l).trim())
+      .filter(Boolean),
+  );
   const fuelPricing = extractFuelPricing(lines),
     tanks = extractTanks(lines);
   let date: string | undefined;
@@ -493,6 +517,29 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     notes.push(
       `Detected tank dip(s) for: ${tanks.map((t) => t.fuelType).join(", ")}.`,
     );
+  if (repeated) {
+    const seenExpense = new Set<string>();
+    for (const e of expenses) {
+      const key = `${e.name.toLowerCase()}|${e.amount}`;
+      if (seenExpense.has(key)) {
+        expenses.splice(expenses.indexOf(e), 1);
+        continue;
+      }
+      seenExpense.add(key);
+    }
+    const seenDetail = new Set<string>();
+    for (const d of otherDetails) {
+      const key = `${d.label.toLowerCase()}|${d.value}`;
+      if (seenDetail.has(key)) {
+        otherDetails.splice(otherDetails.indexOf(d), 1);
+        continue;
+      }
+      seenDetail.add(key);
+    }
+    notes.push(
+      "The scan repeated the same sheet more than once; duplicate rows were collapsed.",
+    );
+  }
   return {
     date,
     shift,
