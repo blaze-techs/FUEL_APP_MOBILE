@@ -51,6 +51,7 @@ import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
+import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
   parseShiftReconciliationWorkbook,
   type ShiftReconciliationWorkbook,
@@ -1033,9 +1034,10 @@ export default function SalesTracking() {
 
     pumps[index] = {
       ...pump,
-      // Preserve signed deltas so a backward counter is visible and blocks save/export.
-      salesL: Number(pump.closingL || 0) - Number(pump.openingL || 0),
-      salesKsh: Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
+      // Signed on purpose: a backward counter must stay visible and block
+      // save/export rather than being flattened into a positive sale.
+      salesL: meterDelta(pump.openingL, pump.closingL),
+      salesKsh: meterDelta(pump.openingKsh, pump.closingKsh),
     };
 
     setPumpsForType(type, pumps);
@@ -1176,13 +1178,7 @@ export default function SalesTracking() {
   };
 
   const hasBackwardPumpCounters = () =>
-    trackedFuelTypes.some((ft) =>
-      pumpsForType(ft).some(
-        (pump) =>
-          Number(pump.closingKsh) < Number(pump.openingKsh) ||
-          Number(pump.closingL) < Number(pump.openingL),
-      ),
-    );
+    trackedFuelTypes.some((ft) => hasBackwardCounters(pumpsForType(ft)));
 
   const saveSalesData = () => {
     if (hasBackwardPumpCounters()) {
