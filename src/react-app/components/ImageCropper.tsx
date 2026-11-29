@@ -317,18 +317,27 @@ export default function ImageCropper({
   // Pointer events unify mouse, touch and stylus input. Coordinates are
   // converted from the displayed CSS box into the canvas backing pixels, so
   // crop selection remains accurate when the preview is fitted or zoomed.
-  const getCanvasCoords = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
+  const getCanvasCoords = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0, y: 0 };
 
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / Math.max(1, rect.width);
-    const scaleY = canvas.height / Math.max(1, rect.height);
-    return {
-      x: Math.max(0, Math.min(canvas.width, (e.clientX - rect.left) * scaleX)),
-      y: Math.max(0, Math.min(canvas.height, (e.clientY - rect.top) * scaleY)),
-    };
-  }, []);
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / Math.max(1, rect.width);
+      const scaleY = canvas.height / Math.max(1, rect.height);
+      return {
+        x: Math.max(
+          0,
+          Math.min(canvas.width, (e.clientX - rect.left) * scaleX),
+        ),
+        y: Math.max(
+          0,
+          Math.min(canvas.height, (e.clientY - rect.top) * scaleY),
+        ),
+      };
+    },
+    [],
+  );
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -372,9 +381,7 @@ export default function ImageCropper({
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
       setCropArea((current) =>
-        current && (current.width < 20 || current.height < 20)
-          ? null
-          : current,
+        current && (current.width < 20 || current.height < 20) ? null : current,
       );
     },
     [],
