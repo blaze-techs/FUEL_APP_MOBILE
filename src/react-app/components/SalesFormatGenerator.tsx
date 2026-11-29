@@ -63,8 +63,8 @@ const numericValue = (input: unknown): number | null => {
 };
 
 // Cumulative counters and tank dips may legitimately be 0.00 (for example,
- // a newly commissioned/reset meter). Treat only absent or non-numeric values
- // as missing; negative values remain visible for backward-counter checks.
+// a newly commissioned/reset meter). Treat only absent or non-numeric values
+// as missing; negative values remain visible for backward-counter checks.
 const readingValue = (input: unknown): number | null => {
   const parsed = numericValue(input);
   return parsed !== null && parsed >= 0 ? parsed : null;
@@ -168,6 +168,7 @@ export default function SalesFormatGenerator(props: Props) {
     let dieselKsh = 0;
     let dieselLitres = 0;
     let verifiedNozzles = 0;
+    let continuousNozzles = 0;
 
     const nozzleLines = [
       `_${props.date.split("-").reverse().join("/")} ${props.shift} - 6 nozzles_`,
@@ -222,6 +223,7 @@ export default function SalesFormatGenerator(props: Props) {
           : kshDifference === 0 && litresDifference === 0
             ? "CONTINUOUS"
             : `DISCONTINUITY — Ksh difference ${money(kshDifference || 0)}; litres difference ${number(litresDifference || 0)}`;
+      if (continuity === "CONTINUOUS") continuousNozzles += 1;
 
       const salesKsh =
         hasCurrent && topKsh !== null && bottomKsh !== null
