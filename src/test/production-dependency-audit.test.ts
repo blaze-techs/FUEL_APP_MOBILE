@@ -4,7 +4,9 @@ import { resolve } from "node:path";
 
 const root = resolve(__dirname, "..", "..");
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const lock = JSON.parse(readFileSync(resolve(root, "package-lock.json"), "utf8"));
+const lock = JSON.parse(
+  readFileSync(resolve(root, "package-lock.json"), "utf8"),
+);
 const lockRoot = lock.packages[""];
 
 /** Resolved version recorded in the lockfile for a direct dependency. */
@@ -48,7 +50,9 @@ describe("production dependency tree carries no build-only tooling", () => {
   ];
 
   it("keeps build-time and test-only packages out of dependencies", () => {
-    const misplaced = buildOnly.filter((name) => name in (pkg.dependencies ?? {}));
+    const misplaced = buildOnly.filter(
+      (name) => name in (pkg.dependencies ?? {}),
+    );
     expect(misplaced).toEqual([]);
   });
 
@@ -88,7 +92,9 @@ describe("remediated dependency versions stay patched", () => {
         aMaj > fMaj ||
         (aMaj === fMaj && aMin > fMin) ||
         (aMaj === fMaj && aMin === fMin && aPat >= fPat);
-      expect(atOrAbove, `${name}@${actual} is below the patched ${floor}`).toBe(true);
+      expect(atOrAbove, `${name}@${actual} is below the patched ${floor}`).toBe(
+        true,
+      );
     }
   });
 
