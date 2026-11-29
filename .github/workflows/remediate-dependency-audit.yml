@@ -19,7 +19,10 @@ concurrency:
 
 jobs:
   refresh-and-verify:
-    if: "!contains(github.event.head_commit.message || github.event.pull_request.head.sha, '[skip ci]')"
+    # GitHub honours [skip ci] on push events only, so check the push message and
+    # let pull_request events through. The commit step below is a no-op once the
+    # lockfile is current, which is what keeps this job from looping.
+    if: github.event_name == 'pull_request' || !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout remediation branch
@@ -35,9 +38,21 @@ jobs:
       - name: Regenerate lockfile with explicit safe dependency resolutions
         run: npm install --package-lock-only --ignore-scripts --no-audit
       - name: Apply non-breaking npm lockfile remediations
-        run: npm audit fix --package-lock-only --ignore-scripts
+        # `npm audit fix` exits non-zero whenever ANY finding remains, even when it
+        # applied everything it safely could. That is not a failure: the enforced
+        # threshold is the production audit below. Failing here is what stopped this
+        # workflow before it ever installed or tested the resulting dependency tree.
+        run: |
+          npm audit fix --package-lock-only --ignore-scripts || true
+          echo "::notice::Non-breaking fixes applied where available; remaining findings are reported below."
       - name: Install exact locked dependency tree
         run: npm ci --ignore-scripts
+      - name: Report full dependency audit
+        # Informational only. Dev/build tooling advisories are tracked, but they are
+        # not shipped to production and must not block a release.
+        run: |
+          npm audit || true
+          echo "::notice::Full-tree audit is informational; the production gate is the next step."
       - name: Enforce production dependency security threshold
         run: npm audit --omit=dev --audit-level=high
       - name: Verify TypeScript, unit tests, and production build
