@@ -231,7 +231,14 @@ export default function SalesTracking() {
     e.stopPropagation();
     setIsDragging(false);
 
-    const files = e.dataTransfer.files;
+    const files = Array.from(e.dataTransfer.files);
+    if (
+      files.length > 1 &&
+      files.every((file) => file.type.startsWith("image/"))
+    ) {
+      void handleMultipleImageFiles(files);
+      return;
+    }
     if (files.length > 0) {
       const file = files[0];
       if (
