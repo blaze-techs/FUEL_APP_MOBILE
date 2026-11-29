@@ -1033,7 +1033,7 @@ export default function SalesTracking() {
 
     pumps[index] = {
       ...pump,
-      // Totalizers may be recorded in either direction; sales are the absolute delta.
+      // Preserve signed deltas so a backward counter is visible and blocks save/export.
       salesL: Number(pump.closingL || 0) - Number(pump.openingL || 0),
       salesKsh: Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
     };
