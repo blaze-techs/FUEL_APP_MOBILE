@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import ResizeObserver from "resize-observer-polyfill";
 import {
   X,
   Crop,
@@ -29,6 +30,8 @@ export default function ImageCropper({
   onCancel,
 }: ImageCropperProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [sourceDimensions, setSourceDimensions] = useState({
     width: 0,
@@ -40,7 +43,7 @@ export default function ImageCropper({
   const [rotation, setRotation] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [displayScale, setDisplayScale] = useState(1);
-  const [canvasSize, setCanvasSize] = useState({ width: 300, height: 400 });
+  const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [enhancedImage, setEnhancedImage] = useState<HTMLImageElement | null>(
     null,
@@ -110,30 +113,55 @@ export default function ImageCropper({
     };
   }, [file]);
 
-  // Resize the preview only. Rotation swaps the rendered bounds; it never
-  // changes the source image itself until the user explicitly rotates it.
+  // Measure the actual grid cell left after the fixed header, instructions,
+  // tool row and action row. This adapts to browser chrome, rotation and split
+  // screen instead of guessing how much height the controls will consume.
   useEffect(() => {
-    if (!image) return;
+    const container = canvasContainerRef.current;
+    if (!container) return;
 
-    const viewportHeight = window.innerHeight;
-    const viewportWidth = window.innerWidth;
-    const availableHeight = Math.max(240, viewportHeight - 300);
-    const availableWidth = Math.max(280, Math.min(viewportWidth - 32, 900));
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setContainerSize({
+        width: Math.max(0, Math.floor(rect.width)),
+        height: Math.max(0, Math.floor(rect.height)),
+      });
+    });
+
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
+  // Fit the entire source image into the measured viewport while preserving
+  // its aspect ratio. No minimum scale is imposed, so tall documents cannot
+  // overflow a short landscape screen.
+  useEffect(() => {
+    if (
+      !image ||
+      containerSize.width <= 0 ||
+      containerSize.height <= 0 ||
+      image.naturalWidth <= 0 ||
+      image.naturalHeight <= 0
+    ) {
+      return;
+    }
 
     const rotated = rotation % 180 !== 0;
     const sourceW = rotated ? image.naturalHeight : image.naturalWidth;
     const sourceH = rotated ? image.naturalWidth : image.naturalHeight;
-    const fit = Math.min(availableWidth / sourceW, availableHeight / sourceH);
-    const safeFit = Math.max(0.1, fit);
-    const displayW = sourceW * safeFit * zoom;
-    const displayH = sourceH * safeFit * zoom;
+    const fit = Math.min(
+      containerSize.width / sourceW,
+      containerSize.height / sourceH,
+    );
+    const displayScale = fit * zoom;
 
-    setDisplayScale(safeFit * zoom);
+    setDisplayScale(displayScale);
     setCanvasSize({
-      width: Math.max(1, Math.round(displayW)),
-      height: Math.max(1, Math.round(displayH)),
+      width: Math.max(1, Math.floor(sourceW * displayScale)),
+      height: Math.max(1, Math.floor(sourceH * displayScale)),
     });
-  }, [image, rotation, zoom]);
+  }, [image, rotation, zoom, containerSize]);
 
   // Draw image on canvas
   useEffect(() => {
@@ -479,7 +507,16 @@ export default function ImageCropper({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/90 z-50 flex flex-col">
+    <div
+      className="fixed inset-0 z-50 grid min-h-0 overflow-hidden bg-black/95"
+      style={{
+        height: "100dvh",
+        boxSizing: "border-box",
+        gridTemplateRows: "auto auto minmax(0, 1fr) auto auto",
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+      }}
+    >
       {/* Header */}
       <div className="flex items-center justify-between p-3 bg-white dark:bg-gray-900 border-b border-gray-700">
         <div className="flex items-center gap-2">
@@ -502,13 +539,16 @@ export default function ImageCropper({
       </div>
 
       {/* Instructions */}
-      <div className="bg-amber-900/40 px-4 py-2 text-amber-200 text-xs text-center">
+      <div className="min-w-0 bg-amber-900/40 px-3 py-2 text-center text-xs leading-snug text-amber-200">
         Portrait-safe preview • Drag to crop • Rotate only if the source is
         actually sideways
       </div>
 
       {/* Canvas Container */}
-      <div className="flex-1 flex items-center justify-center p-4 overflow-auto bg-gray-950 min-h-0">
+      <div
+        ref={canvasContainerRef}
+        className="grid min-h-0 min-w-0 w-full place-items-center overflow-hidden bg-gray-950 p-2 sm:p-4"
+      >
         {image ? (
           <canvas
             ref={canvasRef}
@@ -516,13 +556,10 @@ export default function ImageCropper({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="block shrink-0 cursor-crosshair border-2 border-gray-600 rounded-lg touch-none select-none shadow-2xl object-contain max-w-full max-h-full"
+            className="block max-w-none max-h-none shrink-0 cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
             style={{
-              width: `${canvasSize.width}px`,
-              height: `${canvasSize.height}px`,
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
+              width: canvasSize.width + "px",
+              height: canvasSize.height + "px",
             }}
           />
         ) : (
@@ -534,7 +571,7 @@ export default function ImageCropper({
       </div>
 
       {/* Tools */}
-      <div className="flex items-center justify-center gap-2 p-3 bg-white dark:bg-gray-900 border-t border-gray-700 flex-wrap">
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-gray-700 bg-gray-900 px-2 py-2 sm:p-3">
         <button
           onClick={enhanceImage}
           disabled={isEnhancing}
@@ -589,7 +626,7 @@ export default function ImageCropper({
       </div>
 
       {/* Actions */}
-      <div className="flex items-center justify-center gap-3 p-3 bg-white dark:bg-gray-800">
+      <div className="flex shrink-0 items-center justify-center gap-3 bg-gray-900 px-3 py-2 sm:p-3">
         <button
           onClick={onCancel}
           className="px-5 py-2.5 bg-gray-600 hover:bg-gray-500 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
