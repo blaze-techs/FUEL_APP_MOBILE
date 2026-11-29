@@ -811,8 +811,8 @@ export default function SalesTracking() {
           closingKsh,
           openingL,
           closingL,
-          salesL: Math.abs(closingL - openingL),
-          salesKsh: Math.abs(closingKsh - openingKsh),
+          salesL: closingL - openingL,
+          salesKsh: closingKsh - openingKsh,
         };
       }
 
@@ -1034,10 +1034,8 @@ export default function SalesTracking() {
     pumps[index] = {
       ...pump,
       // Totalizers may be recorded in either direction; sales are the absolute delta.
-      salesL: Math.abs(Number(pump.closingL || 0) - Number(pump.openingL || 0)),
-      salesKsh: Math.abs(
-        Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
-      ),
+      salesL: Number(pump.closingL || 0) - Number(pump.openingL || 0),
+      salesKsh: Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
     };
 
     setPumpsForType(type, pumps);
@@ -1177,7 +1175,22 @@ export default function SalesTracking() {
     }
   };
 
+  const hasBackwardPumpCounters = () =>
+    trackedFuelTypes.some((ft) =>
+      pumpsForType(ft).some(
+        (pump) =>
+          Number(pump.closingKsh) < Number(pump.openingKsh) ||
+          Number(pump.closingL) < Number(pump.openingL),
+      ),
+    );
+
   const saveSalesData = () => {
+    if (hasBackwardPumpCounters()) {
+      toastError(
+        "Cannot save this shift: at least one pump closing counter is below its opening counter. Correct the readings or record an authorised meter reset before saving.",
+      );
+      return;
+    }
     const key = `${state.salesDate}_${state.shift}`;
 
     // Preserve posSales from the existing entry — POS sales (PointOfSale tab)
@@ -1310,17 +1323,41 @@ export default function SalesTracking() {
 
   const exportHandlers = {
     pdf: async () => {
+      if (hasBackwardPumpCounters()) {
+        toastError("Correct backward pump counters before printing or exporting this report.");
+        return;
+      }
       await exportSalesPDF(getExportSnapshot());
     },
-    excel: () => exportSalesExcel(getExportSnapshot()),
-    txt: () => exportSalesTXT(getExportSnapshot()),
+    excel: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError("Correct backward pump counters before printing or exporting this report.");
+        return;
+      }
+      exportSalesExcel(getExportSnapshot());
+    },
+    txt: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError("Correct backward pump counters before printing or exporting this report.");
+        return;
+      }
+      exportSalesTXT(getExportSnapshot());
+    },
     whatsapp: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError("Correct backward pump counters before sharing this report.");
+        return;
+      }
       const data = getSalesData();
       const msg = `*${state.companyData.name}*\n\n*Fuel Sales Report*\n\n${data}\n\n*P.O. Box:* ${state.companyData.poBox || "N/A"}\n*CONTACTS:* ${state.companyData.contacts || "N/A"}\n*EMAIL:* ${state.companyData.email || "N/A"}`;
       const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
       window.open(url, "_blank");
     },
     email: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError("Correct backward pump counters before sharing this report.");
+        return;
+      }
       const data = getSalesData();
       const subject = "Fuel Sales Report";
       const body = `${state.companyData.name}\n\nFuel Sales Report\n\n${data}\n\nP.O. Box: ${state.companyData.poBox || "N/A"}\nCONTACTS: ${state.companyData.contacts || "N/A"}\nEMAIL: ${state.companyData.email || "N/A"}`;
