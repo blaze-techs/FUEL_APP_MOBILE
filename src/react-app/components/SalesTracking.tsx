@@ -265,10 +265,8 @@ export default function SalesTracking() {
   // (tesseract.js, same-origin assets); text PDFs are read via their native
   // text layer first.
   const extractScanData = async (file: File): Promise<ScanResultData> => {
-    const today = todayLocalISO();
     const manualTemplate = (note: string): ScanResultData => ({
-      date: today,
-      shift: new Date().getHours() < 14 ? "Day" : "Night",
+      // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
       tillAmount: 0,
@@ -315,8 +313,8 @@ export default function SalesTracking() {
 
     const fields = extractSalesSheetFromText(text);
     return {
-      date: fields.date || today,
-      shift: fields.shift || (new Date().getHours() < 14 ? "Day" : "Night"),
+      date: fields.date,
+      shift: fields.shift,
       pumps: fields.pumps.map((p) => ({
         name: p.name,
         fuelType: p.fuelType,
@@ -733,9 +731,9 @@ export default function SalesTracking() {
 
     // A scan is a partial observation: a pump absent from the image means it
     // was not used. Preserve that pump's inherited/current readings.
-    // Unlabelled handwritten rows are matched by their opening totalizers
-    // (KSh + litres), then by a unique KSh/litre opening. Never infer a fuel
-    // type merely from row order.
+    // Explicit pump IDs take priority; otherwise require a unique opening
+    // meter match. Never assign a reading by row order or choose ambiguously.
+    let appliedPumpSales: number | null = null;
     if (data.pumps?.length) {
       const working: Record<string, any[]> = {};
       for (const ft of trackedFuelTypes)
@@ -764,31 +762,41 @@ export default function SalesTracking() {
           }
         }
 
+        const pumpId = String(p.name || "").trim().toUpperCase().replace(/\s+/g, "-");
+        const idMatches: Array<{ ft: string; index: number }> = [];
+        for (const ft of trackedFuelTypes) {
+          if (explicitType && ft !== explicitType) continue;
+          working[ft].forEach((row, index) => {
+            if (String(row.id || "").trim().toUpperCase().replace(/\s+/g, "-") === pumpId) idMatches.push({ ft, index });
+          });
+        }
         candidates.sort((x, y) => y.score - x.score);
-        const match = candidates[0];
+        const bestScore = candidates[0]?.score;
+        const bestMatches = candidates.filter((candidate) => candidate.score === bestScore);
+        const match = idMatches.length === 1 ? idMatches[0] : idMatches.length > 1 ? null : bestMatches.length === 1 ? bestMatches[0] : null;
         if (!match) {
-          unmatched.push(p.name || "Unlabelled pump");
+          unmatched.push((p.name || "Unlabelled pump") + " (no unique pump match)");
           continue;
         }
 
         const row = working[match.ft][match.index];
-        const closingKsh = Number(p.closingReading || ksh);
-        const closingL = Number(p.closingLitres || litres);
+        const closingKsh = Number(p.closingReading ?? ksh);
+        const closingL = Number(p.closingLitres ?? litres);
+        // A preceding shift locks opening counters. Preserve inherited values.
+        const openingKsh = continuityLocked ? Number(row.openingKsh || 0) : ksh;
+        const openingL = continuityLocked ? Number(row.openingL || 0) : litres;
         working[match.ft][match.index] = {
           ...row,
-          openingKsh: ksh || row.openingKsh,
+          openingKsh,
           closingKsh,
-          openingL: litres || row.openingL,
+          openingL,
           closingL,
-          salesL: Number.isFinite(Number(p.salesLitres))
-            ? Number(p.salesLitres)
-            : Math.abs(closingL - Number(row.openingL || 0)),
-          salesKsh: Number.isFinite(Number(p.salesAmount))
-            ? Number(p.salesAmount)
-            : Math.abs(closingKsh - Number(row.openingKsh || 0)),
+          salesL: Math.abs(closingL - openingL),
+          salesKsh: Math.abs(closingKsh - openingKsh),
         };
       }
 
+      appliedPumpSales = trackedFuelTypes.reduce((total, ft) => total + working[ft].reduce((sum, pump) => sum + Number(pump.salesKsh || 0), 0), 0);
       for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
       if (unmatched.length) {
         toastError(
@@ -846,9 +854,12 @@ export default function SalesTracking() {
       }
     }
 
-    // The sheet's cash-in-hand is a cross-check: the form derives it from
-    // revenue - expenses - till. Compare against the value the scan itself
-    // implies so the check does not depend on the previous form state.
+    // Reconcile source total sales against the same matched pump readings
+    // that populate the form. Never overwrite meter-derived revenue silently.
+    if (data.totalSales != null && appliedPumpSales != null && Math.abs(Number(data.totalSales) - appliedPumpSales) > Math.max(1, Math.abs(Number(data.totalSales)) * 0.01)) {
+      toastError("Scanned total sales differ from matched pump sales. Review the pump rows before saving or printing.");
+    }
+    // Source cash is a cross-check against the form-derived cash.
     if (
       data.cashAmount !== null &&
       data.cashAmount !== undefined &&
