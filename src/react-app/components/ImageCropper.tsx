@@ -122,8 +122,10 @@ export default function ImageCropper({
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       setContainerSize({
-        width: entry.contentRect.width,
-        height: entry.contentRect.height,
+        // clientWidth/clientHeight include the editor padding and reflect the
+        // real inner viewport available to the canvas.
+        width: Math.max(0, container.clientWidth - 32),
+        height: Math.max(0, container.clientHeight - 32),
       });
     });
     observer.observe(container);
@@ -136,8 +138,8 @@ export default function ImageCropper({
   useEffect(() => {
     if (!image || containerSize.width <= 0 || containerSize.height <= 0) return;
 
-    const availableHeight = Math.max(1, containerSize.height - 8);
-    const availableWidth = Math.max(1, containerSize.width - 8);
+    const availableHeight = Math.max(1, containerSize.height);
+    const availableWidth = Math.max(1, containerSize.width);
 
     const rotated = rotation % 180 !== 0;
     const sourceW = rotated ? image.naturalHeight : image.naturalWidth;
@@ -498,9 +500,9 @@ export default function ImageCropper({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/90 z-50 flex flex-col">
+    <div className="fixed inset-0 h-[100dvh] min-h-0 overflow-hidden bg-black/90 z-50 flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between p-3 bg-white dark:bg-gray-900 border-b border-gray-700">
+      <div className="flex shrink-0 items-center justify-between p-3 bg-white dark:bg-gray-900 border-b border-gray-700">
         <div className="flex items-center gap-2">
           <Crop className="w-5 h-5 text-amber-500" />
           <h2 className="text-gray-900 dark:text-white font-semibold">
@@ -521,7 +523,7 @@ export default function ImageCropper({
       </div>
 
       {/* Instructions */}
-      <div className="bg-amber-900/40 px-4 py-2 text-amber-200 text-xs text-center">
+      <div className="shrink-0 bg-amber-900/40 px-4 py-2 text-amber-200 text-xs text-center">
         Portrait-safe preview • Drag to crop • Rotate only if the source is
         actually sideways
       </div>
@@ -529,7 +531,7 @@ export default function ImageCropper({
       {/* Canvas Container */}
       <div
         ref={canvasContainerRef}
-        className="flex-1 flex items-center justify-center p-4 overflow-auto bg-gray-950 min-h-0 min-w-0 w-full"
+        className="flex-[1_1_48dvh] min-h-[160px] flex items-center justify-center p-4 overflow-auto bg-gray-950 min-w-0 w-full"
       >
         {image ? (
           <canvas
@@ -555,7 +557,7 @@ export default function ImageCropper({
       </div>
 
       {/* Tools */}
-      <div className="flex items-center justify-center gap-2 p-3 bg-white dark:bg-gray-900 border-t border-gray-700 flex-wrap">
+      <div className="flex shrink-0 items-center justify-center gap-2 p-2 sm:p-3 bg-white dark:bg-gray-900 border-t border-gray-700 flex-wrap">
         <button
           onClick={enhanceImage}
           disabled={isEnhancing}
@@ -610,7 +612,7 @@ export default function ImageCropper({
       </div>
 
       {/* Actions */}
-      <div className="flex items-center justify-center gap-3 p-3 bg-white dark:bg-gray-800">
+      <div className="flex shrink-0 items-center justify-center gap-3 p-2 sm:p-3 bg-white dark:bg-gray-800">
         <button
           onClick={onCancel}
           className="px-5 py-2.5 bg-gray-600 hover:bg-gray-500 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
