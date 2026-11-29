@@ -866,7 +866,13 @@ export default function SalesTracking() {
       Number.isFinite(Number(data.cashAmount))
     ) {
       const scannedCash = Number(data.cashAmount);
-      const projectedCash = projectedCashFromScan(data, state.tillPayment);
+      const expenseTotal = data.expenses && data.expenses.length > 0
+        ? data.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
+        : state.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+      const effectiveTill = tillValue ?? state.tillPayment;
+      const projectedCash = appliedPumpSales === null
+        ? null
+        : appliedPumpSales - expenseTotal - Number(effectiveTill || 0);
       if (
         projectedCash !== null &&
         Math.abs(scannedCash - projectedCash) >
