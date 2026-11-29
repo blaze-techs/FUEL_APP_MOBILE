@@ -263,14 +263,28 @@ function valueAfterLabel(line: string, labelRe: RegExp): number | undefined {
  */
 function extractFuelPricing(lines: string[]): Record<string, number> {
   const out: Record<string, number> = {};
+  let priceSection = false;
   for (const line of lines) {
-    if (!PRICE_HINT_RE.test(line)) continue;
+    // A "PRICES"/"RATES" heading applies to the fuel lines below it, which
+    // usually carry the price without any per-litre hint.
+    if (/^\W*(?:fuel\s+)?(?:prices?|rates?)\b/i.test(line)) {
+      priceSection = true;
+      continue;
+    }
+    const hinted = PRICE_HINT_RE.test(line);
     const fuel = fuelFromText(line);
     if (!fuel) continue;
     const vals = numericValues(line);
     if (!vals.length) continue;
     const price = vals[vals.length - 1];
     if (!isPlausibleLitrePrice(price)) continue;
+    if (!hinted && !priceSection) {
+      // Without a per-litre hint or a PRICES heading, "PETROL 5433" is far
+      // more likely to be a sales figure than a price. Accept only a lone,
+      // clearly priced value (a decimal part under 1,000).
+      if (vals.length !== 1) continue;
+      if (!(price < 1000 && !Number.isInteger(price))) continue;
+    }
     if (out[fuel] === undefined) out[fuel] = price;
   }
   return out;
@@ -333,6 +347,239 @@ function collapseRepeatedBlocks(lines: string[]): {
   return { lines, repeated: false };
 }
 
+/**
+ * Column roles in a shift-sheet table. A scan sees the same counters written
+ * three ways, so the reader identifies the layout instead of assuming one:
+ * a row per pump, a column per pump, or the stacked handwritten block.
+ */
+type SheetColumn =
+  | "pump"
+  | "openingKsh"
+  | "closingKsh"
+  | "openingL"
+  | "closingL"
+  | "salesKsh"
+  | "salesL"
+  | "unknown";
+
+/** Cells are separated by tabs, runs of spaces, or pipes. */
+function splitCells(line: string): string[] {
+  return line
+    .split(/\t+|\s{2,}|\s*\|\s*/)
+    .map((cell) => cell.trim())
+    .filter(Boolean);
+}
+
+function classifyHeaderCell(cell: string): SheetColumn {
+  const text = cell.toLowerCase();
+  const litres = /\b(l|ltr|lt|ltrs|litre|liter|litres|liters)\b/.test(text);
+  const money =
+    /\b(ksh|shs?|kes|amount|amt|value|val|money|total|sales?)\b/.test(text);
+  if (
+    /\b(pump|pmp|nozzle|dispenser|hose)\b/.test(text) ||
+    /^(?:p|no|nz)\.?\s*\d*$/.test(text)
+  )
+    return "pump";
+  const opening = /\bopen|\bstart/.test(text);
+  const closing = /\bclos|\bend\b/.test(text);
+  const sales = /\bsale|\bsold\b|\bdiff/.test(text);
+  // A bare "OPENING" spanning two columns cannot be mapped; leave it unknown
+  // so the positional fallback decides.
+  if (opening && litres && !money) return "openingL";
+  if (opening && money && !litres) return "openingKsh";
+  if (closing && litres && !money) return "closingL";
+  if (closing && money && !litres) return "closingKsh";
+  if (sales && litres && !money) return "salesL";
+  if (sales) return "salesKsh";
+  return "unknown";
+}
+
+/** Recognise a header row: at least two counter columns and no readings on it. */
+function parseHeaderRow(line: string): SheetColumn[] | null {
+  const cells = splitCells(line);
+  if (cells.length < 3) return null;
+  const kinds = cells.map(classifyHeaderCell);
+  const counters = kinds.filter(
+    (kind) => kind !== "unknown" && kind !== "pump",
+  ).length;
+  const hasOpeningOrClosing = kinds.some(
+    (kind) =>
+      kind === "openingKsh" ||
+      kind === "openingL" ||
+      kind === "closingKsh" ||
+      kind === "closingL",
+  );
+  if (counters < 2 || !hasOpeningOrClosing) return null;
+  return kinds;
+}
+
+/** A heading such as "PETROL" that gives the following rows their fuel. */
+function fuelHeading(line: string): string | null {
+  if (/\d/.test(line)) return null;
+  if (line.trim().length > 40) return null;
+  return fuelFromText(line) || null;
+}
+
+/** Positional order used when a sheet states counters without a usable header. */
+const POSITIONAL_FOUR: SheetColumn[] = [
+  "openingKsh",
+  "openingL",
+  "closingKsh",
+  "closingL",
+];
+const POSITIONAL_SIX: SheetColumn[] = [
+  ...POSITIONAL_FOUR,
+  "salesKsh",
+  "salesL",
+];
+
+function buildPumpFromColumns(
+  name: string,
+  fuelType: string,
+  values: number[],
+  columns: SheetColumn[],
+): SalesSheetPump | null {
+  const pick = (kind: SheetColumn): number => {
+    const index = columns.indexOf(kind);
+    return index >= 0 && index < values.length ? values[index] : 0;
+  };
+  const openingKsh = pick("openingKsh");
+  const closingKsh = pick("closingKsh");
+  if (openingKsh <= 0 || closingKsh <= 0) return null;
+  // A closing counter below its opening is a mis-read or a wrong column, not a
+  // sale; leave it for the operator rather than inventing a figure.
+  if (closingKsh < openingKsh) return null;
+  const pump = buildPump(
+    name,
+    fuelType,
+    openingKsh,
+    closingKsh,
+    pick("openingL"),
+    pick("closingL"),
+    "medium",
+  );
+  const salesKsh = pick("salesKsh");
+  if (salesKsh > 0) pump.salesAmount = salesKsh;
+  const salesL = pick("salesL");
+  if (salesL > 0) pump.salesLitres = salesL;
+  if (salesMatchesDelta(Math.abs(closingKsh - openingKsh), pump.salesAmount))
+    pump.confidence = "high";
+  return pump;
+}
+
+/**
+ * Row-per-pump tables: one line per pump, one column per counter.
+ * Returns the indices it consumed so the later passes do not read them again.
+ */
+function extractTabularPumps(
+  lines: string[],
+  pumps: SalesSheetPump[],
+): Set<number> {
+  const consumed = new Set<number>();
+  let columns: SheetColumn[] | null = null;
+  let fuel = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const header = parseHeaderRow(line);
+    if (header) {
+      columns = header;
+      consumed.add(i);
+      continue;
+    }
+    const heading = fuelHeading(line);
+    if (heading) {
+      fuel = heading;
+      continue;
+    }
+    if (!columns) continue;
+    const cells = splitCells(line);
+    if (cells.length < 2) continue;
+    const hasName = /^(?:[a-z]{1,6}[\s-]?\d{1,3}|\d{1,3})$/i.test(cells[0]);
+    if (!hasName) continue;
+    const values = numericValues(cells.slice(1).join(" "));
+    if (values.length < 2) continue;
+    // The header wins when it lines up; otherwise fall back to the positional
+    // order so a sheet with merged or missing header cells still reads.
+    const counterColumns = columns.filter((kind) => kind !== "pump");
+    const usable =
+      counterColumns.length === values.length
+        ? counterColumns
+        : values.length >= 6
+          ? POSITIONAL_SIX
+          : POSITIONAL_FOUR;
+    const pump = buildPumpFromColumns(
+      cells[0].toUpperCase().replace(/\s+/g, "-"),
+      fuel,
+      values,
+      usable,
+    );
+    if (!pump) continue;
+    addUniquePump(pumps, pump);
+    consumed.add(i);
+  }
+  return consumed;
+}
+
+/**
+ * Column-per-pump tables: the pumps are column headings and each counter gets
+ * its own row, e.g. "OPENING KSH  1234567  2345678".
+ */
+function extractTransposedPumps(
+  lines: string[],
+  pumps: SalesSheetPump[],
+): Set<number> {
+  const consumed = new Set<number>();
+  for (let i = 0; i < lines.length; i++) {
+    const cells = splitCells(lines[i]);
+    const ids = cells
+      .map((cell) => cell.match(/^(?:pump|pmp|nozzle|p)\s*[-#]?\s*(\d{1,3})$/i))
+      .filter(Boolean)
+      .map((match) => `PUMP-${match![1]}`);
+    if (ids.length < 2) continue;
+    const readings = ids.map(() => ({
+      openingKsh: 0,
+      closingKsh: 0,
+      openingL: 0,
+      closingL: 0,
+    }));
+    consumed.add(i);
+    for (let j = i + 1; j < lines.length; j++) {
+      const cellsInner = splitCells(lines[j]);
+      if (cellsInner.length < 2) break;
+      const kind = classifyHeaderCell(cellsInner[0]);
+      if (
+        kind !== "openingKsh" &&
+        kind !== "closingKsh" &&
+        kind !== "openingL" &&
+        kind !== "closingL"
+      )
+        break;
+      const values = numericValues(cellsInner.slice(1).join(" "));
+      if (values.length !== ids.length) break;
+      values.forEach((value, index) => {
+        readings[index][kind] = value;
+      });
+      consumed.add(j);
+    }
+    const fuel = fuelHeading(lines[i - 1] || "") || "";
+    readings.forEach((reading, index) => {
+      const pump = buildPumpFromColumns(
+        ids[index],
+        fuel,
+        [
+          reading.openingKsh,
+          reading.closingKsh,
+          reading.openingL,
+          reading.closingL,
+        ],
+        ["openingKsh", "closingKsh", "openingL", "closingL"],
+      );
+      if (pump) addUniquePump(pumps, pump);
+    });
+  }
+  return consumed;
+}
+
 export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   const text = String(rawText || ""),
     notes: string[] = [],
@@ -347,25 +594,46 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   );
   const fuelPricing = extractFuelPricing(lines),
     tanks = extractTanks(lines);
+  // Row-per-pump and column-per-pump tables carry the counters in columns,
+  // which the id and handwritten passes cannot see. Read them first and mark
+  // their lines so nothing is counted twice.
+  const consumed = new Set<number>([
+    ...extractTabularPumps(lines, pumps),
+    ...extractTransposedPumps(lines, pumps),
+  ]);
   let date: string | undefined;
   const dm = text.match(
     /\b\d{1,2}[-/.:]\d{1,2}[-/.:]\d{2,4}\b|\b\d{1,2}\s+[A-Za-z]{3,9},?\s*\d{4}\b|\b[A-Za-z]{3,9}\s+\d{1,2},?\s*\d{4}\b/,
   );
   if (dm) date = parseSalesSheetDate(dm[0]);
   const sm = text.match(/\bshift\s*[:–-]?\s*(day|night|morning|evening)/i);
-  const shift = sm ? sm[1][0].toUpperCase() + sm[1].slice(1) : undefined;
+  // Normalise the case: sheets are often written in capitals, and the review
+  // form's options are Day/Night, so "DAY" would silently not match.
+  const shift = sm
+    ? sm[1].toLowerCase().replace(/^./, (c) => c.toUpperCase())
+    : undefined;
 
-  for (const line of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    if (consumed.has(lineIndex)) continue;
+    const line = lines[lineIndex];
     const id = explicitPumpId(line);
     if (!id) continue;
     const v = numericValues(id.rest);
     if (v.length < 2) continue;
     const ft = fuelFromText(id.rest);
     if (v.length >= 4) {
-      addUniquePump(
-        pumps,
-        buildPump(id.id, ft, v[0], v[2], v[1], v[3], "high"),
+      // The sheet's own header decides which number is which counter; the
+      // positional order is only a fallback for header-less sheets.
+      const header =
+        parseHeaderRow(lines[lineIndex - 1] || "") ??
+        (v.length >= 6 ? POSITIONAL_SIX : POSITIONAL_FOUR);
+      const mapped = buildPumpFromColumns(
+        id.id,
+        ft,
+        v,
+        header.filter((kind) => kind !== "pump"),
       );
+      if (mapped) addUniquePump(pumps, mapped);
       continue;
     }
     const opening = v[0],
@@ -429,7 +697,10 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       continue;
     }
     if (/^(petrol|pms|diesel|ago|kerosene|lpg|v[- ]?power)\b/i.test(label)) {
-      otherDetails.push({ label, value: nums[nums.length - 1] });
+      // A line that supplied the per-litre price is not a second reading.
+      const fuel = normalizeFuelType(label) || label.toLowerCase();
+      const value = nums[nums.length - 1];
+      if (fuelPricing[fuel] !== value) otherDetails.push({ label, value });
       continue;
     }
     if (
