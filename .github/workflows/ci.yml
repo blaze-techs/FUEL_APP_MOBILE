@@ -12,7 +12,9 @@ env:
 
 concurrency:
   group: fuelpro-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  # Superseded PR commits must not hold the latest required CI run in the queue.
+  # Keep main/develop push runs non-cancellable.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
