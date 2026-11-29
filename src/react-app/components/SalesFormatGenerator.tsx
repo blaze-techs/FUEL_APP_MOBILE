@@ -20,6 +20,7 @@ type Expense = {
 type ShiftRecord = {
   pmsPumps?: Pump[];
   agoPumps?: Pump[];
+  fuelPumpsByType?: Record<string, Pump[]>;
   pmsTankClosing?: number;
   agoTankClosing?: number;
 };
@@ -27,25 +28,15 @@ type ShiftRecord = {
 type Props = {
   date: string;
   shift: string;
-  petrolPumps: Pump[];
-  dieselPumps: Pump[];
+  pumpsByFuelType: Record<string, Pump[]>;
+  fuelPrices: Record<string, number>;
   expenses: Expense[];
   till: number;
-  petrolPrice: number;
-  dieselPrice: number;
   petrolDeepstickClosing: number | null;
   dieselDeepstickClosing: number | null;
   previousShiftRecord?: ShiftRecord | null;
   previousShiftLabel: string;
   currencySymbol: string;
-};
-
-type Nozzle = {
-  no: number;
-  fuel: "PETROL" | "DIESEL";
-  current?: Pump;
-  previous?: Pump;
-  price: number;
 };
 
 const money = (amount: number) =>
@@ -79,13 +70,15 @@ const dateLabel = (iso: string) => {
   return `${Number(day)} ${monthName} ${year}`;
 };
 
-const matchPreviousPump = (
-  previousRows: Pump[] | undefined,
-  current: Pump | undefined,
-  index: number,
-) =>
-  previousRows?.find((row) => row.id && current?.id && row.id === current.id) ??
-  previousRows?.[index];
+const previousPumpsForFuel = (
+  record: ShiftRecord | null | undefined,
+  fuel: string,
+) => {
+  if (!record) return [];
+  if (fuel === "petrol") return record.pmsPumps || [];
+  if (fuel === "diesel") return record.agoPumps || [];
+  return record.fuelPumpsByType?.[fuel] || [];
+};
 
 export default function SalesFormatGenerator(props: Props) {
   const [format, setFormat] = useState<"sales" | "pump" | "combined">(
@@ -94,230 +87,147 @@ export default function SalesFormatGenerator(props: Props) {
 
   const generated = useMemo(() => {
     const previous = props.previousShiftRecord;
-    const nozzleSpecs: Nozzle[] = [
-      {
-        no: 1,
-        fuel: "PETROL",
-        current: props.petrolPumps[0],
-        previous: matchPreviousPump(
-          previous?.pmsPumps,
-          props.petrolPumps[0],
-          0,
-        ),
-        price: props.petrolPrice,
-      },
-      {
-        no: 2,
-        fuel: "DIESEL",
-        current: props.dieselPumps[0],
-        previous: matchPreviousPump(
-          previous?.agoPumps,
-          props.dieselPumps[0],
-          0,
-        ),
-        price: props.dieselPrice,
-      },
-      {
-        no: 3,
-        fuel: "DIESEL",
-        current: props.dieselPumps[1],
-        previous: matchPreviousPump(
-          previous?.agoPumps,
-          props.dieselPumps[1],
-          1,
-        ),
-        price: props.dieselPrice,
-      },
-      {
-        no: 4,
-        fuel: "PETROL",
-        current: props.petrolPumps[1],
-        previous: matchPreviousPump(
-          previous?.pmsPumps,
-          props.petrolPumps[1],
-          1,
-        ),
-        price: props.petrolPrice,
-      },
-      {
-        no: 5,
-        fuel: "DIESEL",
-        current: props.dieselPumps[2],
-        previous: matchPreviousPump(
-          previous?.agoPumps,
-          props.dieselPumps[2],
-          2,
-        ),
-        price: props.dieselPrice,
-      },
-      {
-        no: 6,
-        fuel: "PETROL",
-        current: props.petrolPumps[2],
-        previous: matchPreviousPump(
-          previous?.pmsPumps,
-          props.petrolPumps[2],
-          2,
-        ),
-        price: props.petrolPrice,
-      },
-    ];
-
-    let petrolKsh = 0;
-    let petrolLitres = 0;
-    let dieselKsh = 0;
-    let dieselLitres = 0;
-    let verifiedNozzles = 0;
-    let continuousNozzles = 0;
-
-    const nozzleLines = [
-      `_${props.date.split("-").reverse().join("/")} ${props.shift} - 6 configured pump slots_`,
-      "_Mapping notice: slot numbers below are generated from the Petrol/Diesel pump arrays; physical nozzle numbering has not been verified against this station's layout._",
-    ];
-
-    for (const nozzle of nozzleSpecs) {
-      const current = nozzle.current;
-      const previousPump = nozzle.previous;
-
-      const topKsh = readingValue(current?.closingKsh);
-      const topLitres = readingValue(current?.closingL);
-      const bottomKsh = readingValue(current?.openingKsh);
-      const bottomLitres = readingValue(current?.openingL);
-
-      const previousTopKsh = readingValue(previousPump?.closingKsh);
-      const previousTopLitres = readingValue(previousPump?.closingL);
-
-      const hasCurrent =
-        Boolean(current) &&
-        topKsh !== null &&
-        topLitres !== null &&
-        bottomKsh !== null &&
-        bottomLitres !== null;
-
-      const hasPrevious =
-        Boolean(previousPump) &&
-        previousTopKsh !== null &&
-        previousTopLitres !== null;
-
-      const countersNonNegative =
-        hasCurrent &&
-        topKsh !== null &&
-        topLitres !== null &&
-        bottomKsh !== null &&
-        bottomLitres !== null &&
-        topKsh >= bottomKsh &&
-        topLitres >= bottomLitres;
-      if (countersNonNegative) verifiedNozzles += 1;
-
-      const kshDifference =
-        hasPrevious && bottomKsh !== null && previousTopKsh !== null
-          ? bottomKsh - previousTopKsh
-          : null;
-      const litresDifference =
-        hasPrevious && bottomLitres !== null && previousTopLitres !== null
-          ? bottomLitres - previousTopLitres
-          : null;
-
-      const continuity =
-        !hasCurrent || !hasPrevious
-          ? "UNVERIFIED — previous/current reading missing"
-          : kshDifference === 0 && litresDifference === 0
-            ? "CONTINUOUS"
-            : `DISCONTINUITY — Ksh difference ${money(kshDifference || 0)}; litres difference ${number(litresDifference || 0)}`;
-      if (continuity === "CONTINUOUS") continuousNozzles += 1;
-
-      const salesKsh =
-        hasCurrent && topKsh !== null && bottomKsh !== null
-          ? topKsh - bottomKsh
-          : null;
-      const salesLitres =
-        hasCurrent && topLitres !== null && bottomLitres !== null
-          ? topLitres - bottomLitres
-          : null;
-      const counterCheck =
-        salesKsh === null || salesLitres === null
-          ? "UNVERIFIED — missing counter"
-          : salesKsh < 0 || salesLitres < 0
-            ? "BACKWARD COUNTER — closing is below opening"
-            : "OK";
-
-      // Never let a backwards/reset meter reduce shift revenue totals. Keep
-      // the raw difference visible above, but exclude it from calculated
-      // totals until an authorized correction/reconciliation is made.
-      if (
-        nozzle.fuel === "PETROL" &&
-        salesKsh !== null &&
-        salesLitres !== null &&
-        salesKsh >= 0 &&
-        salesLitres >= 0
-      ) {
-        petrolKsh += salesKsh;
-        petrolLitres += salesLitres;
-      } else if (
-        nozzle.fuel === "DIESEL" &&
-        salesKsh !== null &&
-        salesLitres !== null &&
-        salesKsh >= 0 &&
-        salesLitres >= 0
-      ) {
-        dieselKsh += salesKsh;
-        dieselLitres += salesLitres;
-      }
-
-      const priceCheck =
-        salesLitres !== null && salesLitres > 0 && salesKsh !== null
-          ? nozzle.price > 0
-            ? (() => {
-                const actualPrice = salesKsh / salesLitres;
-                const difference = actualPrice - nozzle.price;
-                const status =
-                  Math.abs(difference) > 0.01 ? " — PRICE MISMATCH" : "";
-                return `${money(salesKsh)} / ${number(salesLitres)} = ${money(actualPrice)}; station price ${money(nozzle.price)}; difference ${money(difference)} / L${status}`;
-              })()
-            : `${money(salesKsh)} / ${number(salesLitres)} = ${money(salesKsh / salesLitres)}; station price UNAVAILABLE`
-          : "Not available";
-
-      nozzleLines.push(
-        `\n_Slot ${nozzle.no} — ${nozzle.fuel}_`,
-        `- Top - ${topKsh === null ? "MISSING" : money(topKsh)} - ${topLitres === null ? "MISSING" : number(topLitres)}`,
-        `- Bottom - ${bottomKsh === null ? "MISSING" : money(bottomKsh)} - ${bottomLitres === null ? "MISSING" : number(bottomLitres)}`,
-        `- _Ksh Sales - ${salesKsh === null ? "UNVERIFIED" : money(salesKsh)}_`,
-        `- _Litres - ${salesLitres === null ? "UNVERIFIED" : number(salesLitres)}_`,
-        `- Price check - ${priceCheck}`,
-        `- Counter check - ${counterCheck}`,
-        ...(hasCurrent && topKsh === bottomKsh && topLitres === bottomLitres
-          ? ["- No sale - Opening = Closing"]
-          : []),
-        `- Continuity - ${continuity}`,
+    const fuels = Object.keys(props.pumpsByFuelType || {});
+    const summaries = fuels.map((fuel) => {
+      const currentRows = props.pumpsByFuelType[fuel] || [];
+      const previousRows = previousPumpsForFuel(previous, fuel);
+      const previousById = new Map(
+        previousRows
+          .filter((row) => row.id)
+          .map((row) => [String(row.id), row]),
       );
-    }
-
-    const totalSales = petrolKsh + dieselKsh;
+      let fuelKsh = 0,
+        fuelLitres = 0,
+        verified = 0,
+        continuous = 0;
+      const lines = [
+        `\n_${fuel.toUpperCase()} — ${currentRows.length} configured pump/nozzle meter(s)_`,
+      ];
+      for (const pump of currentRows) {
+        const id = String(pump.id || "").trim();
+        const prior = id ? previousById.get(id) : undefined;
+        const topKsh = readingValue(pump.closingKsh),
+          topLitres = readingValue(pump.closingL);
+        const bottomKsh = readingValue(pump.openingKsh),
+          bottomLitres = readingValue(pump.openingL);
+        const priorKsh = readingValue(prior?.closingKsh),
+          priorLitres = readingValue(prior?.closingL);
+        const hasCurrent =
+          topKsh !== null &&
+          topLitres !== null &&
+          bottomKsh !== null &&
+          bottomLitres !== null;
+        const hasPrevious = priorKsh !== null && priorLitres !== null;
+        const complete =
+          topKsh !== null &&
+          topLitres !== null &&
+          bottomKsh !== null &&
+          bottomLitres !== null &&
+          topKsh >= bottomKsh &&
+          topLitres >= bottomLitres;
+        if (complete) verified++;
+        const kshDiff =
+          hasPrevious && bottomKsh !== null ? bottomKsh - priorKsh : null;
+        const litreDiff =
+          hasPrevious && bottomLitres !== null
+            ? bottomLitres - priorLitres
+            : null;
+        const continuity = !id
+          ? "UNVERIFIED — meter has no stable ID"
+          : !prior
+            ? "UNVERIFIED — no matching meter ID in previous shift"
+            : !hasCurrent || !hasPrevious
+              ? "UNVERIFIED — previous/current reading missing"
+              : kshDiff === 0 && litreDiff === 0
+                ? "CONTINUOUS"
+                : `DISCONTINUITY — Ksh difference ${money(kshDiff || 0)}; litres difference ${number(litreDiff || 0)}`;
+        if (continuity === "CONTINUOUS") continuous++;
+        const salesKsh =
+          topKsh !== null && bottomKsh !== null ? topKsh - bottomKsh : null;
+        const salesLitres =
+          topLitres !== null && bottomLitres !== null
+            ? topLitres - bottomLitres
+            : null;
+        const counterCheck =
+          salesKsh === null || salesLitres === null
+            ? "UNVERIFIED — missing counter"
+            : salesKsh < 0 || salesLitres < 0
+              ? "BACKWARD COUNTER — closing is below opening"
+              : "OK";
+        if (
+          salesKsh !== null &&
+          salesLitres !== null &&
+          salesKsh >= 0 &&
+          salesLitres >= 0
+        ) {
+          fuelKsh += salesKsh;
+          fuelLitres += salesLitres;
+        }
+        const price = Number(props.fuelPrices[fuel] || 0);
+        const priceCheck =
+          salesLitres !== null && salesLitres > 0 && salesKsh !== null
+            ? price > 0
+              ? `${money(salesKsh / salesLitres)} per L; station price ${money(price)}${Math.abs(salesKsh / salesLitres - price) > 0.01 ? " — PRICE MISMATCH" : ""}`
+              : "Station price unavailable"
+            : "Not available";
+        lines.push(
+          `\n_Meter ${id || "(missing ID)"}_`,
+          `- Top / closing - ${topKsh === null ? "MISSING" : money(topKsh)} Ksh; ${topLitres === null ? "MISSING" : number(topLitres)} L`,
+          `- Bottom / opening - ${bottomKsh === null ? "MISSING" : money(bottomKsh)} Ksh; ${bottomLitres === null ? "MISSING" : number(bottomLitres)} L`,
+          `- Ksh sales - ${salesKsh === null ? "UNVERIFIED" : money(salesKsh)}`,
+          `- Litres sold - ${salesLitres === null ? "UNVERIFIED" : number(salesLitres)}`,
+          `- Counter check - ${counterCheck}`,
+          `- Price check - ${priceCheck}`,
+          `- Continuity - ${continuity}`,
+        );
+      }
+      for (const row of previousRows.filter(
+        (row) =>
+          row.id &&
+          !currentRows.some((pump) => String(pump.id || "") === String(row.id)),
+      ))
+        lines.push(
+          `\n_Meter ${row.id}_ — present in previous shift but absent from current station meter list; verify removal/inactivity.`,
+        );
+      return {
+        fuel,
+        fuelKsh,
+        fuelLitres,
+        verified,
+        continuous,
+        configured: currentRows.length,
+        lines,
+      };
+    });
+    const totalSales = summaries.reduce((sum, row) => sum + row.fuelKsh, 0);
+    const totalLitres = summaries.reduce((sum, row) => sum + row.fuelLitres, 0);
+    const configured = summaries.reduce((sum, row) => sum + row.configured, 0);
+    const verified = summaries.reduce((sum, row) => sum + row.verified, 0);
     const totalExpenses = props.expenses.reduce(
       (sum, expense) => sum + (numericValue(expense.amount) ?? 0),
       0,
     );
     const cash = totalSales - Number(props.till || 0) - totalExpenses;
-
+    const allVerified = configured > 0 && verified === configured;
     const salesLines = [
       `*${dateLabel(props.date)} ${props.shift}*`,
-      `Petrol: ${props.currencySymbol} ${money(petrolKsh)}`,
-      `Diesel: ${props.currencySymbol} ${money(dieselKsh)}`,
-      `${verifiedNozzles === 6 ? "Total sales" : "Total sales (PARTIAL — missing nozzle readings)"} - ${props.currencySymbol} ${money(totalSales)}`,
+      ...summaries.map(
+        (row) =>
+          `${row.fuel.toUpperCase()}: ${props.currencySymbol} ${money(row.fuelKsh)}`,
+      ),
+      `${allVerified ? "Total sales" : "Total sales (PARTIAL — meter readings missing/invalid)"} - ${props.currencySymbol} ${money(totalSales)}`,
       `Till - ${props.currencySymbol} ${money(props.till)}`,
       ...props.expenses.map(
         (expense) =>
           `${expense.desc || expense.name || "Unlabelled expense"} - ${props.currencySymbol} ${money(Number(expense.amount || 0))}`,
       ),
       `Total expenses - ${props.currencySymbol} ${money(totalExpenses)}`,
-      `${verifiedNozzles === 6 ? "Cash" : "Cash (PARTIAL — verify missing nozzle readings)"} - ${props.currencySymbol} ${money(cash)}`,
+      `${allVerified ? "Cash" : "Cash (PARTIAL — verify meter readings)"} - ${props.currencySymbol} ${money(cash)}`,
     ];
-
-    const previousPetrolDip = readingValue(previous?.pmsTankClosing);
-    const previousDieselDip = readingValue(previous?.agoTankClosing);
-    const currentPetrolDip = readingValue(props.petrolDeepstickClosing);
-    const currentDieselDip = readingValue(props.dieselDeepstickClosing);
-
+    const previousPetrolDip = readingValue(previous?.pmsTankClosing),
+      previousDieselDip = readingValue(previous?.agoTankClosing);
+    const currentPetrolDip = readingValue(props.petrolDeepstickClosing),
+      currentDieselDip = readingValue(props.dieselDeepstickClosing);
     const petrolDipSold =
       previousPetrolDip === null || currentPetrolDip === null
         ? null
@@ -326,20 +236,19 @@ export default function SalesFormatGenerator(props: Props) {
       previousDieselDip === null || currentDieselDip === null
         ? null
         : previousDieselDip - currentDieselDip;
-
-    nozzleLines.push(
-      `\n_PETROL TOTAL - ${money(petrolKsh)} / ${number(petrolLitres)} L_`,
-      `_DIESEL TOTAL - ${money(dieselKsh)} / ${number(dieselLitres)} L_`,
-      `_GRAND TOTAL - ${money(totalSales)} / ${number(petrolLitres + dieselLitres)} L_`,
-      `\nNozzle readings verified: ${verifiedNozzles}/6. Totals are partial if fewer than six nozzles are verified.`,
+    const nozzleLines = [
+      `_${props.date.split("-").reverse().join("/")} ${props.shift} — ${configured} configured pump/nozzle meter(s)_`,
+      ...summaries.flatMap((row) => [
+        `\n_${row.fuel.toUpperCase()} totals — ${row.verified}/${row.configured} readings verified; ${row.continuous}/${row.configured} continuous_`,
+        ...row.lines,
+      ]),
+      `\n_CONFIGURED METERS VERIFIED: ${verified}/${configured}. Totals are partial unless every configured meter has valid counters._`,
       `\nDeepstick verification (previous shift: ${props.previousShiftLabel})`,
-      `Petrol: previous closing ${previousPetrolDip === null ? "UNAVAILABLE" : number(previousPetrolDip)} L; current closing ${currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(petrolLitres)}; variance ${petrolDipSold === null ? "UNVERIFIED" : number(petrolLitres - petrolDipSold) + " L"}`,
-      `Diesel: previous closing ${previousDieselDip === null ? "UNAVAILABLE" : number(previousDieselDip)} L; current closing ${currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(dieselLitres)}; variance ${dieselDipSold === null ? "UNVERIFIED" : number(dieselLitres - dieselDipSold) + " L"}`,
-    );
-
-    const pumpText = nozzleLines.join("\n");
-    const salesText = salesLines.join("\n");
-
+      `Petrol: previous closing ${previousPetrolDip === null ? "UNAVAILABLE" : number(previousPetrolDip)} L; current closing ${currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(summaries.find((row) => row.fuel === "petrol")?.fuelLitres || 0)}`,
+      `Diesel: previous closing ${previousDieselDip === null ? "UNAVAILABLE" : number(previousDieselDip)} L; current closing ${currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(summaries.find((row) => row.fuel === "diesel")?.fuelLitres || 0)}`,
+    ];
+    const salesText = salesLines.join("\n"),
+      pumpText = nozzleLines.join("\n");
     return {
       salesText,
       pumpText,

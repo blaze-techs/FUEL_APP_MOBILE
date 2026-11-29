@@ -265,10 +265,8 @@ export default function SalesTracking() {
   // (tesseract.js, same-origin assets); text PDFs are read via their native
   // text layer first.
   const extractScanData = async (file: File): Promise<ScanResultData> => {
-    const today = todayLocalISO();
     const manualTemplate = (note: string): ScanResultData => ({
-      date: today,
-      shift: new Date().getHours() < 14 ? "Day" : "Night",
+      // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
       tillAmount: 0,
@@ -315,8 +313,8 @@ export default function SalesTracking() {
 
     const fields = extractSalesSheetFromText(text);
     return {
-      date: fields.date || today,
-      shift: fields.shift || (new Date().getHours() < 14 ? "Day" : "Night"),
+      date: fields.date,
+      shift: fields.shift,
       pumps: fields.pumps.map((p) => ({
         name: p.name,
         fuelType: p.fuelType,
@@ -733,9 +731,9 @@ export default function SalesTracking() {
 
     // A scan is a partial observation: a pump absent from the image means it
     // was not used. Preserve that pump's inherited/current readings.
-    // Unlabelled handwritten rows are matched by their opening totalizers
-    // (KSh + litres), then by a unique KSh/litre opening. Never infer a fuel
-    // type merely from row order.
+    // Explicit pump IDs take priority; otherwise require a unique opening
+    // meter match. Never assign a reading by row order or choose ambiguously.
+    let appliedPumpSales: number | null = null;
     if (data.pumps?.length) {
       const working: Record<string, any[]> = {};
       for (const ft of trackedFuelTypes)
@@ -764,31 +762,69 @@ export default function SalesTracking() {
           }
         }
 
+        const pumpId = String(p.name || "")
+          .trim()
+          .toUpperCase()
+          .replace(/\s+/g, "-");
+        const idMatches: Array<{ ft: string; index: number }> = [];
+        for (const ft of trackedFuelTypes) {
+          if (explicitType && ft !== explicitType) continue;
+          working[ft].forEach((row, index) => {
+            if (
+              String(row.id || "")
+                .trim()
+                .toUpperCase()
+                .replace(/\s+/g, "-") === pumpId
+            )
+              idMatches.push({ ft, index });
+          });
+        }
         candidates.sort((x, y) => y.score - x.score);
-        const match = candidates[0];
+        const bestScore = candidates[0]?.score;
+        const bestMatches = candidates.filter(
+          (candidate) => candidate.score === bestScore,
+        );
+        const match =
+          idMatches.length === 1
+            ? idMatches[0]
+            : idMatches.length > 1
+              ? null
+              : bestMatches.length === 1
+                ? bestMatches[0]
+                : null;
         if (!match) {
-          unmatched.push(p.name || "Unlabelled pump");
+          unmatched.push(
+            (p.name || "Unlabelled pump") + " (no unique pump match)",
+          );
           continue;
         }
 
         const row = working[match.ft][match.index];
-        const closingKsh = Number(p.closingReading || ksh);
-        const closingL = Number(p.closingLitres || litres);
+        const closingKsh = Number(p.closingReading ?? ksh);
+        const closingL = Number(p.closingLitres ?? litres);
+        // A preceding shift locks opening counters. Preserve inherited values.
+        const openingKsh = continuityLocked ? Number(row.openingKsh || 0) : ksh;
+        const openingL = continuityLocked ? Number(row.openingL || 0) : litres;
         working[match.ft][match.index] = {
           ...row,
-          openingKsh: ksh || row.openingKsh,
+          openingKsh,
           closingKsh,
-          openingL: litres || row.openingL,
+          openingL,
           closingL,
-          salesL: Number.isFinite(Number(p.salesLitres))
-            ? Number(p.salesLitres)
-            : Math.abs(closingL - Number(row.openingL || 0)),
-          salesKsh: Number.isFinite(Number(p.salesAmount))
-            ? Number(p.salesAmount)
-            : Math.abs(closingKsh - Number(row.openingKsh || 0)),
+          salesL: closingL - openingL,
+          salesKsh: closingKsh - openingKsh,
         };
       }
 
+      appliedPumpSales = trackedFuelTypes.reduce(
+        (total, ft) =>
+          total +
+          working[ft].reduce(
+            (sum, pump) => sum + Number(pump.salesKsh || 0),
+            0,
+          ),
+        0,
+      );
       for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
       if (unmatched.length) {
         toastError(
@@ -846,16 +882,41 @@ export default function SalesTracking() {
       }
     }
 
-    // The sheet's cash-in-hand is a cross-check: the form derives it from
-    // revenue - expenses - till. Compare against the value the scan itself
-    // implies so the check does not depend on the previous form state.
+    // Reconcile source total sales against the same matched pump readings
+    // that populate the form. Never overwrite meter-derived revenue silently.
+    if (
+      data.totalSales != null &&
+      appliedPumpSales != null &&
+      Math.abs(Number(data.totalSales) - appliedPumpSales) >
+        Math.max(1, Math.abs(Number(data.totalSales)) * 0.01)
+    ) {
+      toastError(
+        "Scanned total sales differ from matched pump sales. Review the pump rows before saving or printing.",
+      );
+    }
+    // Source cash is a cross-check against the form-derived cash.
     if (
       data.cashAmount !== null &&
       data.cashAmount !== undefined &&
       Number.isFinite(Number(data.cashAmount))
     ) {
       const scannedCash = Number(data.cashAmount);
-      const projectedCash = projectedCashFromScan(data, state.tillPayment);
+      const expenseTotal =
+        data.expenses &&
+        (data.expenses.length > 0 || data.confidence === "high")
+          ? data.expenses.reduce(
+              (sum, expense) => sum + Number(expense.amount || 0),
+              0,
+            )
+          : state.expenses.reduce(
+              (sum, expense) => sum + Number(expense.amount || 0),
+              0,
+            );
+      const effectiveTill = tillValue ?? state.tillPayment;
+      const projectedCash =
+        appliedPumpSales === null
+          ? null
+          : appliedPumpSales - expenseTotal - Number(effectiveTill || 0);
       if (
         projectedCash !== null &&
         Math.abs(scannedCash - projectedCash) >
@@ -972,11 +1033,9 @@ export default function SalesTracking() {
 
     pumps[index] = {
       ...pump,
-      // Totalizers may be recorded in either direction; sales are the absolute delta.
-      salesL: Math.abs(Number(pump.closingL || 0) - Number(pump.openingL || 0)),
-      salesKsh: Math.abs(
-        Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
-      ),
+      // Preserve signed deltas so a backward counter is visible and blocks save/export.
+      salesL: Number(pump.closingL || 0) - Number(pump.openingL || 0),
+      salesKsh: Number(pump.closingKsh || 0) - Number(pump.openingKsh || 0),
     };
 
     setPumpsForType(type, pumps);
@@ -1116,7 +1175,22 @@ export default function SalesTracking() {
     }
   };
 
+  const hasBackwardPumpCounters = () =>
+    trackedFuelTypes.some((ft) =>
+      pumpsForType(ft).some(
+        (pump) =>
+          Number(pump.closingKsh) < Number(pump.openingKsh) ||
+          Number(pump.closingL) < Number(pump.openingL),
+      ),
+    );
+
   const saveSalesData = () => {
+    if (hasBackwardPumpCounters()) {
+      toastError(
+        "Cannot save this shift: at least one pump closing counter is below its opening counter. Correct the readings or record an authorised meter reset before saving.",
+      );
+      return;
+    }
     const key = `${state.salesDate}_${state.shift}`;
 
     // Preserve posSales from the existing entry — POS sales (PointOfSale tab)
@@ -1249,17 +1323,51 @@ export default function SalesTracking() {
 
   const exportHandlers = {
     pdf: async () => {
+      if (hasBackwardPumpCounters()) {
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
+        return;
+      }
       await exportSalesPDF(getExportSnapshot());
     },
-    excel: () => exportSalesExcel(getExportSnapshot()),
-    txt: () => exportSalesTXT(getExportSnapshot()),
+    excel: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
+        return;
+      }
+      exportSalesExcel(getExportSnapshot());
+    },
+    txt: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError(
+          "Correct backward pump counters before printing or exporting this report.",
+        );
+        return;
+      }
+      exportSalesTXT(getExportSnapshot());
+    },
     whatsapp: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError(
+          "Correct backward pump counters before sharing this report.",
+        );
+        return;
+      }
       const data = getSalesData();
       const msg = `*${state.companyData.name}*\n\n*Fuel Sales Report*\n\n${data}\n\n*P.O. Box:* ${state.companyData.poBox || "N/A"}\n*CONTACTS:* ${state.companyData.contacts || "N/A"}\n*EMAIL:* ${state.companyData.email || "N/A"}`;
       const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
       window.open(url, "_blank");
     },
     email: () => {
+      if (hasBackwardPumpCounters()) {
+        toastError(
+          "Correct backward pump counters before sharing this report.",
+        );
+        return;
+      }
       const data = getSalesData();
       const subject = "Fuel Sales Report";
       const body = `${state.companyData.name}\n\nFuel Sales Report\n\n${data}\n\nP.O. Box: ${state.companyData.poBox || "N/A"}\nCONTACTS: ${state.companyData.contacts || "N/A"}\nEMAIL: ${state.companyData.email || "N/A"}`;
@@ -2246,12 +2354,14 @@ export default function SalesTracking() {
       <SalesFormatGenerator
         date={state.salesDate}
         shift={state.shift}
-        petrolPumps={state.pmsPumps || []}
-        dieselPumps={state.agoPumps || []}
+        pumpsByFuelType={Object.fromEntries(
+          trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
+        )}
+        fuelPrices={Object.fromEntries(
+          trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
+        )}
         expenses={state.expenses || []}
         till={state.tillPayment || 0}
-        petrolPrice={priceForType("petrol")}
-        dieselPrice={priceForType("diesel")}
         petrolDeepstickClosing={state.pmsTankClosing || 0}
         dieselDeepstickClosing={state.agoTankClosing || 0}
         previousShiftRecord={continuitySourceRecord || null}
