@@ -557,11 +557,10 @@ export default function ImageCropper({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="block max-w-full max-h-full shrink cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
+              className="block shrink-0 cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
               style={{
                 width: canvasSize.width + "px",
                 height: canvasSize.height + "px",
-                objectFit: "contain",
               }}
             />
           ) : (
@@ -601,6 +600,8 @@ export default function ImageCropper({
         <div className="flex items-center gap-1">
           <button
             onClick={handleZoomOut}
+            aria-label="Zoom out"
+            title="Zoom out"
             className="p-2 bg-gray-700 hover:bg-gray-600 text-gray-900 dark:text-white rounded-lg transition-colors disabled:opacity-50"
             disabled={zoom <= 0.5}
           >
@@ -611,6 +612,8 @@ export default function ImageCropper({
           </span>
           <button
             onClick={handleZoomIn}
+            aria-label="Zoom in"
+            title="Zoom in"
             className="p-2 bg-gray-700 hover:bg-gray-600 text-gray-900 dark:text-white rounded-lg transition-colors disabled:opacity-50"
             disabled={zoom >= 3}
           >

@@ -661,98 +661,98 @@ html.dark {
   width: 32px;
   height: 32px;
   border-radius: var(--radius-sm, 6px);
-  display:flex;
-  align-items:center;
-  justify-content:center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .fp-kpi-icon svg {
   width: 16px;
   height: 16px;
 }
 .fp-kpi-icon.gold {
-  background: rgba(197,160,89,0.12);
+  background: rgba(197, 160, 89, 0.12);
   color: #a07b34;
 }
 .fp-kpi-icon.positive {
-  background: rgba(74,222,128,0.14);
+  background: rgba(74, 222, 128, 0.14);
   color: #15803d;
 }
 .fp-kpi-icon.warning {
-  background: rgba(250,204,21,0.16);
+  background: rgba(250, 204, 21, 0.16);
   color: #92600a;
 }
 .fp-kpi-icon.info {
-  background: rgba(125,211,252,0.16);
+  background: rgba(125, 211, 252, 0.16);
   color: #0e7490;
 }
 .fp-kpi-value {
   font-size: 26px;
-  font-weight:700;
-  letter-spacing:-0.01em;
-  color:#1f2937;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #1f2937;
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 .fp-kpi-label {
   font-size: 12.5px;
-  color:#334155;
-  font-weight:500;
+  color: #334155;
+  font-weight: 500;
 }
 .fp-kpi-foot {
   font-size: 11.5px;
-  color:#64748b;
+  color: #64748b;
 }
 .fp-kpi-badge {
-  font-size:11px;
-  font-weight:600;
-  padding:3px 8px;
-  border-radius:20px;
-  display:inline-flex;
-  align-items:center;
-  gap:4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .fp-kpi-badge.positive {
-  background: rgba(74,222,128,0.14);
-  color:#15803d;
+  background: rgba(74, 222, 128, 0.14);
+  color: #15803d;
 }
 .fp-kpi-badge.warning {
-  background: rgba(250,204,21,0.16);
-  color:#92600a;
+  background: rgba(250, 204, 21, 0.16);
+  color: #92600a;
 }
 .fp-price-card {
-  background:#ffffff;
-  border:1px solid #e5e7eb;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
   border-radius: var(--radius-md, 9px);
-  padding:14px 16px;
-  display:flex;
-  flex-direction:column;
-  gap:8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   transition:
     border-color 0.15s ease,
     background 0.15s ease;
 }
 .fp-price-card:hover {
-  border-color:#c5a059;
-  background:#fbfbfd;
+  border-color: #c5a059;
+  background: #fbfbfd;
 }
 .fp-price-card .fp-price-label {
-  font-size:11.5px;
-  color:#334155;
-  font-weight:500;
+  font-size: 11.5px;
+  color: #334155;
+  font-weight: 500;
 }
 .fp-price-card .fp-price-value {
-  font-size:22px;
-  font-weight:700;
-  color:#1f2937;
+  font-size: 22px;
+  font-weight: 700;
+  color: #1f2937;
   font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 .fp-price-card .fp-price-unit {
-  font-size:11px;
-  color:#64748b;
+  font-size: 11px;
+  color: #64748b;
 }
 .fp-price-card .fp-price-swatch {
-  width:10px;
-  height:10px;
-  border-radius:3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
 }
 
 /* Calm KPI/stat card — dark surface, white value, small colored icon chip.
@@ -1179,17 +1179,9 @@ html.dark tr:hover {
   background-color: rgba(212, 175, 55, 0.08);
 }
 
-/* Canvas for signatures */
-canvas {
-  border: 1px dashed var(--primary);
-  border-radius: 12px;
-  background: #f9f9f9;
-  width: 100%;
-}
-
-html.dark canvas {
-  background: #222;
-}
+/* Canvases size themselves (bitmap + component classes). Do not add bare
+   `canvas` rules here: a global height clamp squashes the image cropper,
+   Chart.js charts, signature pads and QR codes at the same time. */
 
 /* History panels */
 .history-panel {
@@ -1567,10 +1559,6 @@ html.dark .summary-value {
   .summary-value {
     font-size: 1.2rem;
   }
-
-  canvas {
-    height: 60px !important;
-  }
 }
 
 @media (max-width: 480px) {
@@ -1772,10 +1760,6 @@ html.dark .summary-value {
   .space-y-4 > * + * {
     margin-top: 0.3rem;
   }
-
-  canvas {
-    height: 40px !important;
-  }
 }
 
 /* Laptop 9:16 aspect ratio optimization */
@@ -1892,10 +1876,6 @@ html.dark .summary-value {
   }
   .space-y-4 > * + * {
     margin-top: 0.5rem;
-  }
-
-  canvas {
-    height: 50px !important;
   }
 }
 
@@ -2387,7 +2367,6 @@ html.dark select option {
   }
   img,
   video,
-  canvas,
   svg {
     max-width: 100%;
     height: auto;
@@ -3927,7 +3906,6 @@ html[data-color-theme] .fp-btn-primary:hover {
   }
 }
 
-
 /* ─────────────────────────────────────────────────────────────────────
    Mobile interaction hardening
    Keep every feature reachable on narrow screens without changing the
@@ -3950,11 +3928,12 @@ html[data-color-theme] .fp-btn-primary:hover {
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  /* Prevent long labels, tables and media from forcing the viewport wider. */
+  /* Prevent long labels, tables and media from forcing the viewport wider.
+     Canvases are excluded: they size themselves, and capping a zoomed image
+     cropper's width while leaving its height alone destroys the aspect ratio. */
   img,
   video,
   iframe,
-  canvas,
   svg {
     max-width: 100%;
   }
@@ -3978,7 +3957,10 @@ html[data-color-theme] .fp-btn-primary:hover {
      area. Components can override these values with inline styles. */
   [data-mobile-sheet],
   [data-mobile-modal] {
-    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px);
+    max-height: calc(
+      100dvh - env(safe-area-inset-top, 0px) -
+        env(safe-area-inset-bottom, 0px) - 16px
+    );
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
@@ -4024,11 +4006,12 @@ html[data-color-theme] .fp-btn-primary:hover {
   }
 }
 
-
 /* Fullscreen player chrome is hidden while the content itself occupies the full display. */
 .fuelpro-fullscreen-target:fullscreen [data-fuelpro-fullscreen-chrome],
 .fuelpro-fullscreen-target:-webkit-full-screen [data-fuelpro-fullscreen-chrome],
-html.fuelpro-fullscreen-active .fuelpro-fullscreen-target [data-fuelpro-fullscreen-chrome] {
+html.fuelpro-fullscreen-active
+  .fuelpro-fullscreen-target
+  [data-fuelpro-fullscreen-chrome] {
   display: none !important;
 }
 
@@ -4083,7 +4066,8 @@ html.fuelpro-fullscreen-active .fullscreen-player-overlay {
 }
 
 html:has(.fuelpro-fullscreen-target:fullscreen) .fullscreen-player-overlay,
-html:has(.fuelpro-fullscreen-target:-webkit-full-screen) .fullscreen-player-overlay {
+html:has(.fuelpro-fullscreen-target:-webkit-full-screen)
+  .fullscreen-player-overlay {
   padding: 0 !important;
   background: #000 !important;
   backdrop-filter: none !important;
@@ -4146,9 +4130,6 @@ html:fullscreen::backdrop {
   }
 }
 
-
-
-
 /* Immersive fullscreen: promote the actual game/video surface, not its
    surrounding preview/modal shell. */
 [data-fuelpro-fullscreen-content]:fullscreen,
@@ -4189,27 +4170,33 @@ html:has(.fuelpro-fullscreen-content:-webkit-full-screen) body {
   background: #000 !important;
 }
 
-html:has([data-fuelpro-fullscreen-content]:fullscreen) .fullscreen-player-overlay,
-html:has(.fuelpro-fullscreen-content:-webkit-full-screen) .fullscreen-player-overlay {
+html:has([data-fuelpro-fullscreen-content]:fullscreen)
+  .fullscreen-player-overlay,
+html:has(.fuelpro-fullscreen-content:-webkit-full-screen)
+  .fullscreen-player-overlay {
   visibility: hidden !important;
   pointer-events: none !important;
   background: transparent !important;
   backdrop-filter: none !important;
 }
 
-
 /* Immersive fullscreen regression fix: any FuelPro player container becomes
    the sole edge-to-edge surface. App/player chrome is removed; the actual
    iframe/video and its required native controls remain visible. */
 .fuelpro-fullscreen-target:fullscreen .fuelpro-fullscreen-chrome,
 .fuelpro-fullscreen-target:-webkit-full-screen .fuelpro-fullscreen-chrome,
-html.fuelpro-fullscreen-active .fuelpro-fullscreen-target .fuelpro-fullscreen-chrome {
+html.fuelpro-fullscreen-active
+  .fuelpro-fullscreen-target
+  .fuelpro-fullscreen-chrome {
   display: none !important;
 }
 
 .fuelpro-fullscreen-target:fullscreen [data-fuelpro-fullscreen-content],
-.fuelpro-fullscreen-target:-webkit-full-screen [data-fuelpro-fullscreen-content],
-html.fuelpro-fullscreen-active .fuelpro-fullscreen-target [data-fuelpro-fullscreen-content] {
+.fuelpro-fullscreen-target:-webkit-full-screen
+  [data-fuelpro-fullscreen-content],
+html.fuelpro-fullscreen-active
+  .fuelpro-fullscreen-target
+  [data-fuelpro-fullscreen-content] {
   position: absolute !important;
   inset: 0 !important;
   display: block !important;
@@ -4248,7 +4235,6 @@ html.fuelpro-fullscreen-active .fullscreen-player-overlay {
     min-height: 100svh !important;
   }
 }
-
 
 /* ==========================================================================
    FuelPro UX personalization layer
@@ -4319,7 +4305,6 @@ html[data-reduced-motion="true"] *::after {
   transition: width 0.35s ease;
 }
 
-
 /* Mobile/tablet touch hit-testing fix.
    Keep interactive controls above decorative/animated layers and prevent
    hover/transform styles from disabling touch on compact viewports. */
@@ -4364,7 +4349,6 @@ html[data-reduced-motion="true"] *::after {
     font-size: max(16px, 1em);
   }
 }
-
 
 /* ─── App shell scrolling ────────────────────────────────────────────────
    The dashboard is a fixed-height shell (100dvh) with ONE inner scroller
