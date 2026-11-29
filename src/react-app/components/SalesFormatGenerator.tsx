@@ -81,9 +81,8 @@ const matchPreviousPump = (
   current: Pump | undefined,
   index: number,
 ) =>
-  previousRows?.find(
-    (row) => row.id && current?.id && row.id === current.id,
-  ) ?? previousRows?.[index];
+  previousRows?.find((row) => row.id && current?.id && row.id === current.id) ??
+  previousRows?.[index];
 
 export default function SalesFormatGenerator(props: Props) {
   const [format, setFormat] = useState<"sales" | "pump" | "combined">(
@@ -97,42 +96,66 @@ export default function SalesFormatGenerator(props: Props) {
         no: 1,
         fuel: "PETROL",
         current: props.petrolPumps[0],
-        previous: matchPreviousPump(previous?.pmsPumps, props.petrolPumps[0], 0),
+        previous: matchPreviousPump(
+          previous?.pmsPumps,
+          props.petrolPumps[0],
+          0,
+        ),
         price: props.petrolPrice,
       },
       {
         no: 2,
         fuel: "DIESEL",
         current: props.dieselPumps[0],
-        previous: matchPreviousPump(previous?.agoPumps, props.dieselPumps[0], 0),
+        previous: matchPreviousPump(
+          previous?.agoPumps,
+          props.dieselPumps[0],
+          0,
+        ),
         price: props.dieselPrice,
       },
       {
         no: 3,
         fuel: "DIESEL",
         current: props.dieselPumps[1],
-        previous: matchPreviousPump(previous?.agoPumps, props.dieselPumps[1], 1),
+        previous: matchPreviousPump(
+          previous?.agoPumps,
+          props.dieselPumps[1],
+          1,
+        ),
         price: props.dieselPrice,
       },
       {
         no: 4,
         fuel: "PETROL",
         current: props.petrolPumps[1],
-        previous: matchPreviousPump(previous?.pmsPumps, props.petrolPumps[1], 1),
+        previous: matchPreviousPump(
+          previous?.pmsPumps,
+          props.petrolPumps[1],
+          1,
+        ),
         price: props.petrolPrice,
       },
       {
         no: 5,
         fuel: "DIESEL",
         current: props.dieselPumps[2],
-        previous: matchPreviousPump(previous?.agoPumps, props.dieselPumps[2], 2),
+        previous: matchPreviousPump(
+          previous?.agoPumps,
+          props.dieselPumps[2],
+          2,
+        ),
         price: props.dieselPrice,
       },
       {
         no: 6,
         fuel: "PETROL",
         current: props.petrolPumps[2],
-        previous: matchPreviousPump(previous?.pmsPumps, props.petrolPumps[2], 2),
+        previous: matchPreviousPump(
+          previous?.pmsPumps,
+          props.petrolPumps[2],
+          2,
+        ),
         price: props.petrolPrice,
       },
     ];
@@ -182,11 +205,12 @@ export default function SalesFormatGenerator(props: Props) {
           ? bottomLitres - previousTopLitres
           : null;
 
-      const continuity = !hasCurrent || !hasPrevious
-        ? "UNVERIFIED — previous/current reading missing"
-        : kshDifference === 0 && litresDifference === 0
-          ? "CONTINUOUS"
-          : `DISCONTINUITY — Ksh difference ${money(kshDifference || 0)}; litres difference ${number(litresDifference || 0)}`;
+      const continuity =
+        !hasCurrent || !hasPrevious
+          ? "UNVERIFIED — previous/current reading missing"
+          : kshDifference === 0 && litresDifference === 0
+            ? "CONTINUOUS"
+            : `DISCONTINUITY — Ksh difference ${money(kshDifference || 0)}; litres difference ${number(litresDifference || 0)}`;
 
       const salesKsh =
         hasCurrent && topKsh !== null && bottomKsh !== null
@@ -203,7 +227,11 @@ export default function SalesFormatGenerator(props: Props) {
             ? "BACKWARD COUNTER — closing is below opening"
             : "OK";
 
-      if (nozzle.fuel === "PETROL" && salesKsh !== null && salesLitres !== null) {
+      if (
+        nozzle.fuel === "PETROL" &&
+        salesKsh !== null &&
+        salesLitres !== null
+      ) {
         petrolKsh += salesKsh;
         petrolLitres += salesLitres;
       } else if (
@@ -236,9 +264,7 @@ export default function SalesFormatGenerator(props: Props) {
         `- _Litres - ${salesLitres === null ? "UNVERIFIED" : number(salesLitres)}_`,
         `- Price check - ${priceCheck}`,
         `- Counter check - ${counterCheck}`,
-        ...(hasCurrent &&
-        topKsh === bottomKsh &&
-        topLitres === bottomLitres
+        ...(hasCurrent && topKsh === bottomKsh && topLitres === bottomLitres
           ? ["- No sale - Opening = Closing"]
           : []),
         `- Continuity - ${continuity}`,
@@ -360,11 +386,7 @@ export default function SalesFormatGenerator(props: Props) {
         >
           <Clipboard size={15} /> Copy
         </button>
-        <button
-          type="button"
-          onClick={download}
-          className="btn btn-primary"
-        >
+        <button type="button" onClick={download} className="btn btn-primary">
           <Download size={15} /> Download TXT
         </button>
       </div>
