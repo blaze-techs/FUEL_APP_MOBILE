@@ -740,20 +740,40 @@ export default function SalesTracking() {
           }
         }
 
-        const pumpId = String(p.name || "").trim().toUpperCase().replace(/\s+/g, "-");
+        const pumpId = String(p.name || "")
+          .trim()
+          .toUpperCase()
+          .replace(/\s+/g, "-");
         const idMatches: Array<{ ft: string; index: number }> = [];
         for (const ft of trackedFuelTypes) {
           if (explicitType && ft !== explicitType) continue;
           working[ft].forEach((row, index) => {
-            if (String(row.id || "").trim().toUpperCase().replace(/\s+/g, "-") === pumpId) idMatches.push({ ft, index });
+            if (
+              String(row.id || "")
+                .trim()
+                .toUpperCase()
+                .replace(/\s+/g, "-") === pumpId
+            )
+              idMatches.push({ ft, index });
           });
         }
         candidates.sort((x, y) => y.score - x.score);
         const bestScore = candidates[0]?.score;
-        const bestMatches = candidates.filter((candidate) => candidate.score === bestScore);
-        const match = idMatches.length === 1 ? idMatches[0] : idMatches.length > 1 ? null : bestMatches.length === 1 ? bestMatches[0] : null;
+        const bestMatches = candidates.filter(
+          (candidate) => candidate.score === bestScore,
+        );
+        const match =
+          idMatches.length === 1
+            ? idMatches[0]
+            : idMatches.length > 1
+              ? null
+              : bestMatches.length === 1
+                ? bestMatches[0]
+                : null;
         if (!match) {
-          unmatched.push((p.name || "Unlabelled pump") + " (no unique pump match)");
+          unmatched.push(
+            (p.name || "Unlabelled pump") + " (no unique pump match)",
+          );
           continue;
         }
 
@@ -774,7 +794,15 @@ export default function SalesTracking() {
         };
       }
 
-      appliedPumpSales = trackedFuelTypes.reduce((total, ft) => total + working[ft].reduce((sum, pump) => sum + Number(pump.salesKsh || 0), 0), 0);
+      appliedPumpSales = trackedFuelTypes.reduce(
+        (total, ft) =>
+          total +
+          working[ft].reduce(
+            (sum, pump) => sum + Number(pump.salesKsh || 0),
+            0,
+          ),
+        0,
+      );
       for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
       if (unmatched.length) {
         toastError(
@@ -834,8 +862,15 @@ export default function SalesTracking() {
 
     // Reconcile source total sales against the same matched pump readings
     // that populate the form. Never overwrite meter-derived revenue silently.
-    if (data.totalSales != null && appliedPumpSales != null && Math.abs(Number(data.totalSales) - appliedPumpSales) > Math.max(1, Math.abs(Number(data.totalSales)) * 0.01)) {
-      toastError("Scanned total sales differ from matched pump sales. Review the pump rows before saving or printing.");
+    if (
+      data.totalSales != null &&
+      appliedPumpSales != null &&
+      Math.abs(Number(data.totalSales) - appliedPumpSales) >
+        Math.max(1, Math.abs(Number(data.totalSales)) * 0.01)
+    ) {
+      toastError(
+        "Scanned total sales differ from matched pump sales. Review the pump rows before saving or printing.",
+      );
     }
     // Source cash is a cross-check against the form-derived cash.
     if (
@@ -844,13 +879,22 @@ export default function SalesTracking() {
       Number.isFinite(Number(data.cashAmount))
     ) {
       const scannedCash = Number(data.cashAmount);
-      const expenseTotal = data.expenses && (data.expenses.length > 0 || data.confidence === "high")
-        ? data.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
-        : state.expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+      const expenseTotal =
+        data.expenses &&
+        (data.expenses.length > 0 || data.confidence === "high")
+          ? data.expenses.reduce(
+              (sum, expense) => sum + Number(expense.amount || 0),
+              0,
+            )
+          : state.expenses.reduce(
+              (sum, expense) => sum + Number(expense.amount || 0),
+              0,
+            );
       const effectiveTill = tillValue ?? state.tillPayment;
-      const projectedCash = appliedPumpSales === null
-        ? null
-        : appliedPumpSales - expenseTotal - Number(effectiveTill || 0);
+      const projectedCash =
+        appliedPumpSales === null
+          ? null
+          : appliedPumpSales - expenseTotal - Number(effectiveTill || 0);
       if (
         projectedCash !== null &&
         Math.abs(scannedCash - projectedCash) >
