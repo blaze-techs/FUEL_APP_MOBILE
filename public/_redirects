@@ -1,11 +1,20 @@
-# SPA fallback for the public station mini sites.
+# Public station mini sites.
 #
-# The app uses hash routing, so `/#/site/<slug>` needs no host support. The
-# clean path `/site/<slug>` does, and on Cloudflare Pages the actual mechanism
-# is `functions/site/[[path]].ts` — this project ignores `_redirects` rules
-# (verified: both `/site/*` and a wholesale `/*` rule still returned the static
-# 404 page). The rule is kept because it is correct, harmless, and covers any
-# host that does honour the file.
+# The app uses hash routing, so `/#/site/<slug>` needs no host support. The clean
+# path `/site/<slug>` is served by `functions/site/[[path]].ts` on Cloudflare
+# Pages and by the Worker's `not_found_handling: single-page-application` (see
+# wrangler.jsonc), then rewritten to the hash route by index.html. Vercel uses
+# the `/site/:slug` route in vercel.json.
 #
-# 200 (not 301) so the address bar keeps the clean URL.
-/site/*  /index.html  200
+# There is deliberately no catch-all rewrite here. `wrangler deploy` validates
+# this file server-side and rejects `/* -> /index.html` style rules:
+#
+#   Invalid _redirects configuration:
+#   Infinite loop detected in this rule. This would cause a redirect to strip
+#   `.html` or `/index` and end up triggering this rule again. [code: 100324]
+#
+# That failed the "Deploy Cloudflare Worker production service" job on every
+# push to main. The rule was also redundant: Cloudflare Pages ignores this file
+# for this project (verified: /site/* returned the static 404, not the shell),
+# and the Worker's SPA fallback already serves index.html for unknown paths.
+# src/test/cloudflare-assets.test.ts fails the build if such a rule returns.
