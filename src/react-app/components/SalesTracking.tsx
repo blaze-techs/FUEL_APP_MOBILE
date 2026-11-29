@@ -2307,8 +2307,8 @@ export default function SalesTracking() {
       <SalesFormatGenerator
         date={state.salesDate}
         shift={state.shift}
-        petrolPumps={state.pmsPumps || []}
-        dieselPumps={state.agoPumps || []}
+        pumpsByFuelType={Object.fromEntries(trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]))}
+        fuelPrices={Object.fromEntries(trackedFuelTypes.map((ft) => [ft, priceForType(ft)]))}
         expenses={state.expenses || []}
         till={state.tillPayment || 0}
         petrolPrice={priceForType("petrol")}
