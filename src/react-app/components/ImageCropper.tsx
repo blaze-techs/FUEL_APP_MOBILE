@@ -551,23 +551,23 @@ export default function ImageCropper({
       >
         <div className="grid min-h-full min-w-full place-items-center">
           {image ? (
-          <canvas
-            ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            className="block max-w-none max-h-none shrink-0 cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
-            style={{
-              width: canvasSize.width + "px",
-              height: canvasSize.height + "px",
-            }}
-          />
-        ) : (
-          <div className="text-gray-500 dark:text-gray-400 text-center">
-            <div className="animate-spin w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full mx-auto mb-2"></div>
-            <p>Loading image...</p>
-          </div>
+            <canvas
+              ref={canvasRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="block max-w-none max-h-none shrink-0 cursor-crosshair rounded-lg border-2 border-gray-500 touch-none select-none shadow-2xl"
+              style={{
+                width: canvasSize.width + "px",
+                height: canvasSize.height + "px",
+              }}
+            />
+          ) : (
+            <div className="text-gray-500 dark:text-gray-400 text-center">
+              <div className="animate-spin w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full mx-auto mb-2"></div>
+              <p>Loading image...</p>
+            </div>
           )}
         </div>
       </div>
