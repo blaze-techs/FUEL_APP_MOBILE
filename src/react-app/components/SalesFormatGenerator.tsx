@@ -100,14 +100,14 @@ export default function SalesFormatGenerator(props: Props) {
         const priorKsh = readingValue(prior?.closingKsh), priorLitres = readingValue(prior?.closingL);
         const hasCurrent = topKsh !== null && topLitres !== null && bottomKsh !== null && bottomLitres !== null;
         const hasPrevious = priorKsh !== null && priorLitres !== null;
-        const complete = hasCurrent && topKsh >= bottomKsh && topLitres >= bottomLitres;
+        const complete = topKsh !== null && topLitres !== null && bottomKsh !== null && bottomLitres !== null && topKsh >= bottomKsh && topLitres >= bottomLitres;
         if (complete) verified++;
         const kshDiff = hasPrevious && bottomKsh !== null ? bottomKsh - priorKsh : null;
         const litreDiff = hasPrevious && bottomLitres !== null ? bottomLitres - priorLitres : null;
         const continuity = !id ? "UNVERIFIED — meter has no stable ID" : !prior ? "UNVERIFIED — no matching meter ID in previous shift" : !hasCurrent || !hasPrevious ? "UNVERIFIED — previous/current reading missing" : kshDiff === 0 && litreDiff === 0 ? "CONTINUOUS" : `DISCONTINUITY — Ksh difference ${money(kshDiff || 0)}; litres difference ${number(litreDiff || 0)}`;
         if (continuity === "CONTINUOUS") continuous++;
-        const salesKsh = hasCurrent ? topKsh - bottomKsh : null;
-        const salesLitres = hasCurrent ? topLitres - bottomLitres : null;
+        const salesKsh = topKsh !== null && bottomKsh !== null ? topKsh - bottomKsh : null;
+        const salesLitres = topLitres !== null && bottomLitres !== null ? topLitres - bottomLitres : null;
         const counterCheck = salesKsh === null || salesLitres === null ? "UNVERIFIED — missing counter" : salesKsh < 0 || salesLitres < 0 ? "BACKWARD COUNTER — closing is below opening" : "OK";
         if (salesKsh !== null && salesLitres !== null && salesKsh >= 0 && salesLitres >= 0) { fuelKsh += salesKsh; fuelLitres += salesLitres; }
         const price = Number(props.fuelPrices[fuel] || 0);
