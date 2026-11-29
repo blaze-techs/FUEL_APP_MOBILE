@@ -153,6 +153,47 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
+      - name: Enforce Cloudflare Worker production branch, Node 22 and deploy command
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Cloudflare credentials are missing. Store a newly rotated user-owned API token in CLOUDFLARE and the account ID in CLOUDFLARE_ACCOUNT_ID."
+            exit 1
+          fi
+          scripts=$(curl -fsS "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          worker_tag=$(printf '%s' "$scripts" | jq -er '.result[] | select(.id == "fuelappmobile") | .tag')
+          payload=$(jq -n '{
+            git_repository: {branch: "main"},
+            production_settings: {
+              build_command: "npm run build",
+              deploy_command: "npx wrangler deploy",
+              environment_variables: {
+                NODE_VERSION: {value: "22", is_secret: false}
+              }
+            },
+            previews_enabled: true,
+            previews_base_config: {
+              build_command: "npm run build",
+              deploy_command: "npx wrangler preview",
+              environment_variables: {
+                NODE_VERSION: {value: "22", is_secret: false}
+              }
+            }
+          }')
+          response=$(curl -sS -X PATCH "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/builds/workers/$worker_tag" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "$payload")
+          if ! printf '%s' "$response" | jq -e '.success == true' >/dev/null; then
+            echo "::error::Could not enforce Cloudflare Worker build settings. The CLOUDFLARE token must be user-owned and include Workers Builds Configuration: Edit and Workers Scripts: Read, in addition to deployment permissions."
+            printf '%s' "$response" | jq -r '.errors[]?.message // empty'
+            exit 1
+          fi
+          echo "Cloudflare Worker production branch is main; production deploy command is wrangler deploy; Node.js is pinned to 22; branch previews are isolated."
       - name: Deploy Worker and static assets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE }}
