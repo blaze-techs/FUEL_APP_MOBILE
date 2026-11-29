@@ -93,8 +93,8 @@ export default function SalesFormatGenerator(props: Props) {
       const continuity = !hasCurrent || !hasPrevious ? "UNVERIFIED — previous/current reading missing" :
         kDiff === 0 && lDiff === 0 ? "CONTINUOUS" :
         `DISCONTINUITY — opening differs from previous closing (Ksh ${money(kDiff || 0)}; litres ${number(lDiff || 0)})`;
-      const salesK = value(p?.salesKsh) ?? (hasCurrent ? Math.abs((topK || 0) - (bottomK || 0)) : null);
-      const salesL = value(p?.salesL) ?? (hasCurrent ? Math.abs((topL || 0) - (bottomL || 0)) : null);
+      const salesK = !hasCurrent ? null : value(p?.salesKsh) ?? Math.abs((topK || 0) - (bottomK || 0));
+      const salesL = !hasCurrent ? null : value(p?.salesL) ?? Math.abs((topL || 0) - (bottomL || 0));
       nozzleLines.push(
         `\n_${spec.no}. ${spec.fuel}_`,
         `- Top - ${topK === null ? "MISSING" : money(topK)} - ${topL === null ? "MISSING" : number(topL)}`,
