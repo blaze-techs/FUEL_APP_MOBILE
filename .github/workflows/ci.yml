@@ -5,6 +5,7 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
 
 env:
   NODE_VERSION: '22'
@@ -34,7 +35,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if [ -z "${BASE_SHA:-}" ]; then
+            git fetch --no-tags origin main
+            BASE_SHA=$(git merge-base origin/main "$HEAD_SHA")
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
           changed_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'src/**/*.ts' 'src/**/*.tsx')
           for file in $changed_files; do
             [ -f "$file" ] || continue
