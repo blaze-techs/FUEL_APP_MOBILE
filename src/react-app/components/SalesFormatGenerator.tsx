@@ -74,7 +74,7 @@ export default function SalesFormatGenerator(props: Props) {
       { no: 6, fuel: "PETROL", rows: petrolPumps, previous: prev?.pmsPumps, index: 2, price: props.petrolPrice },
     ];
     const nozzleLines: string[] = [`_${props.date.split("-").reverse().join("/")} ${props.shift} - 6 nozzles_`];
-    let petrolLitres = 0, dieselLitres = 0, petrolKsh = 0, dieselKsh = 0;
+    let petrolLitres = 0, dieselLitres = 0, petrolKsh = 0, dieselKsh = 0, verifiedNozzles = 0;
     for (const spec of nozzleSpecs) {
       const p = spec.rows[spec.index];
       if (spec.fuel === "PETROL") {
@@ -88,6 +88,7 @@ export default function SalesFormatGenerator(props: Props) {
       const prevK = value(prior?.closingKsh), prevL = value(prior?.closingL);
       const hasCurrent = Boolean(p) && topK !== null && topL !== null && bottomK !== null && bottomL !== null && (topK > 0 || topL > 0 || bottomK > 0 || bottomL > 0);
       const hasPrevious = Boolean(prior) && prevK !== null && prevL !== null && (prevK > 0 || prevL > 0);
+      if (hasCurrent) verifiedNozzles += 1;
       const kDiff = hasPrevious && bottomK !== null ? bottomK - prevK : null;
       const lDiff = hasPrevious && bottomL !== null ? bottomL - prevL : null;
       const continuity = !hasCurrent || !hasPrevious ? "UNVERIFIED — previous/current reading missing" :
