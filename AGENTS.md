@@ -17214,3 +17214,108 @@ Workers-Builds leftover red.
 lockfile drifts from `package.json`, if build-only tooling returns to
 `dependencies`, if an unreferenced package is re-added, or if a remediated
 version drops below its patched floor.
+
+## Session 2026-11-29 (cont.) — The Worker deployed but never verified: two pipelines, one Worker (main 4069613a, DEPLOYED ALL THREE SURFACES)
+
+Follow-up to the dependency-audit work above. With the audit gate green,
+`Deploy` still failed on `main`, and each fix exposed the next defect.
+
+### 1. `wrangler deploy` validates `_redirects` server-side; Pages does not
+
+`Deploy Cloudflare Worker production service` failed on every push with:
+
+```
+✘ [ERROR] A request to the Cloudflare API
+  (/accounts/***/workers/scripts/fuelappmobile/versions) failed.
+
+  Invalid _redirects configuration:
+  Line 11: Infinite loop detected in this rule. This would cause a redirect to
+  strip `.html` or `/index` and end up triggering this rule again. [code: 100324]
+```
+
+`public/_redirects` carried `/site/*  /index.html  200`. The **Pages** job
+stayed green the whole time because Pages ignores this file for this project
+(verified live: `/site/publican-energy` returns the static 404, not the shell),
+which is exactly why the breakage was invisible for so long. The rule was
+redundant three ways over: `functions/site/[[path]].ts` on Pages,
+`assets.not_found_handling: single-page-application` on the Worker, and the
+`/site/:slug` route in `vercel.json`.
+
+**A catch-all rewrite to `/index.html` is never safe on Workers static
+assets.** Drop it rather than trying to make it valid. Pinned by
+`src/test/cloudflare-assets.test.ts`, which also asserts the SPA fallback
+still exists — removing the rule without that setting would break deep links.
+
+### 2. Two pipelines deploy the same Worker and race each other
+
+The next run deployed the Worker, then failed the verification it had been
+skipping:
+
+```
+Worker version -> 2026-11-29T12-34-06-263Z     <- a timestamp, not a commit
+```
+
+The tempting diagnosis (our build lacks `GITHUB_SHA`) is **wrong** — our own
+log shows the opposite:
+
+```
+[custom build] [version-stamp] .build-version written: 812f43c2...
+[custom build] [version-postbuild] dist/version.json written: 812f43c2...
+✨ Uploaded 3 files ... + /version.json + /sw.js + /index.html
+```
+
+Yet the served copies carried `built: 2026-11-29T12:36:03.351Z` — a moment
+*between* our postbuild (12:36:02.30) and our upload (12:36:04.90) — and
+`sw.js` carried the same timestamp in `CACHE_VERSION`, proving a whole second
+build wrote `dist/` and won the race. `wrangler deploy --dry-run` runs the
+build exactly **once**, so it is not wrangler.
+
+It is Cloudflare's **Workers Builds** integration — the
+`Workers Builds: fuelappmobile` check that has been red on every commit for
+months. It builds the same Worker but sets `WORKERS_CI_COMMIT_SHA`, not
+`GITHUB_SHA`, so `stamp-version.mjs` fell through to a timestamp.
+
+The integration itself is dashboard-scoped (cannot be reconfigured from the
+repo), but the *symptom* is a stamping bug: **two pipelines deploying the same
+target must agree on the version.** `stamp-version.mjs` now recognises
+`WORKERS_CI_COMMIT_SHA` + `CI_COMMIT_SHA`, validates that a candidate really
+looks like a commit hash, and falls back to `git rev-parse HEAD` before ever
+using a timestamp. Precedence matters — Vercel builds a merge ref and
+Cloudflare a branch, so `HEAD` is not always the deployed commit; an explicit
+CI variable must win.
+
+**A timestamp can never satisfy a commit check.** Treat it as a last resort
+for builds outside any VCS checkout, never as a normal fallback.
+
+### How to read these failures next time
+
+- `gh run view --log-failed` prints only the step's *script echo*. Use
+  `curl -L -H "Authorization: Bearer $GITHUB_TOKEN" .../actions/jobs/<id>/logs`
+  to see the real output — that is what revealed both the `_redirects` rule and
+  the empty `BASE_SHA`.
+- Compare the served artifact against the build log's own timestamps. A
+  mismatch inside a single job's window means **another pipeline is deploying
+  the same target**, not that your build is wrong.
+- A `skipped` verification job is not a pass. It was `skipped` only because the
+  job it depends on failed, and it hid the version mismatch for several runs.
+
+### Verified (main `4069613a`)
+
+`Deploy` on main: **all eight jobs success** — preflight, dependency audit,
+Cloudflare Pages, Create GitHub Release, Vercel Production, **Cloudflare Worker
+deploy**, **Verify Cloudflare Worker exact commit**, Verify exact commit on
+production. All three surfaces serve `version.json` = `4069613a` with HTTP 200:
+
+| Surface | Version |
+|---|---|
+| fuel-app-mobile.pages.dev | 4069613a |
+| fuel-app-mobile.vercel.app | 4069613a |
+| fuelappmobile.leonibuyanawose.workers.dev | 4069613a |
+
+Gates: `tsc -b --force` 0; vitest **1227 passed / 9 skipped** (1236); both new
+guards mutation-tested (`_redirects` rule restored → 1 test fails; Workers var
+removed → 2 tests fail); `GITHUB_SHA=<sha> npm run build` → `dist/version.json`
+and `sw.js` `CACHE_VERSION` both carry the sha.
+
+PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
+(`_redirects`) merged, #104 (version stamp) merged.
