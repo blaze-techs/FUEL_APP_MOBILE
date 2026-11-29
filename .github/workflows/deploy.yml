@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Explicitly authorize deployment to Vercel and Cloudflare production'
+        required: true
+        type: boolean
+        default: false
 
 env:
   NODE_VERSION: '22'
@@ -14,10 +20,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: Production preflight (Node 22, lint, types, tests, build)
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Verify Node runtime
+        run: node -e 'if (process.versions.node.split(".")[0] !== "22") process.exit(1); console.log(process.version)'
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npm run check
+      - name: Unit tests
+        run: npm run test
+      - name: Production build
+        run: npm run build:static
+      - name: Verify changed TypeScript formatting
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE_SHA:-}" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            BASE_SHA=$(git rev-parse HEAD^)
+          fi
+          changed_files=$(git diff --name-only "$BASE_SHA" HEAD -- 'src/**/*.ts' 'src/**/*.tsx')
+          for file in $changed_files; do
+            [ -f "$file" ] || continue
+            npx --no-install prettier --check "$file"
+          done
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
+    needs: [preflight]
     permissions:
       contents: write
     steps:
@@ -33,7 +80,8 @@ jobs:
   deploy-vercel:
     name: Deploy to Vercel Production
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    needs: [preflight]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -59,7 +107,8 @@ jobs:
   deploy-cloudflare:
     name: Deploy to Cloudflare Pages
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    needs: [preflight]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -91,7 +140,7 @@ jobs:
   verify-deploy:
     name: Verify exact commit on production
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm_production == true)
     needs: [release, deploy-cloudflare, deploy-vercel]
     steps:
       - name: Verify Vercel HTTP and exact commit
