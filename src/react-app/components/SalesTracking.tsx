@@ -95,6 +95,15 @@ interface ScanResultData {
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
 
+function normalizePumpIdentifier(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:PUMP|NOZZLE|METER)[\\s-]*/i, "")
+    .replace(/[\\s_]+/g, "-")
+    .replace(/-+/g, "-");
+}
+
 function previousShiftHistoryKey(date: string, shift: string): string {
   if (String(shift).toLowerCase() === "night") return `${date}_Day`;
   const d = new Date(`${date}T00:00:00`);
@@ -920,23 +929,16 @@ export default function SalesTracking() {
           }
         }
 
-        const pumpId = String(p.name || "")
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, "-");
+        const pumpId = normalizePumpIdentifier(p.name);
         const idMatches: Array<{ ft: string; index: number }> = [];
         for (const ft of trackedFuelTypes) {
           if (explicitType && ft !== explicitType) continue;
           working[ft].forEach((row, index) => {
-            if (
-              String(row.id || "")
-                .trim()
-                .toUpperCase()
-                .replace(/\s+/g, "-") === pumpId
-            )
+            if (pumpId && normalizePumpIdentifier(row.id) === pumpId)
               idMatches.push({ ft, index });
           });
         }
+
         candidates.sort((x, y) => y.score - x.score);
         const bestScore = candidates[0]?.score;
         const bestMatches = candidates.filter(
