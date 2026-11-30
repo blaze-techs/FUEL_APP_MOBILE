@@ -277,7 +277,8 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       { success: false, error: "Unsupported OCR task." },
       origin,
     );
-  const { text, schema } = promptFor(task, context);
+  const { text: promptText, schema } = promptFor(task, context);
+  const text = `${promptText}\nReturn one JSON object matching this schema exactly: ${JSON.stringify(schema)}`;
   const callVisionProvider = (model: string) =>
     fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
@@ -306,14 +307,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
             ],
           },
         ],
-        response_format: {
-          type: "json_schema",
-          json_schema: {
-            name: task === "fuel_sales" ? "fuel_sales_scan" : task,
-            strict: true,
-            schema,
-          },
-        },
+        response_format: { type: "json_object" },
         temperature: 0,
       }),
     });
