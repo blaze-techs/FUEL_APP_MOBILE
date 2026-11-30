@@ -147,6 +147,26 @@ wrapper is stale — and the CI will rebuild it on the next push anyway.
 
 ## 🔧 Environment Setup
 
+### Gemini Vision OCR (server-side only)
+
+FuelPro's Sales Tracking → AI-Powered Scan & Upload sends image data to the authenticated
+`/api/gemini-ocr` server endpoint. The Gemini credential must never be placed in a
+`VITE_*` variable, browser bundle, source file, or documentation example containing a
+real credential.
+
+Configure `GEMINI_API_KEY` in the linked Vercel project
+(`fuel-app-mobile`) as a **Sensitive** environment variable for **Production** and
+**Preview**, then redeploy those environments. The Cloudflare Pages
+`functions/api/gemini-ocr.ts` file is only a relay to the Vercel endpoint; it does not
+read a Gemini key, so adding the key to Cloudflare is not required for this route.
+The server reads only `process.env.GEMINI_API_KEY`. Do not use
+`VITE_GEMINI_API_KEY` or commit the key to GitHub.
+
+If a real API key has ever been committed to Git history, rotate/revoke it in Google AI
+Studio and replace it in Vercel; deleting it from the latest file does not remove it
+from earlier commits. Keep all other provider credentials in their respective
+server-side secret stores and never paste their values into this document.
+
 ### Required Environment Variables
 
 ```bash
