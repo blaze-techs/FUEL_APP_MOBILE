@@ -295,6 +295,12 @@ export default function SalesTracking() {
         const vision = await geminiExtractFuelSales(file, {
           documentName: file.name,
           purpose: "fuel_station_shift_sales_and_pump_readings",
+          configuredPumpMeters: trackedFuelTypes.flatMap((fuelType) =>
+            (pumpsForType(fuelType) || []).map((pump: any) => ({
+              id: String(pump.id || ""),
+              fuelType,
+            })),
+          ),
         });
         setScanProgress(85);
         const incompletePumps = vision.pumps.filter((p) =>
@@ -322,7 +328,7 @@ export default function SalesTracking() {
         const expenses: ExtractedExpense[] = vision.expenses
           .filter((e) => e.amount != null && Number.isFinite(e.amount))
           .map((e) => ({ name: e.name, amount: e.amount as number }));
-        const fullyRead = incompletePumps.length === 0 &&
+        const fullyRead = vision.pumps.length > 0 && pumps.length === vision.pumps.length && incompletePumps.length === 0 &&
           unreadableExpenses.length === 0 &&
           vision.pumps.every((p) => p.confidence === "high") &&
           vision.expenses.every((e) => e.confidence === "high") &&
