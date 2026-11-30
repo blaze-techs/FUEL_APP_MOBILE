@@ -1,0 +1,166 @@
+import { normalizeFuelType, getFuelCode } from "@/react-app/config/pricing";
+
+export interface ScannedPumpInput {
+  name?: string | null;
+  fuelType?: string | null;
+  openingReading?: number | null;
+  closingReading?: number | null;
+  openingLitres?: number | null;
+  closingLitres?: number | null;
+}
+
+export interface PumpRow {
+  [key: string]: string | number;
+  id: string;
+  openingKsh: number;
+  closingKsh: number;
+  openingL: number;
+  closingL: number;
+  salesL: number;
+  salesKsh: number;
+}
+
+export interface MergeScannedPumpsArgs {
+  pumps: ScannedPumpInput[];
+  working: Record<string, PumpRow[]>;
+  fuelTypes: string[];
+  /** A saved previous shift locks opening counters, so only closings move. */
+  continuityLocked?: boolean;
+  makeId?: (code: string, index: number) => string;
+}
+
+export interface MergeScannedPumpsResult {
+  working: Record<string, PumpRow[]>;
+  unmatched: string[];
+  created: number;
+  matched: number;
+}
+
+const defaultMakeId = (code: string, index: number) =>
+  `${code}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+
+function normaliseId(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "-");
+}
+
+/**
+ * Place scanned pump readings onto the station's pump rows.
+ *
+ * A reading is never assigned by row order: it must either name a pump or
+ * match exactly one row's opening meter. The one addition is an
+ * operator-assigned fuel type - the review screen asks for it precisely
+ * because a photographed sheet does not say which product a nozzle draws. Once
+ * the operator has said so, the sheet is the only record of that pump, so the
+ * row is created rather than the reading being discarded.
+ */
+export function mergeScannedPumps({
+  pumps,
+  working,
+  fuelTypes,
+  continuityLocked = false,
+  makeId = defaultMakeId,
+}: MergeScannedPumpsArgs): MergeScannedPumpsResult {
+  const next: Record<string, PumpRow[]> = {};
+  for (const fuelType of fuelTypes) {
+    next[fuelType] = [...(working[fuelType] || [])];
+  }
+
+  const unmatched: string[] = [];
+  let created = 0;
+  let matched = 0;
+
+  for (const pump of pumps || []) {
+    const explicitType = normalizeFuelType(pump.fuelType || "");
+    const openingKsh = Number(pump.openingReading ?? 0);
+    const openingL = Number(pump.openingLitres ?? 0);
+
+    const candidates: Array<{
+      fuelType: string;
+      index: number;
+      score: number;
+    }> = [];
+    for (const fuelType of fuelTypes) {
+      if (explicitType && fuelType !== explicitType) continue;
+      next[fuelType].forEach((row, index) => {
+        const rowKsh = Number(row.openingKsh || 0);
+        const rowL = Number(row.openingL || 0);
+        const kshMatches =
+          openingKsh > 0 && Math.abs(rowKsh - openingKsh) <= 0.05;
+        const litresMatches = openingL > 0 && Math.abs(rowL - openingL) <= 0.05;
+        if (kshMatches && (openingL <= 0 || litresMatches))
+          candidates.push({ fuelType, index, score: 3 });
+        else if (kshMatches) candidates.push({ fuelType, index, score: 2 });
+        else if (litresMatches) candidates.push({ fuelType, index, score: 1 });
+      });
+    }
+
+    const scannedId = normaliseId(pump.name);
+    const idMatches: Array<{ fuelType: string; index: number }> = [];
+    for (const fuelType of fuelTypes) {
+      if (explicitType && fuelType !== explicitType) continue;
+      next[fuelType].forEach((row, index) => {
+        if (scannedId && normaliseId(row.id) === scannedId)
+          idMatches.push({ fuelType, index });
+      });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const bestScore = candidates[0]?.score;
+    const bestMatches = candidates.filter((c) => c.score === bestScore);
+    const match =
+      idMatches.length === 1
+        ? { fuelType: idMatches[0].fuelType, index: idMatches[0].index }
+        : idMatches.length > 1
+          ? null
+          : bestMatches.length === 1
+            ? { fuelType: bestMatches[0].fuelType, index: bestMatches[0].index }
+            : null;
+
+    const closingKsh = Number(pump.closingReading ?? openingKsh);
+    const closingL = Number(pump.closingLitres ?? openingL);
+
+    if (match) {
+      const row = next[match.fuelType][match.index];
+      const appliedOpeningKsh = continuityLocked
+        ? Number(row.openingKsh || 0)
+        : openingKsh;
+      const appliedOpeningL = continuityLocked
+        ? Number(row.openingL || 0)
+        : openingL;
+      next[match.fuelType][match.index] = {
+        ...row,
+        openingKsh: appliedOpeningKsh,
+        closingKsh,
+        openingL: appliedOpeningL,
+        closingL,
+        salesL: closingL - appliedOpeningL,
+        salesKsh: closingKsh - appliedOpeningKsh,
+      };
+      matched += 1;
+      continue;
+    }
+
+    if (explicitType) {
+      const code = getFuelCode(explicitType) || explicitType.toUpperCase();
+      const rows = next[explicitType];
+      rows.push({
+        id: makeId(code, rows.length + 1),
+        openingKsh,
+        closingKsh,
+        openingL,
+        closingL,
+        salesL: closingL - openingL,
+        salesKsh: closingKsh - openingKsh,
+      });
+      created += 1;
+      continue;
+    }
+
+    unmatched.push(`${pump.name || "Unlabelled pump"} (no fuel type assigned)`);
+  }
+
+  return { working: next, unmatched, created, matched };
+}
