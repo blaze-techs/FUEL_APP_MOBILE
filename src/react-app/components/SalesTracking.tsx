@@ -50,7 +50,10 @@ import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
-import { geminiExtractFuelSales } from "@/react-app/lib/gemini-vision-ocr";
+import {
+  fuelGeminiResultToSalesText,
+  geminiExtractFuelSales,
+} from "@/react-app/lib/gemini-vision-ocr";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
@@ -323,6 +326,12 @@ export default function SalesTracking() {
             })),
           ),
         });
+        // Feed Gemini's structured result through the shared bridge as well.
+        // This keeps the legacy shift parser in sync for fields that are not
+        // part of the strict Gemini schema (e.g. ancillary notes), while the
+        // structured values below remain authoritative for pump/expense data.
+        const bridgedText = fuelGeminiResultToSalesText(vision);
+        const bridgedFields = extractSalesSheetFromText(bridgedText);
         setScanProgress(85);
         const incompletePumps = vision.pumps.filter((p) =>
           [
@@ -362,9 +371,8 @@ export default function SalesTracking() {
         const unreadableExpenses = vision.expenses.filter(
           (e) => e.amount == null || !Number.isFinite(e.amount),
         );
-        // Retain unreadable expense names in the review workflow. The
-        // ledger amount is numeric, so use a clearly marked zero placeholder
-        // that must be corrected before the shift is saved.
+        // Retain unreadable expense names in the review workflow with null
+        // amounts. Applying the scan remains blocked until each is resolved.
         const expenses: ExtractedExpense[] = vision.expenses.map((e) => ({
           name: e.name,
           amount:
@@ -407,11 +415,20 @@ export default function SalesTracking() {
           shift: vision.shift || undefined,
           pumps,
           expenses,
-          totalSales: vision.totalSalesWritten ?? undefined,
-          tillAmount: vision.tillAmount ?? undefined,
-          cashAmount: vision.cashAmount ?? undefined,
+          totalSales: vision.totalSalesWritten ?? bridgedFields.totalSales,
+          tillAmount: vision.tillAmount ?? bridgedFields.tillAmount,
+          cashAmount: vision.cashAmount ?? bridgedFields.cashAmount,
+          fuelPricing: bridgedFields.fuelPricing,
+          tanks: bridgedFields.tanks,
+          otherDetails: bridgedFields.otherDetails,
           confidence: fullyRead ? "high" : "medium",
-          additionalNotes: notes.join(" "),
+          additionalNotes: [
+            ...notes,
+            ...bridgedFields.notes.filter(
+              (note: string) =>
+                !notes.some((existing) => existing.includes(note)),
+            ),
+          ].join(" "),
         };
       } catch (visionError) {
         // Keep the local OCR fallback available for offline/API failure cases.
