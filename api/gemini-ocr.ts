@@ -246,6 +246,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       : {};
   const requestedModel = process.env.OPENROUTER_VISION_MODEL || "qwen/qwen2.5-vl-72b-instruct";
   const mimeType = String(body.mimeType || "");
+  const fileName = String(body.fileName || (mimeType === "application/pdf" ? "document.pdf" : "upload"));
   const data = String(body.data || "");
   const task = String(body.task || "generic_document");
   const context =
@@ -300,13 +301,24 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
             role: "user",
             content: [
               { type: "text", text },
-              {
-                type: "image_url",
-                image_url: { url: `data:${mimeType};base64,${data}` },
-              },
+              ...(mimeType === "application/pdf"
+                ? [{
+                    type: "file",
+                    file: {
+                      filename: fileName.endsWith(".pdf") ? fileName : "document.pdf",
+                      file_data: `data:application/pdf;base64,${data}`,
+                    },
+                  }]
+                : [{
+                    type: "image_url",
+                    image_url: { url: `data:${mimeType};base64,${data}` },
+                  }]),
             ],
           },
         ],
+        ...(mimeType === "application/pdf"
+          ? { plugins: [{ id: "file-parser", pdf: { engine: "cloudflare-ai" } }] }
+          : {}),
         response_format: { type: "json_object" },
         temperature: 0,
       }),
@@ -327,8 +339,16 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         origin,
       );
     const response = JSON.parse(raw);
+    const messageContent = response.choices?.[0]?.message?.content;
     const output =
-      response.choices?.[0]?.message?.content || "";
+      typeof messageContent === "string"
+        ? messageContent
+        : Array.isArray(messageContent)
+          ? messageContent
+              .filter((part: { type?: string; text?: string }) => part.type === "text" && typeof part.text === "string")
+              .map((part: { text: string }) => part.text)
+              .join("")
+          : "";
     if (!output)
       return json(
         res,
