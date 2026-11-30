@@ -213,15 +213,17 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
       );
   }
   for (const expense of result.expenses) {
+    // Preserve confidence independently of amount readability. An unreadable
+    // amount still needs its low-confidence evidence surfaced to the reviewer.
+    if (expense.confidence !== "high")
+      lines.push(
+        `Note: Expense "${expense.name}" OCR confidence ${expense.confidence}; verify amount.`,
+      );
     if (expense.amount === null || !Number.isFinite(expense.amount)) {
       lines.push(`Expense: ${expense.name} - unreadable amount`);
       continue;
     }
     lines.push(`Expense: ${expense.name} - ${expense.amount}`);
-    if (expense.confidence !== "high")
-      lines.push(
-        `Note: Expense "${expense.name}" OCR confidence ${expense.confidence}; verify amount.`,
-      );
   }
   if (result.totalSalesWritten != null)
     lines.push(`Total Sales: ${result.totalSalesWritten}`);
