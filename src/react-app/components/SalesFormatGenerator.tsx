@@ -70,6 +70,14 @@ const dateLabel = (iso: string) => {
   return `${Number(day)} ${monthName} ${year}`;
 };
 
+const normalizeMeterId = (value: unknown) =>
+  String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:PUMP|NOZZLE|METER)[\\s-]*/i, "")
+    .replace(/[\\s_]+/g, "-")
+    .replace(/-+/g, "-");
+
 const previousPumpsForFuel = (
   record: ShiftRecord | null | undefined,
   fuel: string,
@@ -93,8 +101,8 @@ export default function SalesFormatGenerator(props: Props) {
       const previousRows = previousPumpsForFuel(previous, fuel);
       const previousById = new Map(
         previousRows
-          .filter((row) => row.id)
-          .map((row) => [String(row.id), row]),
+          .filter((row) => normalizeMeterId(row.id))
+          .map((row) => [normalizeMeterId(row.id), row]),
       );
       let fuelKsh = 0,
         fuelLitres = 0,
@@ -105,7 +113,8 @@ export default function SalesFormatGenerator(props: Props) {
       ];
       for (const pump of currentRows) {
         const id = String(pump.id || "").trim();
-        const prior = id ? previousById.get(id) : undefined;
+        const normalizedId = normalizeMeterId(id);
+        const prior = normalizedId ? previousById.get(normalizedId) : undefined;
         const topKsh = readingValue(pump.closingKsh),
           topLitres = readingValue(pump.closingL);
         const bottomKsh = readingValue(pump.openingKsh),
@@ -184,7 +193,9 @@ export default function SalesFormatGenerator(props: Props) {
       for (const row of previousRows.filter(
         (row) =>
           row.id &&
-          !currentRows.some((pump) => String(pump.id || "") === String(row.id)),
+          !currentRows.some(
+            (pump) => normalizeMeterId(pump.id) === normalizeMeterId(row.id),
+          ),
       ))
         lines.push(
           `\n_Meter ${row.id}_ — present in previous shift but absent from current station meter list; verify removal/inactivity.`,
