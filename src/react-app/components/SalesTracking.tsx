@@ -354,8 +354,7 @@ export default function SalesTracking() {
             e.amount == null || !Number.isFinite(e.amount)
               ? `${e.name} [AMOUNT REQUIRED]`
               : e.name,
-          amount:
-            e.amount != null && Number.isFinite(e.amount) ? e.amount : 0,
+          amount: e.amount != null && Number.isFinite(e.amount) ? e.amount : 0,
         }));
         const fullyRead =
           vision.pumps.length > 0 &&
