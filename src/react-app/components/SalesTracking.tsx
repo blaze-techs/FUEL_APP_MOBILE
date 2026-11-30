@@ -51,7 +51,10 @@ import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
-import { mergeScannedPumps } from "@/react-app/lib/sales-scan-apply";
+import {
+  mergeScannedPumps,
+  scannedPumpsNeedReview,
+} from "@/react-app/lib/sales-scan-apply";
 import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
   parseShiftReconciliationWorkbook,
@@ -568,16 +571,24 @@ export default function SalesTracking() {
       // Only structurally verified scans are auto-applied. Medium/low
       // confidence scans stay in Review so uncertain handwriting is never
       // silently written into the ledger.
-      if (extractedData.confidence === "high") {
-        const { needsReview } = applyScannedData(extractedData);
-        // A reading that still needs the operator (a photographed sheet does
-        // not say which product a nozzle draws) must not be applied silently
-        // and must not be discarded: keep Review open so it can be placed.
-        // applyScannedData() closes the panel on success, so reopen it.
-        if (needsReview) {
-          setShowScanPanel(true);
-          setScanStep("review");
-        }
+      // A photographed sheet does not say which product a nozzle draws, so a
+      // pump that cannot be placed needs the operator. Decide BEFORE applying:
+      // applying ends by clearing the scan result, and a Review opened
+      // afterwards would have nothing left to show.
+      const working: Record<string, any[]> = {};
+      for (const ft of trackedFuelTypes)
+        working[ft] = [...(pumpsForType(ft) || [])];
+      const needsPlacement =
+        (extractedData.pumps?.length ?? 0) > 0 &&
+        scannedPumpsNeedReview({
+          pumps: extractedData.pumps as any[],
+          working,
+          fuelTypes: trackedFuelTypes,
+          continuityLocked,
+        });
+
+      if (extractedData.confidence === "high" && !needsPlacement) {
+        applyScannedData(extractedData);
       } else {
         setShowScanPanel(true);
         setScanStep("review");
