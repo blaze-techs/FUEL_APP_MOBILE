@@ -50,6 +50,7 @@ import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import { geminiExtractFuelSales } from "@/react-app/lib/gemini-vision-ocr";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
@@ -284,34 +285,140 @@ export default function SalesTracking() {
       );
     }
 
-    let text = "";
-    let method: "ocr" | "pdf-text" | "none" = "none";
+    // For photos, use structured vision extraction first. This preserves
+    // pump IDs and expense names instead of flattening handwriting into text.
+    // Fall back to the established local OCR/parser when the vision service
+    // is unavailable; never infer missing counter values.
     if (isImage) {
-      text = await ocrAnyFile(file, {
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+      try {
+        setScanProgress(10);
+        const vision = await geminiExtractFuelSales(file, {
+          documentName: file.name,
+          purpose: "fuel_station_shift_sales_and_pump_readings",
+        });
+        setScanProgress(85);
+        const incompletePumps = vision.pumps.filter((p) =>
+          [p.openingReading, p.closingReading, p.openingLitres, p.closingLitres]
+            .some((value) => value == null || !Number.isFinite(value)),
+        );
+        const pumps: ExtractedPump[] = vision.pumps
+          .filter((p) =>
+            [p.openingReading, p.closingReading, p.openingLitres, p.closingLitres]
+              .every((value) => value != null && Number.isFinite(value)),
+          )
+          .map((p) => ({
+            name: p.visiblePumpId?.trim() || "Unlabelled pump",
+            fuelType: p.fuelType || "",
+            openingReading: p.openingReading as number,
+            closingReading: p.closingReading as number,
+            openingLitres: p.openingLitres as number,
+            closingLitres: p.closingLitres as number,
+            salesAmount: Math.abs((p.closingReading as number) - (p.openingReading as number)),
+            salesLitres: Math.abs((p.closingLitres as number) - (p.openingLitres as number)),
+          }));
+        const unreadableExpenses = vision.expenses.filter((e) =>
+          e.amount == null || !Number.isFinite(e.amount),
+        );
+        const expenses: ExtractedExpense[] = vision.expenses
+          .filter((e) => e.amount != null && Number.isFinite(e.amount))
+          .map((e) => ({ name: e.name, amount: e.amount as number }));
+        const fullyRead = incompletePumps.length === 0 &&
+          unreadableExpenses.length === 0 &&
+          vision.pumps.every((p) => p.confidence === "high") &&
+          vision.expenses.every((e) => e.confidence === "high") &&
+          vision.confidence === "high";
+        const notes = [
+          "Structured Gemini Vision extraction from the original uploaded photo.",
+          ...vision.notes,
+          ...incompletePumps.map((p) =>
+            `Pump ${p.visiblePumpId || "(unlabelled)"} has one or more unreadable meter counters; complete it in Review.`,
           ),
-      });
-      method = text.trim() ? "ocr" : "none";
-    } else {
-      const res = await extractPdfTextSmart(file, {
-        maxPages: 3,
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+          ...unreadableExpenses.map((e) =>
+            `Expense "${e.name}" has an unreadable amount; complete it in Review.`,
           ),
-      });
-      text = res.text;
-      method = res.method;
+          ...vision.pumps
+            .filter((p) => p.confidence !== "high")
+            .map((p) => `Pump ${p.visiblePumpId || "(unlabelled)"} OCR confidence is ${p.confidence}; verify against the source photo.`),
+          ...vision.expenses
+            .filter((e) => e.confidence !== "high")
+            .map((e) => `Expense "${e.name}" OCR confidence is ${e.confidence}; verify its amount.`),
+        ];
+        return {
+          date: vision.date || undefined,
+          shift: vision.shift || undefined,
+          pumps,
+          expenses,
+          totalSales: vision.totalSalesWritten ?? undefined,
+          tillAmount: vision.tillAmount ?? undefined,
+          cashAmount: vision.cashAmount ?? undefined,
+          confidence: fullyRead ? "high" : "medium",
+          additionalNotes: notes.join(" "),
+        };
+      } catch (visionError) {
+        // Keep the local OCR fallback available for offline/API failure cases.
+        const reason = visionError instanceof Error ? visionError.message : String(visionError);
+        let fallbackText = "";
+        try {
+          fallbackText = await ocrAnyFile(file, {
+            onProgress: (p) =>
+              setScanProgress(
+                p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+              ),
+          });
+        } catch {
+          return manualTemplate(
+            `Vision extraction failed (${reason}); local OCR fallback also failed. Please review the original image and enter the readings manually.`,
+          );
+        }
+        if (!fallbackText.trim()) {
+          return manualTemplate(
+            `Vision extraction failed (${reason}) and no readable local OCR text was found in "${file.name}".`,
+          );
+        }
+        const fields = extractSalesSheetFromText(fallbackText);
+        return {
+          date: fields.date,
+          shift: fields.shift,
+          pumps: fields.pumps.map((p) => ({
+            name: p.name,
+            fuelType: p.fuelType,
+            openingReading: p.openingReading,
+            closingReading: p.closingReading,
+            openingLitres: p.openingLitres,
+            closingLitres: p.closingLitres,
+            salesAmount: p.salesAmount,
+            salesLitres: p.salesLitres,
+          })),
+          expenses: fields.expenses,
+          totalSales: fields.totalSales,
+          tillAmount: fields.tillAmount,
+          cashAmount: fields.cashAmount,
+          fuelPricing: fields.fuelPricing,
+          tanks: fields.tanks,
+          otherDetails: fields.otherDetails,
+          confidence: fields.confidence === "high" ? "medium" : fields.confidence,
+          additionalNotes: [
+            `Structured vision unavailable (${reason}); local OCR fallback used for "${file.name}".`,
+            ...fields.notes,
+            "Fallback OCR results require manual review before applying.",
+          ].join(" "),
+        };
+      }
     }
 
+    const res = await extractPdfTextSmart(file, {
+      maxPages: 3,
+      onProgress: (p) =>
+        setScanProgress(
+          p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+        ),
+    });
+    const text = res.text;
     if (!text.trim()) {
       return manualTemplate(
         `No readable text found in "${file.name}" — please enter pump readings manually.`,
       );
     }
-
     const fields = extractSalesSheetFromText(text);
     return {
       date: fields.date,
@@ -335,9 +442,7 @@ export default function SalesTracking() {
       otherDetails: fields.otherDetails,
       confidence: fields.confidence,
       additionalNotes: [
-        method === "ocr"
-          ? `Read visually (OCR) from "${file.name}".`
-          : `Read from "${file.name}".`,
+        `Read from "${file.name}" using ${res.method}.`,
         ...fields.notes,
       ].join(" "),
     };
