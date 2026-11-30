@@ -424,6 +424,49 @@ function groupHeaderTokens(line: string): string[] {
   return cells;
 }
 
+const HEADER_COUNTER = /^(opening|open|closing|close|sales?|sold|start|end)$/i;
+const HEADER_UNIT =
+  /^(ksh|kshs|sh|shs|kes|amount|amt|value|val|l|ltr|lt|litre|liter|litres|liters)$/i;
+
+/** Tokens of a line that carries header words but no readings. */
+function headerTokens(line: string): string[] | null {
+  const tokens = line.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return null;
+  if (tokens.some((token) => /\d/.test(token))) return null;
+  const meaningful = tokens.some(
+    (token) =>
+      HEADER_COUNTER.test(token) ||
+      HEADER_UNIT.test(token) ||
+      /^(pump|pmp|nozzle|dispenser|hose)$/i.test(token),
+  );
+  return meaningful ? tokens : null;
+}
+
+/**
+ * A table header written on two lines is common - the counter word on one line
+ * and its unit below it, with the pump label bottom-aligned beside both:
+ *
+ *   OPENING CLOSING OPENING CLOSING SALES
+ *   PUMP    KSH     KSH     LTR     LTR     KSH
+ *
+ * Pair the rows by position so each column keeps its own unit.
+ */
+function mergeStackedHeader(a: string[], b: string[]): string[] | null {
+  const countersA = a.filter((token) => HEADER_COUNTER.test(token)).length;
+  const countersB = b.filter((token) => HEADER_COUNTER.test(token)).length;
+  if (Math.max(countersA, countersB) < 2) return null;
+  const [top, bottom] = countersA >= countersB ? [a, b] : [b, a];
+  // The shorter row may be offset by a leading label that spans both rows.
+  const offset = bottom.length - top.length;
+  if (offset < 0 || offset > 1) return null;
+  const merged: string[] = offset === 1 ? [bottom[0]] : [];
+  for (let i = 0; i < top.length; i++) {
+    const unit = bottom[i + offset];
+    merged.push(unit ? `${top[i]} ${unit}` : top[i]);
+  }
+  return merged;
+}
+
 /** Recognise a header row: at least two counter columns and no readings on it. */
 function parseHeaderRow(line: string): SheetColumn[] | null {
   const strict = splitCells(line);
@@ -516,6 +559,24 @@ function extractTabularPumps(
       columns = header;
       consumed.add(i);
       continue;
+    }
+    // Header written on two lines: counter words here, units on the next line.
+    const topTokens = headerTokens(line);
+    if (topTokens) {
+      const nextIndex = i + 1;
+      const bottomTokens =
+        nextIndex < lines.length ? headerTokens(lines[nextIndex]) : null;
+      const merged = bottomTokens
+        ? mergeStackedHeader(topTokens, bottomTokens)
+        : null;
+      const mergedHeader = merged ? parseHeaderRow(merged.join("   ")) : null;
+      if (mergedHeader) {
+        columns = mergedHeader;
+        consumed.add(i);
+        consumed.add(nextIndex);
+        i += 1;
+        continue;
+      }
     }
     const heading = fuelHeading(line);
     if (heading) {
@@ -723,12 +784,14 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     if (!nums.length) continue;
     // Price/tank lines are captured separately; don't duplicate them here.
     if (PRICE_HINT_RE.test(line) || TANK_RE.test(line)) continue;
+    // "TILL: 4500 CASH: 4000" is one line, so the amount is the number that
+    // follows the label, never the last number on the line.
     if (/^(?:till|tll)\b/i.test(label)) {
-      tillAmount = nums[nums.length - 1];
+      tillAmount = nums[0];
       continue;
     }
     if (/^cash\b/i.test(label)) {
-      cashAmount = nums[nums.length - 1];
+      cashAmount = nums[0];
       continue;
     }
     if (/^(petrol|pms|diesel|ago|kerosene|lpg|v[- ]?power)\b/i.test(label)) {
