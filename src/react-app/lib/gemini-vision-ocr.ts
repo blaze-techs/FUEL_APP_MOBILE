@@ -81,7 +81,7 @@ async function compressImage(file: File): Promise<File> {
   const bitmap = await createImageBitmap(file, {
     imageOrientation: "from-image",
   });
-  const maxDimension = 2400;
+  const maxDimension = 3072;
   const scale = Math.min(
     1,
     maxDimension / Math.max(bitmap.width, bitmap.height),
@@ -94,7 +94,7 @@ async function compressImage(file: File): Promise<File> {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/jpeg", 0.9),
+    canvas.toBlob(resolve, "image/jpeg", 0.92),
   );
   if (!blob) throw new Error("Unable to encode image for Gemini OCR.");
   return new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), {
@@ -119,7 +119,7 @@ async function callGemini<T>(
   // "5%", because the on-device fallback is only reached after this settles.
   const signal =
     typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-      ? AbortSignal.timeout(25_000)
+      ? AbortSignal.timeout(60_000)
       : undefined;
   const response = await fetch("/api/gemini-ocr", {
     method: "POST",
@@ -177,6 +177,11 @@ export async function geminiExtractMpesaStatement(
   );
 }
 
+/**
+ * Bridge structured vision results into the legacy parser format without
+ * dropping expense lines, pump identity, notes, or written meter sales.
+ * Keep nullable readings blank (never turn an unreadable counter into zero).
+ */
 export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   const lines: string[] = [];
   if (result.date) lines.push(`Date: ${result.date}`);
@@ -198,10 +203,36 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
         ...values.map((v) => (v == null ? "" : String(v))),
       ].join(" | "),
     );
+    if (p.confidence !== "high")
+      lines.push(
+        `Note: ${p.visiblePumpId || "Pump"} OCR confidence ${p.confidence}; verify readings.`,
+      );
+    if (p.evidence.trim())
+      lines.push(
+        `Evidence: ${p.visiblePumpId || "Pump"}: ${p.evidence.trim()}`,
+      );
+  }
+  for (const expense of result.expenses) {
+    // Preserve confidence independently of amount readability. An unreadable
+    // amount still needs its low-confidence evidence surfaced to the reviewer.
+    if (expense.confidence !== "high")
+      lines.push(
+        `Note: Expense "${expense.name}" OCR confidence ${expense.confidence}; verify amount.`,
+      );
+    if (expense.amount === null || !Number.isFinite(expense.amount)) {
+      lines.push(`Expense: ${expense.name} - unreadable amount`);
+      continue;
+    }
+    lines.push(`Expense: ${expense.name} - ${expense.amount}`);
   }
   if (result.totalSalesWritten != null)
     lines.push(`Total Sales: ${result.totalSalesWritten}`);
   if (result.tillAmount != null) lines.push(`Till: ${result.tillAmount}`);
   if (result.cashAmount != null) lines.push(`Cash: ${result.cashAmount}`);
+  for (const note of result.notes) lines.push(`Note: ${note}`);
+  if (result.confidence !== "high")
+    lines.push(
+      `Note: Overall OCR confidence ${result.confidence}; review before saving.`,
+    );
   return lines.join("\n");
 }

@@ -201,7 +201,7 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     };
   return {
     schema: FUEL_SCHEMA,
-    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the ENTIRE supplied handwritten or printed fuel sales sheet. Read every number from the document itself; never guess from row order, common prices or prior examples. A pump block normally contains opening KSh totalizer, opening litres, closing KSh totalizer, closing litres and possibly handwritten sales. Preserve every visible number exactly. Calculate meter deltas internally and compare with written sales. If unclear, return null instead of inventing a digit. Do not create absent pumps. Only return fuel type or pump ID when explicitly visible or uniquely supported by context. A page with any unresolved arithmetic discrepancy must not be high confidence. Missing date/shift may be medium confidence. Never silently correct handwritten values; report discrepancies in notes. Return ONLY JSON. Context: ${ctx}`,
+    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the FULL supplied image at its original orientation and inspect every region of the page, including all rows, columns, page edges, faint writing, handwritten corrections and small annotations. Extract every visible pump/nozzle meter row (not a fixed number of rows) and every expense line. For each pump, read opening KSh totalizer, opening litres, closing KSh totalizer, closing litres, and any written sales values. Also extract the written date, shift, total sales, till, cash, and each expense name and amount. Preserve the literal visible values; do not silently normalize or repair handwriting. Use the configured meter list only to help identify a clearly corresponding meter, never to invent a missing row or reading. Calculate meter deltas internally and compare them with written sales and totals. If any digit or field is unclear, return null for that field, lower its confidence, and explain the exact issue in notes. Do not omit a partially readable row. Do not create absent pumps or expenses. A page with unresolved arithmetic or unreadable financial values must not be high confidence. Missing date/shift may be medium confidence. Return ONLY JSON. Context: ${ctx}`,
   };
 }
 
@@ -228,8 +228,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       },
       origin,
     );
-  const apiKey =
-    process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || "";
+  const apiKey = process.env.OPENROUTER_API_KEY || "";
   if (!apiKey)
     return json(
       res,
@@ -237,7 +236,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       {
         success: false,
         error:
-          "Gemini is not configured on the server. Set GEMINI_API_KEY in Vercel/Cloudflare secrets.",
+          "AI vision is not configured on the server. Add OPENROUTER_API_KEY as a server-only Vercel environment variable for Production and Preview, then redeploy.",
       },
       origin,
     );
@@ -245,74 +244,9 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     req.body && typeof req.body === "object"
       ? (req.body as Record<string, unknown>)
       : {};
-  const requestedModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-  if (Array.isArray(body.contents)) {
-    const generationConfig = {
-      ...(body.generationConfig && typeof body.generationConfig === "object"
-        ? (body.generationConfig as Record<string, unknown>)
-        : {}),
-    };
-    delete generationConfig.temperature;
-    delete generationConfig.topP;
-    delete generationConfig.topK;
-    delete generationConfig.candidateCount;
-    generationConfig.responseMimeType = "application/json";
-    const callText = (model: string, config: Record<string, unknown>) =>
-      fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify({
-            contents: body.contents,
-            generationConfig: config,
-          }),
-        },
-      );
-    try {
-      let model = requestedModel;
-      let upstream = await callText(model, generationConfig);
-      if (upstream.status === 404 && model !== "gemini-2.5-flash") {
-        model = "gemini-2.5-flash";
-        upstream = await callText(model, {
-          ...generationConfig,
-          thinkingConfig: { thinkingBudget: 8192 },
-        });
-      }
-      const raw = await upstream.text();
-      if (!upstream.ok)
-        return json(
-          res,
-          502,
-          {
-            success: false,
-            error: `Gemini upstream ${upstream.status}`,
-            detail: raw.slice(0, 1200),
-          },
-          origin,
-        );
-      res.statusCode = 200;
-      for (const [name, value] of Object.entries(cors(origin)))
-        res.setHeader(name, value);
-      res.setHeader("Content-Type", "application/json");
-      res.end(raw);
-      return res;
-    } catch (error) {
-      return json(
-        res,
-        502,
-        {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        origin,
-      );
-    }
-  }
+  const requestedModel = process.env.OPENROUTER_VISION_MODEL || "qwen/qwen2.5-vl-72b-instruct";
   const mimeType = String(body.mimeType || "");
+  const fileName = String(body.fileName || (mimeType === "application/pdf" ? "document.pdf" : "upload"));
   const data = String(body.data || "");
   const task = String(body.task || "generic_document");
   const context =
@@ -344,52 +278,54 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       { success: false, error: "Unsupported OCR task." },
       origin,
     );
-  const { text, schema } = promptFor(task, context);
-  const callGemini = (
-    model: string,
-    generationConfig: Record<string, unknown>,
-  ) =>
-    fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: "You are a precision financial OCR system. Never hallucinate numbers; use null when uncertain.",
-              },
+  const { text: promptText, schema } = promptFor(task, context);
+  const text = `${promptText}\nReturn one JSON object matching this schema exactly: ${JSON.stringify(schema)}`;
+  const callVisionProvider = (model: string) =>
+    fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://fuel-app-mobile.pages.dev",
+        "X-Title": "FuelPro AI Document Scanner",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a precision financial OCR system. Never hallucinate numbers; use null when uncertain. Return only the requested JSON object.",
+          },
+          {
+            role: "user",
+            content: [
+              { type: "text", text },
+              ...(mimeType === "application/pdf"
+                ? [{
+                    type: "file",
+                    file: {
+                      filename: fileName.endsWith(".pdf") ? fileName : "document.pdf",
+                      file_data: `data:application/pdf;base64,${data}`,
+                    },
+                  }]
+                : [{
+                    type: "image_url",
+                    image_url: { url: `data:${mimeType};base64,${data}` },
+                  }]),
             ],
           },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text }, { inlineData: { mimeType, data } }],
-            },
-          ],
-          generationConfig,
-        }),
-      },
-    );
-  try {
-    let model = requestedModel;
-    let upstream = await callGemini(model, {
-      responseMimeType: "application/json",
-      responseSchema: schema,
-      thinkingConfig: { thinkingLevel: "medium" },
+        ],
+        ...(mimeType === "application/pdf"
+          ? { plugins: [{ id: "file-parser", pdf: { engine: "cloudflare-ai" } }] }
+          : {}),
+        response_format: { type: "json_object" },
+        temperature: 0,
+      }),
     });
-    if (upstream.status === 404 && model !== "gemini-2.5-flash") {
-      model = "gemini-2.5-flash";
-      upstream = await callGemini(model, {
-        responseMimeType: "application/json",
-        responseSchema: schema,
-        thinkingConfig: { thinkingBudget: 8192 },
-      });
-    }
+  try {
+    const model = requestedModel;
+    const upstream = await callVisionProvider(model);
     const raw = await upstream.text();
     if (!upstream.ok)
       return json(
@@ -397,21 +333,27 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         502,
         {
           success: false,
-          error: `Gemini upstream ${upstream.status}`,
+          error: `OpenRouter vision upstream ${upstream.status}`,
           detail: raw.slice(0, 1200),
         },
         origin,
       );
     const response = JSON.parse(raw);
+    const messageContent = response.choices?.[0]?.message?.content;
     const output =
-      response.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text || "")
-        .join("") || "";
+      typeof messageContent === "string"
+        ? messageContent
+        : Array.isArray(messageContent)
+          ? messageContent
+              .filter((part: { type?: string; text?: string }) => part.type === "text" && typeof part.text === "string")
+              .map((part: { text: string }) => part.text)
+              .join("")
+          : "";
     if (!output)
       return json(
         res,
         502,
-        { success: false, error: "Gemini returned no structured OCR result." },
+        { success: false, error: "Vision provider returned no structured OCR result." },
         origin,
       );
     let extracted: unknown;
@@ -423,7 +365,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         502,
         {
           success: false,
-          error: "Gemini returned invalid structured OCR JSON.",
+          error: "Vision provider returned invalid structured OCR JSON.",
         },
         origin,
       );
@@ -431,7 +373,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     return json(
       res,
       200,
-      { success: true, provider: "gemini", model, task, extracted },
+      { success: true, provider: "openrouter", model, task, extracted },
       origin,
     );
   } catch (error) {

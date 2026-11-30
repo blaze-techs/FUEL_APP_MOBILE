@@ -427,6 +427,15 @@ export default function ImageCropper({
   const handleConfirmCrop = async () => {
     if (!image) return;
 
+    // A preview is not an edit. If the user has not cropped, rotated, or
+    // enhanced the source, pass the original File through untouched. The old
+    // path always re-encoded every photo as JPEG, degrading scans and
+    // stripping original metadata even when the user only wanted to inspect.
+    if (!cropArea && rotation === 0 && !enhancedImage) {
+      onCrop(file);
+      return;
+    }
+
     const sourceImage = enhancedImage || image;
     const sourceW = sourceImage.naturalWidth;
     const sourceH = sourceImage.naturalHeight;

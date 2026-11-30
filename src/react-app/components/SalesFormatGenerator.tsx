@@ -70,6 +70,14 @@ const dateLabel = (iso: string) => {
   return `${Number(day)} ${monthName} ${year}`;
 };
 
+const normalizeMeterId = (value: unknown) =>
+  String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:PUMP|NOZZLE|METER)[\s-]*/i, "")
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-");
+
 const previousPumpsForFuel = (
   record: ShiftRecord | null | undefined,
   fuel: string,
@@ -91,11 +99,22 @@ export default function SalesFormatGenerator(props: Props) {
     const summaries = fuels.map((fuel) => {
       const currentRows = props.pumpsByFuelType[fuel] || [];
       const previousRows = previousPumpsForFuel(previous, fuel);
-      const previousById = new Map(
-        previousRows
-          .filter((row) => row.id)
-          .map((row) => [String(row.id), row]),
-      );
+      // Keep all historical rows for each normalized ID. A Map built
+      // directly from rows silently overwrote duplicates and could falsely
+      // certify continuity against the wrong physical nozzle.
+      const previousById = new Map<string, typeof previousRows>();
+      for (const previousRow of previousRows) {
+        const key = normalizeMeterId(previousRow.id);
+        if (!key) continue;
+        const bucket = previousById.get(key) || [];
+        bucket.push(previousRow);
+        previousById.set(key, bucket);
+      }
+      const currentIdCounts = new Map<string, number>();
+      for (const currentRow of currentRows) {
+        const key = normalizeMeterId(currentRow.id);
+        if (key) currentIdCounts.set(key, (currentIdCounts.get(key) || 0) + 1);
+      }
       let fuelKsh = 0,
         fuelLitres = 0,
         verified = 0,
@@ -105,7 +124,16 @@ export default function SalesFormatGenerator(props: Props) {
       ];
       for (const pump of currentRows) {
         const id = String(pump.id || "").trim();
-        const prior = id ? previousById.get(id) : undefined;
+        const normalizedId = normalizeMeterId(id);
+        const previousMatches = normalizedId
+          ? previousById.get(normalizedId) || []
+          : [];
+        const duplicateCurrentId = normalizedId
+          ? (currentIdCounts.get(normalizedId) || 0) > 1
+          : false;
+        const duplicatePreviousId = previousMatches.length > 1;
+        const prior =
+          previousMatches.length === 1 ? previousMatches[0] : undefined;
         const topKsh = readingValue(pump.closingKsh),
           topLitres = readingValue(pump.closingL);
         const bottomKsh = readingValue(pump.openingKsh),
@@ -134,13 +162,17 @@ export default function SalesFormatGenerator(props: Props) {
             : null;
         const continuity = !id
           ? "UNVERIFIED — meter has no stable ID"
-          : !prior
-            ? "UNVERIFIED — no matching meter ID in previous shift"
-            : !hasCurrent || !hasPrevious
-              ? "UNVERIFIED — previous/current reading missing"
-              : kshDiff === 0 && litreDiff === 0
-                ? "CONTINUOUS"
-                : `DISCONTINUITY — Ksh difference ${money(kshDiff || 0)}; litres difference ${number(litreDiff || 0)}`;
+          : duplicateCurrentId
+            ? "UNVERIFIED — duplicate normalized meter ID in current shift"
+            : duplicatePreviousId
+              ? "UNVERIFIED — duplicate normalized meter ID in previous shift"
+              : !prior
+                ? "UNVERIFIED — no unique matching meter ID in previous shift"
+                : !hasCurrent || !hasPrevious
+                  ? "UNVERIFIED — previous/current reading missing"
+                  : kshDiff === 0 && litreDiff === 0
+                    ? "CONTINUOUS"
+                    : `DISCONTINUITY — Ksh difference ${money(kshDiff ?? 0)}; litres difference ${number(litreDiff ?? 0)}`;
         if (continuity === "CONTINUOUS") continuous++;
         const salesKsh =
           topKsh !== null && bottomKsh !== null ? topKsh - bottomKsh : null;
@@ -184,7 +216,9 @@ export default function SalesFormatGenerator(props: Props) {
       for (const row of previousRows.filter(
         (row) =>
           row.id &&
-          !currentRows.some((pump) => String(pump.id || "") === String(row.id)),
+          !currentRows.some(
+            (pump) => normalizeMeterId(pump.id) === normalizeMeterId(row.id),
+          ),
       ))
         lines.push(
           `\n_Meter ${row.id}_ — present in previous shift but absent from current station meter list; verify removal/inactivity.`,

@@ -716,6 +716,24 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       /(?:total|fotal|tota1)\s*(?:sales|sale|revenue|amount|collection)/i,
     );
   for (const line of lines) {
+    // Preserve the named expense emitted by structured vision OCR. A missing
+    // amount is explicitly flagged; it is never converted to zero or discarded.
+    const structuredExpense = line.match(/^expense\s*:\s*(.*?)\s*-\s*(.*)$/i);
+    if (structuredExpense) {
+      const name = structuredExpense[1].trim();
+      const rawAmount = structuredExpense[2].trim();
+      const amountMatch = rawAmount.match(
+        /^(?:KSh\s*)?([\d,]+(?:\.\d{1,2})?)$/i,
+      );
+      if (amountMatch && name) {
+        expenses.push({ name, amount: toNumber(amountMatch[1]) });
+      } else {
+        notes.push(
+          `Expense "${name || "unnamed"}" has an unreadable amount; enter it before applying.`,
+        );
+      }
+      continue;
+    }
     const n = line.match(/^[-•]?\s*([a-z][a-z &/]+?)\s*(?:[-:]\s*|\s+)(.*)$/i);
     if (!n) continue;
     const label = n[1].trim(),

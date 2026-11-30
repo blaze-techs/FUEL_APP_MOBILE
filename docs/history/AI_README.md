@@ -147,6 +147,26 @@ wrapper is stale — and the CI will rebuild it on the next push anyway.
 
 ## 🔧 Environment Setup
 
+### Vision OCR provider (server-side only)
+
+FuelPro's Sales Tracking → AI-Powered Scan & Upload sends image data to the authenticated
+`/api/gemini-ocr` server endpoint (legacy route name). It now uses the configured
+OpenRouter vision model, defaulting to `qwen/qwen2.5-vl-72b-instruct`.
+
+Configure `OPENROUTER_API_KEY` in the linked Vercel project
+(`fuel-app-mobile`) as a **Sensitive** environment variable for **Production** and
+**Preview**, then redeploy those environments. Optionally set
+`OPENROUTER_VISION_MODEL` to another OpenRouter model that supports image input
+and JSON-schema structured output. The Cloudflare Pages
+`functions/api/gemini-ocr.ts` file is only a relay to the Vercel endpoint; it does not
+read an AI key, so adding the key to Cloudflare is not required for this route.
+The server reads only `process.env.OPENROUTER_API_KEY`. Never use a
+`VITE_`-prefixed AI key or commit credentials to GitHub.
+If a real API key has ever been committed to Git history, rotate/revoke it in Google AI
+Studio and replace it in Vercel; deleting it from the latest file does not remove it
+from earlier commits. Keep all other provider credentials in their respective
+server-side secret stores and never paste their values into this document.
+
 ### Required Environment Variables
 
 ```bash

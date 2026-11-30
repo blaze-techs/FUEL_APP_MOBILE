@@ -50,6 +50,10 @@ import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import {
+  fuelGeminiResultToSalesText,
+  geminiExtractFuelSales,
+} from "@/react-app/lib/gemini-vision-ocr";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
@@ -61,17 +65,18 @@ import { todayLocalISO } from "@/react-app/lib/dates";
 interface ExtractedPump {
   name: string;
   fuelType: string;
-  openingReading: number;
-  closingReading: number;
-  openingLitres: number;
-  closingLitres: number;
-  salesAmount: number;
-  salesLitres: number;
+  // Nullable values keep partially-read OCR rows editable without inventing 0.
+  openingReading: number | null;
+  closingReading: number | null;
+  openingLitres: number | null;
+  closingLitres: number | null;
+  salesAmount: number | null;
+  salesLitres: number | null;
 }
 
 interface ExtractedExpense {
   name: string;
-  amount: number;
+  amount: number | null;
 }
 
 interface ScanResultData {
@@ -94,6 +99,15 @@ interface ScanResultData {
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
 
+function normalizePumpIdentifier(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:PUMP|NOZZLE|METER)[\s-]*/i, "")
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-");
+}
+
 function previousShiftHistoryKey(date: string, shift: string): string {
   if (String(shift).toLowerCase() === "night") return `${date}_Day`;
   const d = new Date(`${date}T00:00:00`);
@@ -111,12 +125,25 @@ function projectedCashFromScan(
   fallbackTill: number,
 ): number | null {
   if (!data.pumps?.length) return null;
-  const revenue = data.pumps.reduce(
-    (s, p) => s + Number(p.salesAmount || 0),
-    0,
-  );
+  if (
+    data.pumps.some(
+      (pump) =>
+        pump.salesAmount == null ||
+        !Number.isFinite(pump.salesAmount) ||
+        pump.salesLitres == null ||
+        !Number.isFinite(pump.salesLitres),
+    )
+  )
+    return null;
+  const revenue = data.pumps.reduce((s, p) => s + Number(p.salesAmount), 0);
+  if (
+    (data.expenses || []).some(
+      (e) => e.amount == null || !Number.isFinite(e.amount),
+    )
+  )
+    return null;
   const expenses = (data.expenses || []).reduce(
-    (s, e) => s + Number(e.amount || 0),
+    (s, e) => s + Number(e.amount),
     0,
   );
   const till = data.tillAmount ?? data.tillPayment ?? fallbackTill;
@@ -270,8 +297,6 @@ export default function SalesTracking() {
       // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
-      tillAmount: 0,
-      cashAmount: 0,
       confidence: "low",
       additionalNotes: note,
     });
@@ -284,34 +309,196 @@ export default function SalesTracking() {
       );
     }
 
-    let text = "";
-    let method: "ocr" | "pdf-text" | "none" = "none";
+    // For photos, use structured vision extraction first. This preserves
+    // pump IDs and expense names instead of flattening handwriting into text.
+    // Fall back to the established local OCR/parser when the vision service
+    // is unavailable; never infer missing counter values.
     if (isImage) {
-      text = await ocrAnyFile(file, {
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+      try {
+        setScanProgress(10);
+        const vision = await geminiExtractFuelSales(file, {
+          documentName: file.name,
+          purpose: "fuel_station_shift_sales_and_pump_readings",
+          configuredPumpMeters: trackedFuelTypes.flatMap((fuelType) =>
+            (pumpsForType(fuelType) || []).map((pump: any) => ({
+              id: String(pump.id || ""),
+              fuelType,
+            })),
           ),
-      });
-      method = text.trim() ? "ocr" : "none";
-    } else {
-      const res = await extractPdfTextSmart(file, {
-        maxPages: 3,
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+        });
+        // Feed Gemini's structured result through the shared bridge as well.
+        // This keeps the legacy shift parser in sync for fields that are not
+        // part of the strict Gemini schema (e.g. ancillary notes), while the
+        // structured values below remain authoritative for pump/expense data.
+        const bridgedText = fuelGeminiResultToSalesText(vision);
+        const bridgedFields = extractSalesSheetFromText(bridgedText);
+        setScanProgress(85);
+        const incompletePumps = vision.pumps.filter((p) =>
+          [
+            p.openingReading,
+            p.closingReading,
+            p.openingLitres,
+            p.closingLitres,
+          ].some((value) => value == null || !Number.isFinite(value)),
+        );
+        // Keep every detected row in Review, including partially readable
+        // rows. Null means unreadable; it must never be represented as 0.
+        const pumps: ExtractedPump[] = vision.pumps.map((p) => {
+          const values = [
+            p.openingReading,
+            p.closingReading,
+            p.openingLitres,
+            p.closingLitres,
+          ];
+          const complete = values.every(
+            (value) => value != null && Number.isFinite(value),
+          );
+          return {
+            name: p.visiblePumpId?.trim() || "Unlabelled pump",
+            fuelType: p.fuelType || "",
+            openingReading: p.openingReading,
+            closingReading: p.closingReading,
+            openingLitres: p.openingLitres,
+            closingLitres: p.closingLitres,
+            salesAmount: complete
+              ? Math.abs(Number(p.closingReading) - Number(p.openingReading))
+              : null,
+            salesLitres: complete
+              ? Math.abs(Number(p.closingLitres) - Number(p.openingLitres))
+              : null,
+          };
+        });
+        const unreadableExpenses = vision.expenses.filter(
+          (e) => e.amount == null || !Number.isFinite(e.amount),
+        );
+        // Retain unreadable expense names in the review workflow with null
+        // amounts. Applying the scan remains blocked until each is resolved.
+        const expenses: ExtractedExpense[] = vision.expenses.map((e) => ({
+          name: e.name,
+          amount:
+            e.amount != null && Number.isFinite(e.amount) ? e.amount : null,
+        }));
+        const fullyRead =
+          vision.pumps.length > 0 &&
+          pumps.length === vision.pumps.length &&
+          incompletePumps.length === 0 &&
+          unreadableExpenses.length === 0 &&
+          vision.pumps.every((p) => p.confidence === "high") &&
+          vision.expenses.every((e) => e.confidence === "high") &&
+          vision.confidence === "high";
+        const notes = [
+          "Structured Gemini Vision extraction from the original uploaded photo.",
+          ...vision.notes,
+          ...incompletePumps.map(
+            (p) =>
+              `Pump ${p.visiblePumpId || "(unlabelled)"} has one or more unreadable meter counters; complete it in Review.`,
           ),
-      });
-      text = res.text;
-      method = res.method;
+          ...unreadableExpenses.map(
+            (e) =>
+              `Expense "${e.name}" has an unreadable amount; complete it in Review.`,
+          ),
+          ...vision.pumps
+            .filter((p) => p.confidence !== "high")
+            .map(
+              (p) =>
+                `Pump ${p.visiblePumpId || "(unlabelled)"} OCR confidence is ${p.confidence}; verify against the source photo.`,
+            ),
+          ...vision.expenses
+            .filter((e) => e.confidence !== "high")
+            .map(
+              (e) =>
+                `Expense "${e.name}" OCR confidence is ${e.confidence}; verify its amount.`,
+            ),
+        ];
+        return {
+          date: vision.date || undefined,
+          shift: vision.shift || undefined,
+          pumps,
+          expenses,
+          totalSales: vision.totalSalesWritten ?? bridgedFields.totalSales,
+          tillAmount: vision.tillAmount ?? bridgedFields.tillAmount,
+          cashAmount: vision.cashAmount ?? bridgedFields.cashAmount,
+          fuelPricing: bridgedFields.fuelPricing,
+          tanks: bridgedFields.tanks,
+          otherDetails: bridgedFields.otherDetails,
+          confidence: fullyRead ? "high" : "medium",
+          additionalNotes: [
+            ...notes,
+            ...bridgedFields.notes.filter(
+              (note: string) =>
+                !notes.some((existing) => existing.includes(note)),
+            ),
+          ].join(" "),
+        };
+      } catch (visionError) {
+        // Keep the local OCR fallback available for offline/API failure cases.
+        const reason =
+          visionError instanceof Error
+            ? visionError.message
+            : String(visionError);
+        let fallbackText = "";
+        try {
+          fallbackText = await ocrAnyFile(file, {
+            onProgress: (p) =>
+              setScanProgress(
+                p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+              ),
+          });
+        } catch {
+          return manualTemplate(
+            `Vision extraction failed (${reason}); local OCR fallback also failed. Please review the original image and enter the readings manually.`,
+          );
+        }
+        if (!fallbackText.trim()) {
+          return manualTemplate(
+            `Vision extraction failed (${reason}) and no readable local OCR text was found in "${file.name}".`,
+          );
+        }
+        const fields = extractSalesSheetFromText(fallbackText);
+        return {
+          date: fields.date,
+          shift: fields.shift,
+          pumps: fields.pumps.map((p) => ({
+            name: p.name,
+            fuelType: p.fuelType,
+            openingReading: p.openingReading,
+            closingReading: p.closingReading,
+            openingLitres: p.openingLitres,
+            closingLitres: p.closingLitres,
+            salesAmount: p.salesAmount,
+            salesLitres: p.salesLitres,
+          })),
+          expenses: fields.expenses,
+          totalSales: fields.totalSales,
+          tillAmount: fields.tillAmount,
+          cashAmount: fields.cashAmount,
+          fuelPricing: fields.fuelPricing,
+          tanks: fields.tanks,
+          otherDetails: fields.otherDetails,
+          confidence:
+            fields.confidence === "high" ? "medium" : fields.confidence,
+          additionalNotes: [
+            `Structured vision unavailable (${reason}); local OCR fallback used for "${file.name}".`,
+            ...fields.notes,
+            "Fallback OCR results require manual review before applying.",
+          ].join(" "),
+        };
+      }
     }
 
+    const res = await extractPdfTextSmart(file, {
+      maxPages: 3,
+      onProgress: (p) =>
+        setScanProgress(
+          p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+        ),
+    });
+    const text = res.text;
     if (!text.trim()) {
       return manualTemplate(
         `No readable text found in "${file.name}" — please enter pump readings manually.`,
       );
     }
-
     const fields = extractSalesSheetFromText(text);
     return {
       date: fields.date,
@@ -335,9 +522,7 @@ export default function SalesTracking() {
       otherDetails: fields.otherDetails,
       confidence: fields.confidence,
       additionalNotes: [
-        method === "ocr"
-          ? `Read visually (OCR) from "${file.name}".`
-          : `Read from "${file.name}".`,
+        `Read from "${file.name}" using ${res.method}.`,
         ...fields.notes,
       ].join(" "),
     };
@@ -727,7 +912,15 @@ export default function SalesTracking() {
   const updateEditableExpense = (index: number, field: string, value: any) => {
     if (!editableResult?.expenses) return;
     const expenses = [...editableResult.expenses];
-    expenses[index] = { ...expenses[index], [field]: value };
+    expenses[index] = {
+      ...expenses[index],
+      [field]:
+        field === "amount"
+          ? value === "" || value == null
+            ? null
+            : Number(value)
+          : value,
+    };
     setEditableResult({ ...editableResult, expenses });
   };
 
@@ -745,6 +938,33 @@ export default function SalesTracking() {
     const data = override || editableResult || scanResult;
     if (!data) return;
 
+    const unresolvedExpenses = (data.expenses || []).filter(
+      (expense) =>
+        expense.amount == null ||
+        !Number.isFinite(expense.amount) ||
+        expense.amount < 0,
+    );
+    if (unresolvedExpenses.length) {
+      toastError(
+        `Cannot apply scan: enter a valid amount for ${unresolvedExpenses.map((expense) => expense.name || "unnamed expense").join(", ")}.`,
+      );
+      return;
+    }
+    const incompletePumps = (data.pumps || []).filter((pump) =>
+      [
+        pump.openingReading,
+        pump.closingReading,
+        pump.openingLitres,
+        pump.closingLitres,
+      ].some((value) => value == null || !Number.isFinite(Number(value))),
+    );
+    if (incompletePumps.length) {
+      toastError(
+        `Cannot apply scan: complete all four meter counters for ${incompletePumps.map((pump) => pump.name || "unnamed pump").join(", ")}. Missing OCR values remain blank; no zero values have been assumed.`,
+      );
+      return;
+    }
+
     if (data.date) dispatch({ type: "SET_SALES_DATE", payload: data.date });
     if (data.shift) dispatch({ type: "SET_SHIFT", payload: data.shift });
 
@@ -758,11 +978,22 @@ export default function SalesTracking() {
       for (const ft of trackedFuelTypes)
         working[ft] = [...(pumpsForType(ft) || [])];
       const unmatched: string[] = [];
+      const continuityIssues: string[] = [];
+      // Reconcile only rows successfully read and matched in this scan.
+      // Summing untouched station rows here would mix stale shift data into
+      // the source-total comparison.
+      let matchedPumpSales = 0;
 
       for (const p of data.pumps as any[]) {
         const explicitType = normalizeFuelType(p.fuelType || "");
-        const ksh = Number(p.openingReading || 0);
-        const litres = Number(p.openingLitres || 0);
+        const ksh =
+          p.openingReading == null || p.openingReading === ""
+            ? NaN
+            : Number(p.openingReading);
+        const litres =
+          p.openingLitres == null || p.openingLitres === ""
+            ? NaN
+            : Number(p.openingLitres);
         const candidates: Array<{ ft: string; index: number; score: number }> =
           [];
 
@@ -781,23 +1012,16 @@ export default function SalesTracking() {
           }
         }
 
-        const pumpId = String(p.name || "")
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, "-");
+        const pumpId = normalizePumpIdentifier(p.name);
         const idMatches: Array<{ ft: string; index: number }> = [];
         for (const ft of trackedFuelTypes) {
           if (explicitType && ft !== explicitType) continue;
           working[ft].forEach((row, index) => {
-            if (
-              String(row.id || "")
-                .trim()
-                .toUpperCase()
-                .replace(/\s+/g, "-") === pumpId
-            )
+            if (pumpId && normalizePumpIdentifier(row.id) === pumpId)
               idMatches.push({ ft, index });
           });
         }
+
         candidates.sort((x, y) => y.score - x.score);
         const bestScore = candidates[0]?.score;
         const bestMatches = candidates.filter(
@@ -819,11 +1043,51 @@ export default function SalesTracking() {
         }
 
         const row = working[match.ft][match.index];
-        const closingKsh = Number(p.closingReading ?? ksh);
-        const closingL = Number(p.closingLitres ?? litres);
-        // A preceding shift locks opening counters. Preserve inherited values.
-        const openingKsh = continuityLocked ? Number(row.openingKsh || 0) : ksh;
-        const openingL = continuityLocked ? Number(row.openingL || 0) : litres;
+        const closingKsh = Number(p.closingReading);
+        const closingL = Number(p.closingLitres);
+        const inheritedKsh = Number(row.openingKsh);
+        const inheritedL = Number(row.openingL);
+
+        // A preceding confirmed shift locks the opening counters. Compare the
+        // photographed opening against both inherited counters and retain the
+        // exact discrepancy for review; never silently substitute either side.
+        let openingContinuityValid = true;
+        if (continuityLocked) {
+          const kshDiff = Number.isFinite(ksh) ? ksh - inheritedKsh : NaN;
+          const litreDiff = Number.isFinite(litres) ? litres - inheritedL : NaN;
+          openingContinuityValid =
+            Number.isFinite(inheritedKsh) &&
+            Number.isFinite(inheritedL) &&
+            Number.isFinite(kshDiff) &&
+            Number.isFinite(litreDiff) &&
+            Math.abs(kshDiff) <= 0.005 &&
+            Math.abs(litreDiff) <= 0.005;
+          if (!openingContinuityValid) {
+            continuityIssues.push(
+              `${p.name || "Pump"} (${match.ft}): opening mismatch — KSh ${Number.isFinite(kshDiff) ? kshDiff.toFixed(2) : "unavailable"}; litres ${Number.isFinite(litreDiff) ? litreDiff.toFixed(3) : "unavailable"}. This meter was not applied; verify the source and previous shift close.`,
+            );
+          }
+        }
+        if (!openingContinuityValid) continue;
+
+        // A backward or invalid closing counter must not be applied to the
+        // ledger. Keep the prior form row intact and require manual review.
+        if (
+          !Number.isFinite(closingKsh) ||
+          !Number.isFinite(closingL) ||
+          closingKsh < (continuityLocked ? inheritedKsh : ksh) ||
+          closingL < (continuityLocked ? inheritedL : litres)
+        ) {
+          continuityIssues.push(
+            `${p.name || "Pump"} (${match.ft}): closing counter is missing or below its opening counter; row was not applied.`,
+          );
+          continue;
+        }
+
+        const openingKsh = continuityLocked ? inheritedKsh : ksh;
+        const openingL = continuityLocked ? inheritedL : litres;
+        const rowSalesKsh = closingKsh - openingKsh;
+        matchedPumpSales += rowSalesKsh;
         working[match.ft][match.index] = {
           ...row,
           openingKsh,
@@ -831,23 +1095,20 @@ export default function SalesTracking() {
           openingL,
           closingL,
           salesL: closingL - openingL,
-          salesKsh: closingKsh - openingKsh,
+          salesKsh: rowSalesKsh,
         };
       }
 
-      appliedPumpSales = trackedFuelTypes.reduce(
-        (total, ft) =>
-          total +
-          working[ft].reduce(
-            (sum, pump) => sum + Number(pump.salesKsh || 0),
-            0,
-          ),
-        0,
-      );
+      appliedPumpSales = matchedPumpSales;
       for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
       if (unmatched.length) {
         toastError(
           `${unmatched.length} scanned pump reading${unmatched.length === 1 ? "" : "s"} could not be matched to an existing pump by its opening meter. Existing pumps were left unchanged; assign the pump in Review before saving.`,
+        );
+      }
+      if (continuityIssues.length) {
+        toastError(
+          `Shift continuity review required: ${continuityIssues.join(" ")}`,
         );
       }
     }
@@ -856,7 +1117,9 @@ export default function SalesTracking() {
     if (data.expenses && data.expenses.length > 0) {
       const expenses = data.expenses.map((e: any) => ({
         desc: e.name || e.desc || "Expense",
-        amount: e.amount || 0,
+        // The preflight above guarantees this is a finite, non-negative number.
+        // Preserve a legitimate zero explicitly instead of relying on truthiness.
+        amount: Number(e.amount),
       }));
       dispatch({ type: "SET_EXPENSES", payload: expenses });
     }
@@ -2093,7 +2356,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -2106,7 +2369,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -2119,7 +2382,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -2132,7 +2395,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -2140,10 +2403,16 @@ export default function SalesTracking() {
                             />
                           </div>
                           <div className="text-xs whitespace-nowrap text-gray-500">
-                            Sales: {formatNumber(pump.salesAmount ?? 0, 2)}{" "}
-                            {currencySymbol}
+                            Sales:{" "}
+                            {pump.salesAmount == null
+                              ? "UNVERIFIED"
+                              : formatNumber(pump.salesAmount, 2)}{" "}
+                            {pump.salesAmount == null ? "" : currencySymbol}
                             {" · "}
-                            {formatNumber(pump.salesLitres ?? 0, 2)} L
+                            {pump.salesLitres == null
+                              ? "UNVERIFIED"
+                              : formatNumber(pump.salesLitres, 2)}
+                            {pump.salesLitres == null ? "" : " L"}
                           </div>{" "}
                         </div>
                       ))}
@@ -2328,7 +2597,7 @@ export default function SalesTracking() {
                                 updateEditableExpense(
                                   i,
                                   "amount",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
