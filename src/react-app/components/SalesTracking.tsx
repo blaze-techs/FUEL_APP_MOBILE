@@ -938,11 +938,15 @@ export default function SalesTracking() {
         working[ft] = [...(pumpsForType(ft) || [])];
       const unmatched: string[] = [];
       const continuityIssues: string[] = [];
+      // Reconcile only rows successfully read and matched in this scan.
+      // Summing untouched station rows here would mix stale shift data into
+      // the source-total comparison.
+      let matchedPumpSales = 0;
 
       for (const p of data.pumps as any[]) {
         const explicitType = normalizeFuelType(p.fuelType || "");
-        const ksh = Number(p.openingReading || 0);
-        const litres = Number(p.openingLitres || 0);
+        const ksh = p.openingReading == null || p.openingReading === "" ? NaN : Number(p.openingReading);
+        const litres = p.openingLitres == null || p.openingLitres === "" ? NaN : Number(p.openingLitres);
         const candidates: Array<{ ft: string; index: number; score: number }> =
           [];
 
@@ -1035,6 +1039,8 @@ export default function SalesTracking() {
 
         const openingKsh = continuityLocked ? inheritedKsh : ksh;
         const openingL = continuityLocked ? inheritedL : litres;
+        const rowSalesKsh = closingKsh - openingKsh;
+        matchedPumpSales += rowSalesKsh;
         working[match.ft][match.index] = {
           ...row,
           openingKsh,
@@ -1042,19 +1048,11 @@ export default function SalesTracking() {
           openingL,
           closingL,
           salesL: closingL - openingL,
-          salesKsh: closingKsh - openingKsh,
+          salesKsh: rowSalesKsh,
         };
       }
 
-      appliedPumpSales = trackedFuelTypes.reduce(
-        (total, ft) =>
-          total +
-          working[ft].reduce(
-            (sum, pump) => sum + Number(pump.salesKsh || 0),
-            0,
-          ),
-        0,
-      );
+      appliedPumpSales = matchedPumpSales;
       for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
       if (unmatched.length) {
         toastError(
