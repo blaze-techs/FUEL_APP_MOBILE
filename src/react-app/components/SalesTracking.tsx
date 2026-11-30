@@ -99,8 +99,8 @@ function normalizePumpIdentifier(value: unknown): string {
   return String(value ?? "")
     .trim()
     .toUpperCase()
-    .replace(/^(?:PUMP|NOZZLE|METER)[\\s-]*/i, "")
-    .replace(/[\\s_]+/g, "-")
+    .replace(/^(?:PUMP|NOZZLE|METER)[\s-]*/i, "")
+    .replace(/[\s_]+/g, "-")
     .replace(/-+/g, "-");
 }
 
