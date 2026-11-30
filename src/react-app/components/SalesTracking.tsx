@@ -30,6 +30,7 @@ import {
   TrendingUp,
   Receipt,
   Edit3,
+  AlertTriangle,
 } from "lucide-react";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
@@ -94,6 +95,8 @@ interface ScanResultData {
   otherDetails?: Array<{ label: string; value: number }>;
   confidence?: string;
   additionalNotes?: string;
+  /** The text OCR actually read, so an odd layout can be diagnosed. */
+  rawText?: string;
 }
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
@@ -318,6 +321,7 @@ export default function SalesTracking() {
 
     const fields = extractSalesSheetFromText(text);
     return {
+      rawText: text,
       date: fields.date,
       shift: fields.shift,
       pumps: fields.pumps.map((p) => ({
@@ -1923,9 +1927,30 @@ export default function SalesTracking() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 size={20} className="text-green-600" />
-                    <span className="font-medium text-green-700 dark:text-green-300">
-                      Data extracted successfully
+                    {editableResult.pumps?.length ||
+                    editableResult.expenses?.length ||
+                    Object.keys(editableResult.fuelPricing || {}).length ||
+                    editableResult.tanks?.length ? (
+                      <CheckCircle2 size={20} className="text-green-600" />
+                    ) : (
+                      <AlertTriangle size={20} className="text-amber-600" />
+                    )}
+                    <span
+                      className={`font-medium ${
+                        editableResult.pumps?.length ||
+                        editableResult.expenses?.length ||
+                        Object.keys(editableResult.fuelPricing || {}).length ||
+                        editableResult.tanks?.length
+                          ? "text-green-700 dark:text-green-300"
+                          : "text-amber-700 dark:text-amber-300"
+                      }`}
+                    >
+                      {editableResult.pumps?.length ||
+                      editableResult.expenses?.length ||
+                      Object.keys(editableResult.fuelPricing || {}).length ||
+                      editableResult.tanks?.length
+                        ? "Data extracted — review before applying"
+                        : "Nothing could be read from this image"}
                     </span>
                     {editableResult.confidence && (
                       <span
@@ -2338,10 +2363,46 @@ export default function SalesTracking() {
 
                 {(!editableResult.pumps ||
                   editableResult.pumps.length === 0) && (
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    No pump rows were recognised. Make sure the pump table is in
-                    frame and in focus, or add the readings by hand below.
-                  </p>
+                  <div className="space-y-2">
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      No pump rows were recognised. Make sure the pump table is
+                      in frame and in focus, or add the readings here.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditableResult({
+                          ...editableResult,
+                          pumps: [
+                            ...(editableResult.pumps || []),
+                            {
+                              name: "",
+                              fuelType: "",
+                              openingReading: 0,
+                              closingReading: 0,
+                              openingLitres: 0,
+                              closingLitres: 0,
+                            } as any,
+                          ],
+                        })
+                      }
+                      className="btn btn-outline text-xs flex items-center gap-1"
+                    >
+                      <Plus size={12} /> Add pump row
+                    </button>
+                  </div>
+                )}
+
+                {editableResult.rawText && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-xs text-blue-600 dark:text-blue-400">
+                      What the scan read ({editableResult.rawText.length}{" "}
+                      characters)
+                    </summary>
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-2 text-[11px] leading-snug dark:bg-gray-900">
+                      {editableResult.rawText.slice(0, 4000)}
+                    </pre>
+                  </details>
                 )}
 
                 {/* Fuel prices — printed in the Sales and Combined formats */}
