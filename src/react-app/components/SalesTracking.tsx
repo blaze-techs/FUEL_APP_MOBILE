@@ -945,8 +945,14 @@ export default function SalesTracking() {
 
       for (const p of data.pumps as any[]) {
         const explicitType = normalizeFuelType(p.fuelType || "");
-        const ksh = p.openingReading == null || p.openingReading === "" ? NaN : Number(p.openingReading);
-        const litres = p.openingLitres == null || p.openingLitres === "" ? NaN : Number(p.openingLitres);
+        const ksh =
+          p.openingReading == null || p.openingReading === ""
+            ? NaN
+            : Number(p.openingReading);
+        const litres =
+          p.openingLitres == null || p.openingLitres === ""
+            ? NaN
+            : Number(p.openingLitres);
         const candidates: Array<{ ft: string; index: number; score: number }> =
           [];
 
