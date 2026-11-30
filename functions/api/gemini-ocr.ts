@@ -20,7 +20,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return new Response(
         JSON.stringify({
           success: false,
-          error: "Document is too large for Gemini OCR.",
+          error: "Document is too large for AI document scan.",
         }),
         {
           status: 413,
@@ -45,7 +45,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return new Response(
       JSON.stringify({
         success: false,
-        error: `Gemini OCR relay failed: ${(error as Error).message}`,
+        error: `AI document scan relay failed: ${(error as Error).message}`,
       }),
       { status: 502, headers: { ...CORS, "Content-Type": "application/json" } },
     );
