@@ -62,12 +62,13 @@ import { todayLocalISO } from "@/react-app/lib/dates";
 interface ExtractedPump {
   name: string;
   fuelType: string;
-  openingReading: number;
-  closingReading: number;
-  openingLitres: number;
-  closingLitres: number;
-  salesAmount: number;
-  salesLitres: number;
+  // Nullable values keep partially-read OCR rows editable without inventing 0.
+  openingReading: number | null;
+  closingReading: number | null;
+  openingLitres: number | null;
+  closingLitres: number | null;
+  salesAmount: number | null;
+  salesLitres: number | null;
 }
 
 interface ExtractedExpense {
@@ -326,29 +327,33 @@ export default function SalesTracking() {
             p.closingLitres,
           ].some((value) => value == null || !Number.isFinite(value)),
         );
-        const pumps: ExtractedPump[] = vision.pumps
-          .filter((p) =>
-            [
-              p.openingReading,
-              p.closingReading,
-              p.openingLitres,
-              p.closingLitres,
-            ].every((value) => value != null && Number.isFinite(value)),
-          )
-          .map((p) => ({
+        // Keep every detected row in Review, including partially readable
+        // rows. Null means unreadable; it must never be represented as 0.
+        const pumps: ExtractedPump[] = vision.pumps.map((p) => {
+          const values = [
+            p.openingReading,
+            p.closingReading,
+            p.openingLitres,
+            p.closingLitres,
+          ];
+          const complete = values.every(
+            (value) => value != null && Number.isFinite(value),
+          );
+          return {
             name: p.visiblePumpId?.trim() || "Unlabelled pump",
             fuelType: p.fuelType || "",
-            openingReading: p.openingReading as number,
-            closingReading: p.closingReading as number,
-            openingLitres: p.openingLitres as number,
-            closingLitres: p.closingLitres as number,
-            salesAmount: Math.abs(
-              (p.closingReading as number) - (p.openingReading as number),
-            ),
-            salesLitres: Math.abs(
-              (p.closingLitres as number) - (p.openingLitres as number),
-            ),
-          }));
+            openingReading: p.openingReading,
+            closingReading: p.closingReading,
+            openingLitres: p.openingLitres,
+            closingLitres: p.closingLitres,
+            salesAmount: complete
+              ? Math.abs(Number(p.closingReading) - Number(p.openingReading))
+              : null,
+            salesLitres: complete
+              ? Math.abs(Number(p.closingLitres) - Number(p.openingLitres))
+              : null,
+          };
+        });
         const unreadableExpenses = vision.expenses.filter(
           (e) => e.amount == null || !Number.isFinite(e.amount),
         );
@@ -920,6 +925,20 @@ export default function SalesTracking() {
     if (unresolvedExpenses.length) {
       toastError(
         `Cannot apply scan: enter a valid amount for ${unresolvedExpenses.map((expense) => expense.name || "unnamed expense").join(", ")}.`,
+      );
+      return;
+    }
+    const incompletePumps = (data.pumps || []).filter((pump) =>
+      [
+        pump.openingReading,
+        pump.closingReading,
+        pump.openingLitres,
+        pump.closingLitres,
+      ].some((value) => value == null || !Number.isFinite(Number(value))),
+    );
+    if (incompletePumps.length) {
+      toastError(
+        `Cannot apply scan: complete all four meter counters for ${incompletePumps.map((pump) => pump.name || "unnamed pump").join(", ")}. Missing OCR values remain blank; no zero values have been assumed.`,
       );
       return;
     }
@@ -2328,7 +2347,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -2341,7 +2360,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -2354,7 +2373,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -2362,10 +2381,10 @@ export default function SalesTracking() {
                             />
                           </div>
                           <div className="text-xs whitespace-nowrap text-gray-500">
-                            Sales: {formatNumber(pump.salesAmount ?? 0, 2)}{" "}
-                            {currencySymbol}
+                            Sales: {pump.salesAmount == null ? "UNVERIFIED" : formatNumber(pump.salesAmount, 2)}{" "}
+                            {pump.salesAmount == null ? "" : currencySymbol}
                             {" · "}
-                            {formatNumber(pump.salesLitres ?? 0, 2)} L
+                            {pump.salesLitres == null ? "UNVERIFIED" : formatNumber(pump.salesLitres, 2)}{pump.salesLitres == null ? "" : " L"}
                           </div>{" "}
                         </div>
                       ))}
