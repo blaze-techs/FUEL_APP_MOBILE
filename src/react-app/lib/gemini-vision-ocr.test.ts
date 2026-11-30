@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { fuelGeminiResultToSalesText, type GeminiFuelResult } from "@/react-app/lib/gemini-vision-ocr";
+import {
+  fuelGeminiResultToSalesText,
+  type GeminiFuelResult,
+} from "@/react-app/lib/gemini-vision-ocr";
 
 describe("structured Gemini fuel scan handoff", () => {
   it("preserves pump evidence, confidence, expenses, totals and notes", () => {
@@ -7,18 +10,20 @@ describe("structured Gemini fuel scan handoff", () => {
       date: "2026-11-30",
       shift: "Day",
       confidence: "medium",
-      pumps: [{
-        visiblePumpId: "PUMP-7",
-        fuelType: "Diesel",
-        openingReading: 1000,
-        closingReading: 1100,
-        openingLitres: 20,
-        closingLitres: 25,
-        writtenSalesAmount: 100,
-        writtenSalesLitres: 5,
-        evidence: "Meter row clearly visible",
-        confidence: "medium",
-      }],
+      pumps: [
+        {
+          visiblePumpId: "PUMP-7",
+          fuelType: "Diesel",
+          openingReading: 1000,
+          closingReading: 1100,
+          openingLitres: 20,
+          closingLitres: 25,
+          writtenSalesAmount: 100,
+          writtenSalesLitres: 5,
+          evidence: "Meter row clearly visible",
+          confidence: "medium",
+        },
+      ],
       expenses: [
         { name: "Generator", amount: 300, confidence: "high" },
         { name: "Lunch", amount: null, confidence: "low" },

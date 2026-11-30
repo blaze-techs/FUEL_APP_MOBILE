@@ -204,8 +204,13 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
       ].join(" | "),
     );
     if (p.confidence !== "high")
-      lines.push(`Note: ${p.visiblePumpId || "Pump"} OCR confidence ${p.confidence}; verify readings.`);
-    if (p.evidence.trim()) lines.push(`Evidence: ${p.visiblePumpId || "Pump"}: ${p.evidence.trim()}`);
+      lines.push(
+        `Note: ${p.visiblePumpId || "Pump"} OCR confidence ${p.confidence}; verify readings.`,
+      );
+    if (p.evidence.trim())
+      lines.push(
+        `Evidence: ${p.visiblePumpId || "Pump"}: ${p.evidence.trim()}`,
+      );
   }
   for (const expense of result.expenses) {
     if (expense.amount === null || !Number.isFinite(expense.amount)) {
@@ -214,7 +219,9 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
     }
     lines.push(`Expense: ${expense.name} - ${expense.amount}`);
     if (expense.confidence !== "high")
-      lines.push(`Note: Expense "${expense.name}" OCR confidence ${expense.confidence}; verify amount.`);
+      lines.push(
+        `Note: Expense "${expense.name}" OCR confidence ${expense.confidence}; verify amount.`,
+      );
   }
   if (result.totalSalesWritten != null)
     lines.push(`Total Sales: ${result.totalSalesWritten}`);
@@ -222,6 +229,8 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   if (result.cashAmount != null) lines.push(`Cash: ${result.cashAmount}`);
   for (const note of result.notes) lines.push(`Note: ${note}`);
   if (result.confidence !== "high")
-    lines.push(`Note: Overall OCR confidence ${result.confidence}; review before saving.`);
+    lines.push(
+      `Note: Overall OCR confidence ${result.confidence}; review before saving.`,
+    );
   return lines.join("\n");
 }
