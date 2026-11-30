@@ -1000,22 +1000,24 @@ export default function SalesTracking() {
         // A preceding confirmed shift locks the opening counters. Compare the
         // photographed opening against both inherited counters and retain the
         // exact discrepancy for review; never silently substitute either side.
+        let openingContinuityValid = true;
         if (continuityLocked) {
           const kshDiff = Number.isFinite(ksh) ? ksh - inheritedKsh : NaN;
           const litreDiff = Number.isFinite(litres) ? litres - inheritedL : NaN;
-          if (
-            !Number.isFinite(inheritedKsh) ||
-            !Number.isFinite(inheritedL) ||
-            !Number.isFinite(kshDiff) ||
-            !Number.isFinite(litreDiff) ||
-            Math.abs(kshDiff) > 0.005 ||
-            Math.abs(litreDiff) > 0.005
-          ) {
+          openingContinuityValid =
+            Number.isFinite(inheritedKsh) &&
+            Number.isFinite(inheritedL) &&
+            Number.isFinite(kshDiff) &&
+            Number.isFinite(litreDiff) &&
+            Math.abs(kshDiff) <= 0.005 &&
+            Math.abs(litreDiff) <= 0.005;
+          if (!openingContinuityValid) {
             continuityIssues.push(
-              `${p.name || "Pump"} (${match.ft}): opening mismatch — KSh ${Number.isFinite(kshDiff) ? kshDiff.toFixed(2) : "unavailable"}; litres ${Number.isFinite(litreDiff) ? litreDiff.toFixed(3) : "unavailable"}. Previous shift opening is retained; verify the source and prior close.`,
+              `${p.name || "Pump"} (${match.ft}): opening mismatch — KSh ${Number.isFinite(kshDiff) ? kshDiff.toFixed(2) : "unavailable"}; litres ${Number.isFinite(litreDiff) ? litreDiff.toFixed(3) : "unavailable"}. This meter was not applied; verify the source and previous shift close.`,
             );
           }
         }
+        if (!openingContinuityValid) continue;
 
         // A backward or invalid closing counter must not be applied to the
         // ledger. Keep the prior form row intact and require manual review.
@@ -1070,7 +1072,9 @@ export default function SalesTracking() {
     if (data.expenses && data.expenses.length > 0) {
       const expenses = data.expenses.map((e: any) => ({
         desc: e.name || e.desc || "Expense",
-        amount: e.amount || 0,
+        // The preflight above guarantees this is a finite, non-negative number.
+        // Preserve a legitimate zero explicitly instead of relying on truthiness.
+        amount: Number(e.amount),
       }));
       dispatch({ type: "SET_EXPENSES", payload: expenses });
     }
