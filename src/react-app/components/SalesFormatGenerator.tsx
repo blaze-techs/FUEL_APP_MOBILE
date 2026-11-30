@@ -125,10 +125,15 @@ export default function SalesFormatGenerator(props: Props) {
       for (const pump of currentRows) {
         const id = String(pump.id || "").trim();
         const normalizedId = normalizeMeterId(id);
-        const previousMatches = normalizedId ? previousById.get(normalizedId) || [] : [];
-        const duplicateCurrentId = normalizedId ? (currentIdCounts.get(normalizedId) || 0) > 1 : false;
+        const previousMatches = normalizedId
+          ? previousById.get(normalizedId) || []
+          : [];
+        const duplicateCurrentId = normalizedId
+          ? (currentIdCounts.get(normalizedId) || 0) > 1
+          : false;
         const duplicatePreviousId = previousMatches.length > 1;
-        const prior = previousMatches.length === 1 ? previousMatches[0] : undefined;
+        const prior =
+          previousMatches.length === 1 ? previousMatches[0] : undefined;
         const topKsh = readingValue(pump.closingKsh),
           topLitres = readingValue(pump.closingL);
         const bottomKsh = readingValue(pump.openingKsh),
