@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 
 /**
@@ -206,5 +208,43 @@ CLOSING LTR 45890 56875`;
       openingReading: 2345678,
       closingReading: 2350000,
     });
+  });
+});
+
+describe("a real Tesseract read of a photographed shift sheet", () => {
+  // Captured from the deployed OCR pipeline (94% confidence). Kept verbatim:
+  // it is what the reader actually receives, including the header split over
+  // two lines and TILL/CASH sharing one line.
+  const text = readFileSync(
+    resolve(__dirname, "fixtures/ocr/shift-sheet-tabular.txt"),
+    "utf8",
+  );
+  const result = extractSalesSheetFromText(text);
+
+  it("recovers all three pumps from a two-line header", () => {
+    expect(result.pumps).toHaveLength(3);
+    expect(result.pumps[0]).toMatchObject({
+      openingReading: 1234567,
+      closingReading: 1240000,
+      openingLitres: 45678,
+      closingLitres: 45890,
+      salesAmount: 5433,
+    });
+  });
+
+  it("keeps the date, shift and both totals", () => {
+    expect(result.date).toBe("2026-11-12");
+    expect(result.shift).toBe("Day");
+    expect(result.tillAmount).toBe(4500);
+    expect(result.cashAmount).toBe(4000);
+  });
+
+  it("reads the till from a line that also carries cash", () => {
+    expect(result.tillAmount).not.toBe(result.cashAmount);
+  });
+
+  it("recovers both expenses and the derived total", () => {
+    expect(result.expenses).toHaveLength(2);
+    expect(result.totalSales).toBe(13966);
   });
 });
