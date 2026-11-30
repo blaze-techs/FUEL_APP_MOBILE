@@ -896,6 +896,7 @@ export default function SalesTracking() {
       for (const ft of trackedFuelTypes)
         working[ft] = [...(pumpsForType(ft) || [])];
       const unmatched: string[] = [];
+      const continuityIssues: string[] = [];
 
       for (const p of data.pumps as any[]) {
         const explicitType = normalizeFuelType(p.fuelType || "");
@@ -957,11 +958,47 @@ export default function SalesTracking() {
         }
 
         const row = working[match.ft][match.index];
-        const closingKsh = Number(p.closingReading ?? ksh);
-        const closingL = Number(p.closingLitres ?? litres);
-        // A preceding shift locks opening counters. Preserve inherited values.
-        const openingKsh = continuityLocked ? Number(row.openingKsh || 0) : ksh;
-        const openingL = continuityLocked ? Number(row.openingL || 0) : litres;
+        const closingKsh = Number(p.closingReading);
+        const closingL = Number(p.closingLitres);
+        const inheritedKsh = Number(row.openingKsh);
+        const inheritedL = Number(row.openingL);
+
+        // A preceding confirmed shift locks the opening counters. Compare the
+        // photographed opening against both inherited counters and retain the
+        // exact discrepancy for review; never silently substitute either side.
+        if (continuityLocked) {
+          const kshDiff = Number.isFinite(ksh) ? ksh - inheritedKsh : NaN;
+          const litreDiff = Number.isFinite(litres) ? litres - inheritedL : NaN;
+          if (
+            !Number.isFinite(inheritedKsh) ||
+            !Number.isFinite(inheritedL) ||
+            !Number.isFinite(kshDiff) ||
+            !Number.isFinite(litreDiff) ||
+            Math.abs(kshDiff) > 0.005 ||
+            Math.abs(litreDiff) > 0.005
+          ) {
+            continuityIssues.push(
+              `${p.name || "Pump"} (${match.ft}): opening mismatch — KSh ${Number.isFinite(kshDiff) ? kshDiff.toFixed(2) : "unavailable"}; litres ${Number.isFinite(litreDiff) ? litreDiff.toFixed(3) : "unavailable"}. Previous shift opening is retained; verify the source and prior close.`,
+            );
+          }
+        }
+
+        // A backward or invalid closing counter must not be applied to the
+        // ledger. Keep the prior form row intact and require manual review.
+        if (
+          !Number.isFinite(closingKsh) ||
+          !Number.isFinite(closingL) ||
+          closingKsh < (continuityLocked ? inheritedKsh : ksh) ||
+          closingL < (continuityLocked ? inheritedL : litres)
+        ) {
+          continuityIssues.push(
+            `${p.name || "Pump"} (${match.ft}): closing counter is missing or below its opening counter; row was not applied.`,
+          );
+          continue;
+        }
+
+        const openingKsh = continuityLocked ? inheritedKsh : ksh;
+        const openingL = continuityLocked ? inheritedL : litres;
         working[match.ft][match.index] = {
           ...row,
           openingKsh,
@@ -986,6 +1023,11 @@ export default function SalesTracking() {
       if (unmatched.length) {
         toastError(
           `${unmatched.length} scanned pump reading${unmatched.length === 1 ? "" : "s"} could not be matched to an existing pump by its opening meter. Existing pumps were left unchanged; assign the pump in Review before saving.`,
+        );
+      }
+      if (continuityIssues.length) {
+        toastError(
+          `Shift continuity review required: ${continuityIssues.join(" ")}`,
         );
       }
     }
