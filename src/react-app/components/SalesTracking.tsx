@@ -122,8 +122,18 @@ function projectedCashFromScan(
   fallbackTill: number,
 ): number | null {
   if (!data.pumps?.length) return null;
+  if (
+    data.pumps.some(
+      (pump) =>
+        pump.salesAmount == null ||
+        !Number.isFinite(pump.salesAmount) ||
+        pump.salesLitres == null ||
+        !Number.isFinite(pump.salesLitres),
+    )
+  )
+    return null;
   const revenue = data.pumps.reduce(
-    (s, p) => s + Number(p.salesAmount || 0),
+    (s, p) => s + Number(p.salesAmount),
     0,
   );
   if (
@@ -287,8 +297,6 @@ export default function SalesTracking() {
       // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
-      tillAmount: 0,
-      cashAmount: 0,
       confidence: "low",
       additionalNotes: note,
     });
@@ -2569,7 +2577,7 @@ export default function SalesTracking() {
                                 updateEditableExpense(
                                   i,
                                   "amount",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
