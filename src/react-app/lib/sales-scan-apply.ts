@@ -145,6 +145,9 @@ export function mergeScannedPumps({
 
     if (explicitType) {
       const code = getFuelCode(explicitType) || explicitType.toUpperCase();
+      // A sheet may name a product the station has not configured yet; the
+      // reading still belongs somewhere rather than throwing mid-scan.
+      if (!next[explicitType]) next[explicitType] = [];
       const rows = next[explicitType];
       rows.push({
         id: makeId(code, rows.length + 1),
