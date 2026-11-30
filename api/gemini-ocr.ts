@@ -229,7 +229,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       origin,
     );
   const apiKey =
-    process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || "";
+    process.env.GEMINI_API_KEY || "";
   if (!apiKey)
     return json(
       res,
@@ -237,7 +237,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       {
         success: false,
         error:
-          "Gemini is not configured on the server. Set GEMINI_API_KEY in Vercel/Cloudflare secrets.",
+          "Gemini is not configured on the server. Add GEMINI_API_KEY as a server-only Vercel environment variable for Production and Preview, then redeploy.",
       },
       origin,
     );
