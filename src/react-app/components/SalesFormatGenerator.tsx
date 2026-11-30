@@ -74,8 +74,8 @@ const normalizeMeterId = (value: unknown) =>
   String(value ?? "")
     .trim()
     .toUpperCase()
-    .replace(/^(?:PUMP|NOZZLE|METER)[\\s-]*/i, "")
-    .replace(/[\\s_]+/g, "-")
+    .replace(/^(?:PUMP|NOZZLE|METER)[\s-]*/i, "")
+    .replace(/[\s_]+/g, "-")
     .replace(/-+/g, "-");
 
 const previousPumpsForFuel = (
