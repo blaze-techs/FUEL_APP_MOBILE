@@ -201,7 +201,7 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     };
   return {
     schema: FUEL_SCHEMA,
-    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the ENTIRE supplied handwritten or printed fuel sales sheet. Read every number from the document itself; never guess from row order, common prices or prior examples. A pump block normally contains opening KSh totalizer, opening litres, closing KSh totalizer, closing litres and possibly handwritten sales. Preserve every visible number exactly. Calculate meter deltas internally and compare with written sales. If unclear, return null instead of inventing a digit. Do not create absent pumps. Only return fuel type or pump ID when explicitly visible or uniquely supported by context. A page with any unresolved arithmetic discrepancy must not be high confidence. Missing date/shift may be medium confidence. Never silently correct handwritten values; report discrepancies in notes. Return ONLY JSON. Context: ${ctx}`,
+    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the FULL supplied image at its original orientation and inspect every region of the page, including all rows, columns, page edges, faint writing, handwritten corrections and small annotations. Extract every visible pump/nozzle meter row (not a fixed number of rows) and every expense line. For each pump, read opening KSh totalizer, opening litres, closing KSh totalizer, closing litres, and any written sales values. Also extract the written date, shift, total sales, till, cash, and each expense name and amount. Preserve the literal visible values; do not silently normalize or repair handwriting. Use the configured meter list only to help identify a clearly corresponding meter, never to invent a missing row or reading. Calculate meter deltas internally and compare them with written sales and totals. If any digit or field is unclear, return null for that field, lower its confidence, and explain the exact issue in notes. Do not omit a partially readable row. Do not create absent pumps or expenses. A page with unresolved arithmetic or unreadable financial values must not be high confidence. Missing date/shift may be medium confidence. Return ONLY JSON. Context: ${ctx}`,
   };
 }
 
@@ -245,7 +245,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     req.body && typeof req.body === "object"
       ? (req.body as Record<string, unknown>)
       : {};
-  const requestedModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  const requestedModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   if (Array.isArray(body.contents)) {
     const generationConfig = {
       ...(body.generationConfig && typeof body.generationConfig === "object"
