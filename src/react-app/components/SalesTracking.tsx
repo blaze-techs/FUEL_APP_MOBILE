@@ -125,7 +125,12 @@ function projectedCashFromScan(
     (s, p) => s + Number(p.salesAmount || 0),
     0,
   );
-  if ((data.expenses || []).some((e) => e.amount == null || !Number.isFinite(e.amount))) return null;
+  if (
+    (data.expenses || []).some(
+      (e) => e.amount == null || !Number.isFinite(e.amount),
+    )
+  )
+    return null;
   const expenses = (data.expenses || []).reduce(
     (s, e) => s + Number(e.amount),
     0,
@@ -882,7 +887,12 @@ export default function SalesTracking() {
     const expenses = [...editableResult.expenses];
     expenses[index] = {
       ...expenses[index],
-      [field]: field === "amount" ? (value === "" || value == null ? null : Number(value)) : value,
+      [field]:
+        field === "amount"
+          ? value === "" || value == null
+            ? null
+            : Number(value)
+          : value,
     };
     setEditableResult({ ...editableResult, expenses });
   };
@@ -902,7 +912,10 @@ export default function SalesTracking() {
     if (!data) return;
 
     const unresolvedExpenses = (data.expenses || []).filter(
-      (expense) => expense.amount == null || !Number.isFinite(expense.amount) || expense.amount < 0,
+      (expense) =>
+        expense.amount == null ||
+        !Number.isFinite(expense.amount) ||
+        expense.amount < 0,
     );
     if (unresolvedExpenses.length) {
       toastError(
