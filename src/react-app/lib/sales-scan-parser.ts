@@ -722,11 +722,15 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     if (structuredExpense) {
       const name = structuredExpense[1].trim();
       const rawAmount = structuredExpense[2].trim();
-      const amountMatch = rawAmount.match(/^(?:KSh\s*)?([\d,]+(?:\.\d{1,2})?)$/i);
+      const amountMatch = rawAmount.match(
+        /^(?:KSh\s*)?([\d,]+(?:\.\d{1,2})?)$/i,
+      );
       if (amountMatch && name) {
         expenses.push({ name, amount: toNumber(amountMatch[1]) });
       } else {
-        notes.push(`Expense "${name || "unnamed"}" has an unreadable amount; enter it before applying.`);
+        notes.push(
+          `Expense "${name || "unnamed"}" has an unreadable amount; enter it before applying.`,
+        );
       }
       continue;
     }
