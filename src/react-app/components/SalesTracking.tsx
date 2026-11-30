@@ -304,13 +304,21 @@ export default function SalesTracking() {
         });
         setScanProgress(85);
         const incompletePumps = vision.pumps.filter((p) =>
-          [p.openingReading, p.closingReading, p.openingLitres, p.closingLitres]
-            .some((value) => value == null || !Number.isFinite(value)),
+          [
+            p.openingReading,
+            p.closingReading,
+            p.openingLitres,
+            p.closingLitres,
+          ].some((value) => value == null || !Number.isFinite(value)),
         );
         const pumps: ExtractedPump[] = vision.pumps
           .filter((p) =>
-            [p.openingReading, p.closingReading, p.openingLitres, p.closingLitres]
-              .every((value) => value != null && Number.isFinite(value)),
+            [
+              p.openingReading,
+              p.closingReading,
+              p.openingLitres,
+              p.closingLitres,
+            ].every((value) => value != null && Number.isFinite(value)),
           )
           .map((p) => ({
             name: p.visiblePumpId?.trim() || "Unlabelled pump",
@@ -319,16 +327,23 @@ export default function SalesTracking() {
             closingReading: p.closingReading as number,
             openingLitres: p.openingLitres as number,
             closingLitres: p.closingLitres as number,
-            salesAmount: Math.abs((p.closingReading as number) - (p.openingReading as number)),
-            salesLitres: Math.abs((p.closingLitres as number) - (p.openingLitres as number)),
+            salesAmount: Math.abs(
+              (p.closingReading as number) - (p.openingReading as number),
+            ),
+            salesLitres: Math.abs(
+              (p.closingLitres as number) - (p.openingLitres as number),
+            ),
           }));
-        const unreadableExpenses = vision.expenses.filter((e) =>
-          e.amount == null || !Number.isFinite(e.amount),
+        const unreadableExpenses = vision.expenses.filter(
+          (e) => e.amount == null || !Number.isFinite(e.amount),
         );
         const expenses: ExtractedExpense[] = vision.expenses
           .filter((e) => e.amount != null && Number.isFinite(e.amount))
           .map((e) => ({ name: e.name, amount: e.amount as number }));
-        const fullyRead = vision.pumps.length > 0 && pumps.length === vision.pumps.length && incompletePumps.length === 0 &&
+        const fullyRead =
+          vision.pumps.length > 0 &&
+          pumps.length === vision.pumps.length &&
+          incompletePumps.length === 0 &&
           unreadableExpenses.length === 0 &&
           vision.pumps.every((p) => p.confidence === "high") &&
           vision.expenses.every((e) => e.confidence === "high") &&
@@ -336,18 +351,26 @@ export default function SalesTracking() {
         const notes = [
           "Structured Gemini Vision extraction from the original uploaded photo.",
           ...vision.notes,
-          ...incompletePumps.map((p) =>
-            `Pump ${p.visiblePumpId || "(unlabelled)"} has one or more unreadable meter counters; complete it in Review.`,
+          ...incompletePumps.map(
+            (p) =>
+              `Pump ${p.visiblePumpId || "(unlabelled)"} has one or more unreadable meter counters; complete it in Review.`,
           ),
-          ...unreadableExpenses.map((e) =>
-            `Expense "${e.name}" has an unreadable amount; complete it in Review.`,
+          ...unreadableExpenses.map(
+            (e) =>
+              `Expense "${e.name}" has an unreadable amount; complete it in Review.`,
           ),
           ...vision.pumps
             .filter((p) => p.confidence !== "high")
-            .map((p) => `Pump ${p.visiblePumpId || "(unlabelled)"} OCR confidence is ${p.confidence}; verify against the source photo.`),
+            .map(
+              (p) =>
+                `Pump ${p.visiblePumpId || "(unlabelled)"} OCR confidence is ${p.confidence}; verify against the source photo.`,
+            ),
           ...vision.expenses
             .filter((e) => e.confidence !== "high")
-            .map((e) => `Expense "${e.name}" OCR confidence is ${e.confidence}; verify its amount.`),
+            .map(
+              (e) =>
+                `Expense "${e.name}" OCR confidence is ${e.confidence}; verify its amount.`,
+            ),
         ];
         return {
           date: vision.date || undefined,
@@ -362,7 +385,10 @@ export default function SalesTracking() {
         };
       } catch (visionError) {
         // Keep the local OCR fallback available for offline/API failure cases.
-        const reason = visionError instanceof Error ? visionError.message : String(visionError);
+        const reason =
+          visionError instanceof Error
+            ? visionError.message
+            : String(visionError);
         let fallbackText = "";
         try {
           fallbackText = await ocrAnyFile(file, {
@@ -402,7 +428,8 @@ export default function SalesTracking() {
           fuelPricing: fields.fuelPricing,
           tanks: fields.tanks,
           otherDetails: fields.otherDetails,
-          confidence: fields.confidence === "high" ? "medium" : fields.confidence,
+          confidence:
+            fields.confidence === "high" ? "medium" : fields.confidence,
           additionalNotes: [
             `Structured vision unavailable (${reason}); local OCR fallback used for "${file.name}".`,
             ...fields.notes,
