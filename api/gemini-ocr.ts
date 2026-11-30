@@ -228,8 +228,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       },
       origin,
     );
-  const apiKey =
-    process.env.GEMINI_API_KEY || "";
+  const apiKey = process.env.OPENROUTER_API_KEY || "";
   if (!apiKey)
     return json(
       res,
@@ -237,7 +236,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       {
         success: false,
         error:
-          "Gemini is not configured on the server. Add GEMINI_API_KEY as a server-only Vercel environment variable for Production and Preview, then redeploy.",
+          "AI vision is not configured on the server. Add OPENROUTER_API_KEY as a server-only Vercel environment variable for Production and Preview, then redeploy.",
       },
       origin,
     );
@@ -245,73 +244,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     req.body && typeof req.body === "object"
       ? (req.body as Record<string, unknown>)
       : {};
-  const requestedModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-  if (Array.isArray(body.contents)) {
-    const generationConfig = {
-      ...(body.generationConfig && typeof body.generationConfig === "object"
-        ? (body.generationConfig as Record<string, unknown>)
-        : {}),
-    };
-    delete generationConfig.temperature;
-    delete generationConfig.topP;
-    delete generationConfig.topK;
-    delete generationConfig.candidateCount;
-    generationConfig.responseMimeType = "application/json";
-    const callText = (model: string, config: Record<string, unknown>) =>
-      fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify({
-            contents: body.contents,
-            generationConfig: config,
-          }),
-        },
-      );
-    try {
-      let model = requestedModel;
-      let upstream = await callText(model, generationConfig);
-      if (upstream.status === 404 && model !== "gemini-2.5-flash") {
-        model = "gemini-2.5-flash";
-        upstream = await callText(model, {
-          ...generationConfig,
-          thinkingConfig: { thinkingBudget: 8192 },
-        });
-      }
-      const raw = await upstream.text();
-      if (!upstream.ok)
-        return json(
-          res,
-          502,
-          {
-            success: false,
-            error: `Gemini upstream ${upstream.status}`,
-            detail: raw.slice(0, 1200),
-          },
-          origin,
-        );
-      res.statusCode = 200;
-      for (const [name, value] of Object.entries(cors(origin)))
-        res.setHeader(name, value);
-      res.setHeader("Content-Type", "application/json");
-      res.end(raw);
-      return res;
-    } catch (error) {
-      return json(
-        res,
-        502,
-        {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        origin,
-      );
-    }
-  }
+  const requestedModel = process.env.OPENROUTER_VISION_MODEL || "qwen/qwen2.5-vl-72b-instruct";
   const mimeType = String(body.mimeType || "");
   const data = String(body.data || "");
   const task = String(body.task || "generic_document");
@@ -345,51 +278,48 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       origin,
     );
   const { text, schema } = promptFor(task, context);
-  const callGemini = (
-    model: string,
-    generationConfig: Record<string, unknown>,
-  ) =>
-    fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
+  const callVisionProvider = (model: string) =>
+    fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://fuel-app-mobile.pages.dev",
+        "X-Title": "FuelPro AI Document Scanner",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a precision financial OCR system. Never hallucinate numbers; use null when uncertain. Return only the requested JSON object.",
+          },
+          {
+            role: "user",
+            content: [
+              { type: "text", text },
               {
-                text: "You are a precision financial OCR system. Never hallucinate numbers; use null when uncertain.",
+                type: "image_url",
+                image_url: { url: `data:${mimeType};base64,${data}` },
               },
             ],
           },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text }, { inlineData: { mimeType, data } }],
-            },
-          ],
-          generationConfig,
-        }),
-      },
-    );
-  try {
-    let model = requestedModel;
-    let upstream = await callGemini(model, {
-      responseMimeType: "application/json",
-      responseSchema: schema,
-      thinkingConfig: { thinkingLevel: "medium" },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: task === "fuel_sales" ? "fuel_sales_scan" : task,
+            strict: true,
+            schema,
+          },
+        },
+        temperature: 0,
+      }),
     });
-    if (upstream.status === 404 && model !== "gemini-2.5-flash") {
-      model = "gemini-2.5-flash";
-      upstream = await callGemini(model, {
-        responseMimeType: "application/json",
-        responseSchema: schema,
-        thinkingConfig: { thinkingBudget: 8192 },
-      });
-    }
+  try {
+    const model = requestedModel;
+    const upstream = await callVisionProvider(model);
     const raw = await upstream.text();
     if (!upstream.ok)
       return json(
@@ -397,21 +327,19 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         502,
         {
           success: false,
-          error: `Gemini upstream ${upstream.status}`,
+          error: `OpenRouter vision upstream ${upstream.status}`,
           detail: raw.slice(0, 1200),
         },
         origin,
       );
     const response = JSON.parse(raw);
     const output =
-      response.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text || "")
-        .join("") || "";
+      response.choices?.[0]?.message?.content || "";
     if (!output)
       return json(
         res,
         502,
-        { success: false, error: "Gemini returned no structured OCR result." },
+        { success: false, error: "Vision provider returned no structured OCR result." },
         origin,
       );
     let extracted: unknown;
@@ -423,7 +351,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         502,
         {
           success: false,
-          error: "Gemini returned invalid structured OCR JSON.",
+          error: "Vision provider returned invalid structured OCR JSON.",
         },
         origin,
       );
@@ -431,7 +359,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     return json(
       res,
       200,
-      { success: true, provider: "gemini", model, task, extracted },
+      { success: true, provider: "openrouter", model, task, extracted },
       origin,
     );
   } catch (error) {
