@@ -72,7 +72,7 @@ interface ExtractedPump {
 
 interface ExtractedExpense {
   name: string;
-  amount: number;
+  amount: number | null;
 }
 
 interface ScanResultData {
@@ -125,8 +125,9 @@ function projectedCashFromScan(
     (s, p) => s + Number(p.salesAmount || 0),
     0,
   );
+  if ((data.expenses || []).some((e) => e.amount == null || !Number.isFinite(e.amount))) return null;
   const expenses = (data.expenses || []).reduce(
-    (s, e) => s + Number(e.amount || 0),
+    (s, e) => s + Number(e.amount),
     0,
   );
   const till = data.tillAmount ?? data.tillPayment ?? fallbackTill;
@@ -350,11 +351,9 @@ export default function SalesTracking() {
         // ledger amount is numeric, so use a clearly marked zero placeholder
         // that must be corrected before the shift is saved.
         const expenses: ExtractedExpense[] = vision.expenses.map((e) => ({
-          name:
-            e.amount == null || !Number.isFinite(e.amount)
-              ? `${e.name} [AMOUNT REQUIRED]`
-              : e.name,
-          amount: e.amount != null && Number.isFinite(e.amount) ? e.amount : 0,
+          name: e.name,
+          amount:
+            e.amount != null && Number.isFinite(e.amount) ? e.amount : null,
         }));
         const fullyRead =
           vision.pumps.length > 0 &&
@@ -883,17 +882,7 @@ export default function SalesTracking() {
     const expenses = [...editableResult.expenses];
     expenses[index] = {
       ...expenses[index],
-      [field]: value,
-      ...(field === "amount" &&
-      Number.isFinite(Number(value)) &&
-      Number(value) > 0
-        ? {
-            name: String(expenses[index].name || "").replace(
-              /\\s*\\[AMOUNT REQUIRED\\]\\s*$/i,
-              "",
-            ),
-          }
-        : {}),
+      [field]: field === "amount" ? (value === "" || value == null ? null : Number(value)) : value,
     };
     setEditableResult({ ...editableResult, expenses });
   };
@@ -911,6 +900,16 @@ export default function SalesTracking() {
   const applyScannedData = (override?: ScanResultData) => {
     const data = override || editableResult || scanResult;
     if (!data) return;
+
+    const unresolvedExpenses = (data.expenses || []).filter(
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount) || expense.amount < 0,
+    );
+    if (unresolvedExpenses.length) {
+      toastError(
+        `Cannot apply scan: enter a valid amount for ${unresolvedExpenses.map((expense) => expense.name || "unnamed expense").join(", ")}.`,
+      );
+      return;
+    }
 
     if (data.date) dispatch({ type: "SET_SALES_DATE", payload: data.date });
     if (data.shift) dispatch({ type: "SET_SHIFT", payload: data.shift });
@@ -2295,7 +2294,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
