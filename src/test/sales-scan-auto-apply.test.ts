@@ -24,16 +24,26 @@ describe("sales scan auto-apply wiring", () => {
     expect(source).toContain("pumpsNeedingReview = merged.unmatched.length;");
   });
 
-  it("does not auto-apply a scan that still needs the operator", () => {
+  it("decides before applying, so Review still has the parsed result", () => {
     const handler = source.slice(
       source.indexOf("const handleScanDocument"),
-      source.indexOf("const handleScanDocument") + 2200,
+      source.indexOf("const handleScanDocument") + 2600,
     );
-    expect(handler).toContain("const { needsReview } = applyScannedData(");
-    // The block itself must reopen Review: bounded, so a stray match later in
-    // the file (e.g. the else branch) cannot make this pass vacuously.
+    // Applying clears the scan result (resetScan), so a Review opened
+    // afterwards renders empty. The dry run must come first.
     expect(handler).toMatch(
-      /if \(needsReview\) \{\s*setShowScanPanel\(true\);\s*setScanStep\("review"\);\s*\}/,
+      /const needsPlacement =[\s\S]*scannedPumpsNeedReview\(\{[\s\S]*?\);/,
+    );
+    expect(handler).toMatch(
+      /confidence === "high" && !needsPlacement\) \{\s*applyScannedData\(/,
+    );
+    const applyIndex = handler.indexOf("applyScannedData(extractedData)");
+    const reviewIndex = handler.indexOf('setScanStep("review")');
+    expect(applyIndex).toBeGreaterThan(-1);
+    expect(reviewIndex).toBeGreaterThan(-1);
+    // and the else branch must open Review with the panel visible
+    expect(handler).toMatch(
+      /\} else \{\s*setShowScanPanel\(true\);\s*setScanStep\("review"\);\s*\}/,
     );
   });
 });

@@ -167,3 +167,12 @@ export function mergeScannedPumps({
 
   return { working: next, unmatched, created, matched };
 }
+
+/**
+ * Decide BEFORE applying. Applying ends by clearing the scan result, so a
+ * review requested afterwards has nothing left to show. This is a dry run:
+ * mergeScannedPumps works on copies, so nothing is written.
+ */
+export function scannedPumpsNeedReview(args: MergeScannedPumpsArgs): boolean {
+  return mergeScannedPumps(args).unmatched.length > 0;
+}
