@@ -346,9 +346,17 @@ export default function SalesTracking() {
         const unreadableExpenses = vision.expenses.filter(
           (e) => e.amount == null || !Number.isFinite(e.amount),
         );
-        const expenses: ExtractedExpense[] = vision.expenses
-          .filter((e) => e.amount != null && Number.isFinite(e.amount))
-          .map((e) => ({ name: e.name, amount: e.amount as number }));
+        // Retain unreadable expense names in the review workflow. The
+        // ledger amount is numeric, so use a clearly marked zero placeholder
+        // that must be corrected before the shift is saved.
+        const expenses: ExtractedExpense[] = vision.expenses.map((e) => ({
+          name:
+            e.amount == null || !Number.isFinite(e.amount)
+              ? `${e.name} [AMOUNT REQUIRED]`
+              : e.name,
+          amount:
+            e.amount != null && Number.isFinite(e.amount) ? e.amount : 0,
+        }));
         const fullyRead =
           vision.pumps.length > 0 &&
           pumps.length === vision.pumps.length &&
