@@ -132,10 +132,7 @@ function projectedCashFromScan(
     )
   )
     return null;
-  const revenue = data.pumps.reduce(
-    (s, p) => s + Number(p.salesAmount),
-    0,
-  );
+  const revenue = data.pumps.reduce((s, p) => s + Number(p.salesAmount), 0);
   if (
     (data.expenses || []).some(
       (e) => e.amount == null || !Number.isFinite(e.amount),
@@ -2389,10 +2386,16 @@ export default function SalesTracking() {
                             />
                           </div>
                           <div className="text-xs whitespace-nowrap text-gray-500">
-                            Sales: {pump.salesAmount == null ? "UNVERIFIED" : formatNumber(pump.salesAmount, 2)}{" "}
+                            Sales:{" "}
+                            {pump.salesAmount == null
+                              ? "UNVERIFIED"
+                              : formatNumber(pump.salesAmount, 2)}{" "}
                             {pump.salesAmount == null ? "" : currencySymbol}
                             {" · "}
-                            {pump.salesLitres == null ? "UNVERIFIED" : formatNumber(pump.salesLitres, 2)}{pump.salesLitres == null ? "" : " L"}
+                            {pump.salesLitres == null
+                              ? "UNVERIFIED"
+                              : formatNumber(pump.salesLitres, 2)}
+                            {pump.salesLitres == null ? "" : " L"}
                           </div>{" "}
                         </div>
                       ))}
