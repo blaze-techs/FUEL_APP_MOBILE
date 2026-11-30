@@ -81,7 +81,7 @@ async function compressImage(file: File): Promise<File> {
   const bitmap = await createImageBitmap(file, {
     imageOrientation: "from-image",
   });
-  const maxDimension = 2400;
+  const maxDimension = 3072;
   const scale = Math.min(
     1,
     maxDimension / Math.max(bitmap.width, bitmap.height),
@@ -94,7 +94,7 @@ async function compressImage(file: File): Promise<File> {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/jpeg", 0.9),
+    canvas.toBlob(resolve, "image/jpeg", 0.92),
   );
   if (!blob) throw new Error("Unable to encode image for Gemini OCR.");
   return new File([blob], file.name.replace(/\.[^.]+$/, ".jpg"), {
@@ -119,7 +119,7 @@ async function callGemini<T>(
   // "5%", because the on-device fallback is only reached after this settles.
   const signal =
     typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-      ? AbortSignal.timeout(25_000)
+      ? AbortSignal.timeout(60_000)
       : undefined;
   const response = await fetch("/api/gemini-ocr", {
     method: "POST",
