@@ -100,14 +100,14 @@ Total sales = 329,749.43
 
   it("keeps the named expense and amount from structured vision OCR", () => {
     const result = extractSalesSheetFromText(
-      "Date: 2026-11-30\\nShift: Day\\nExpense: Generator - 300",
+      "Date: 2026-11-30\nShift: Day\nExpense: Generator - 300",
     );
     expect(result.expenses).toContainEqual({ name: "Generator", amount: 300 });
   });
 
   it("flags an unreadable structured expense amount instead of silently dropping it", () => {
     const result = extractSalesSheetFromText(
-      "Date: 2026-11-30\\nShift: Day\\nExpense: Lunch - unreadable amount",
+      "Date: 2026-11-30\nShift: Day\nExpense: Lunch - unreadable amount",
     );
     expect(result.expenses).toEqual([]);
     expect(result.notes.join(" ")).toContain(
