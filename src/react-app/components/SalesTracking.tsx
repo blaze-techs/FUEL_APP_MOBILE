@@ -569,8 +569,17 @@ export default function SalesTracking() {
       // confidence scans stay in Review so uncertain handwriting is never
       // silently written into the ledger.
       if (extractedData.confidence === "high") {
-        applyScannedData(extractedData);
+        const { needsReview } = applyScannedData(extractedData);
+        // A reading that still needs the operator (a photographed sheet does
+        // not say which product a nozzle draws) must not be applied silently
+        // and must not be discarded: keep Review open so it can be placed.
+        // applyScannedData() closes the panel on success, so reopen it.
+        if (needsReview) {
+          setShowScanPanel(true);
+          setScanStep("review");
+        }
       } else {
+        setShowScanPanel(true);
         setScanStep("review");
       }
     } catch (error: any) {
@@ -744,7 +753,7 @@ export default function SalesTracking() {
 
   const applyScannedData = (override?: ScanResultData) => {
     const data = override || editableResult || scanResult;
-    if (!data) return;
+    if (!data) return { needsReview: false };
 
     if (data.date) dispatch({ type: "SET_SALES_DATE", payload: data.date });
     if (data.shift) dispatch({ type: "SET_SHIFT", payload: data.shift });
@@ -754,6 +763,7 @@ export default function SalesTracking() {
     // Explicit pump IDs take priority; otherwise require a unique opening
     // meter match. Never assign a reading by row order or choose ambiguously.
     let appliedPumpSales: number | null = null;
+    let pumpsNeedingReview = 0;
     if (data.pumps?.length) {
       const working: Record<string, any[]> = {};
       for (const ft of trackedFuelTypes)
@@ -779,6 +789,7 @@ export default function SalesTracking() {
       );
       for (const ft of trackedFuelTypes)
         setPumpsForType(ft, merged.working[ft]);
+      pumpsNeedingReview = merged.unmatched.length;
       if (merged.unmatched.length) {
         toastError(
           `${merged.unmatched.length} scanned pump reading${merged.unmatched.length === 1 ? "" : "s"} could not be placed: assign a fuel type in Review, then apply again.`,
@@ -885,6 +896,7 @@ export default function SalesTracking() {
     toastSuccess(
       "Verified scan applied to Sales Tracking automatically. Review the populated fields before saving.",
     );
+    return { needsReview: pumpsNeedingReview > 0 };
   };
 
   const pumpsForType = (type: CanonicalFuelType): typeof state.pmsPumps => {

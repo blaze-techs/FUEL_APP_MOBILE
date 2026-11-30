@@ -145,4 +145,24 @@ describe("mergeScannedPumps", () => {
     expect(result.working.diesel).toEqual([dieselRow]);
     expect(result.working.petrol).toHaveLength(1);
   });
+
+  it("accepts a fuel type the station has not configured yet", () => {
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "1",
+          fuelType: "kerosene",
+          openingReading: 10,
+          closingReading: 40,
+        },
+      ],
+      working: { petrol: [] },
+      fuelTypes: ["petrol"],
+      makeId,
+    });
+
+    expect(result.created).toBe(1);
+    expect(result.working.kerosene).toHaveLength(1);
+    expect(result.working.kerosene[0].salesKsh).toBe(30);
+  });
 });
