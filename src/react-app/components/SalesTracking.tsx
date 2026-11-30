@@ -51,6 +51,7 @@ import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
+import { mergeScannedPumps } from "@/react-app/lib/sales-scan-apply";
 import { hasBackwardCounters, meterDelta } from "@/react-app/lib/meter-delta";
 import {
   parseShiftReconciliationWorkbook,
@@ -757,97 +758,30 @@ export default function SalesTracking() {
       const working: Record<string, any[]> = {};
       for (const ft of trackedFuelTypes)
         working[ft] = [...(pumpsForType(ft) || [])];
-      const unmatched: string[] = [];
 
-      for (const p of data.pumps as any[]) {
-        const explicitType = normalizeFuelType(p.fuelType || "");
-        const ksh = Number(p.openingReading || 0);
-        const litres = Number(p.openingLitres || 0);
-        const candidates: Array<{ ft: string; index: number; score: number }> =
-          [];
-
-        for (const ft of trackedFuelTypes) {
-          if (explicitType && ft !== explicitType) continue;
-          for (let i = 0; i < working[ft].length; i++) {
-            const row = working[ft][i];
-            const rk = Number(row.openingKsh || 0);
-            const rl = Number(row.openingL || 0);
-            const kMatch = ksh > 0 && Math.abs(rk - ksh) <= 0.05;
-            const lMatch = litres > 0 && Math.abs(rl - litres) <= 0.05;
-            if (kMatch && (litres <= 0 || lMatch))
-              candidates.push({ ft, index: i, score: 3 });
-            else if (kMatch) candidates.push({ ft, index: i, score: 2 });
-            else if (lMatch) candidates.push({ ft, index: i, score: 1 });
-          }
-        }
-
-        const pumpId = String(p.name || "")
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, "-");
-        const idMatches: Array<{ ft: string; index: number }> = [];
-        for (const ft of trackedFuelTypes) {
-          if (explicitType && ft !== explicitType) continue;
-          working[ft].forEach((row, index) => {
-            if (
-              String(row.id || "")
-                .trim()
-                .toUpperCase()
-                .replace(/\s+/g, "-") === pumpId
-            )
-              idMatches.push({ ft, index });
-          });
-        }
-        candidates.sort((x, y) => y.score - x.score);
-        const bestScore = candidates[0]?.score;
-        const bestMatches = candidates.filter(
-          (candidate) => candidate.score === bestScore,
-        );
-        const match =
-          idMatches.length === 1
-            ? idMatches[0]
-            : idMatches.length > 1
-              ? null
-              : bestMatches.length === 1
-                ? bestMatches[0]
-                : null;
-        if (!match) {
-          unmatched.push(
-            (p.name || "Unlabelled pump") + " (no unique pump match)",
-          );
-          continue;
-        }
-
-        const row = working[match.ft][match.index];
-        const closingKsh = Number(p.closingReading ?? ksh);
-        const closingL = Number(p.closingLitres ?? litres);
-        // A preceding shift locks opening counters. Preserve inherited values.
-        const openingKsh = continuityLocked ? Number(row.openingKsh || 0) : ksh;
-        const openingL = continuityLocked ? Number(row.openingL || 0) : litres;
-        working[match.ft][match.index] = {
-          ...row,
-          openingKsh,
-          closingKsh,
-          openingL,
-          closingL,
-          salesL: closingL - openingL,
-          salesKsh: closingKsh - openingKsh,
-        };
-      }
+      const merged = mergeScannedPumps({
+        pumps: data.pumps as any[],
+        working,
+        fuelTypes: trackedFuelTypes,
+        continuityLocked,
+        makeId: (code, index) =>
+          `${code}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+      });
 
       appliedPumpSales = trackedFuelTypes.reduce(
         (total, ft) =>
           total +
-          working[ft].reduce(
+          merged.working[ft].reduce(
             (sum, pump) => sum + Number(pump.salesKsh || 0),
             0,
           ),
         0,
       );
-      for (const ft of trackedFuelTypes) setPumpsForType(ft, working[ft]);
-      if (unmatched.length) {
+      for (const ft of trackedFuelTypes)
+        setPumpsForType(ft, merged.working[ft]);
+      if (merged.unmatched.length) {
         toastError(
-          `${unmatched.length} scanned pump reading${unmatched.length === 1 ? "" : "s"} could not be matched to an existing pump by its opening meter. Existing pumps were left unchanged; assign the pump in Review before saving.`,
+          `${merged.unmatched.length} scanned pump reading${merged.unmatched.length === 1 ? "" : "s"} could not be placed: assign a fuel type in Review, then apply again.`,
         );
       }
     }
