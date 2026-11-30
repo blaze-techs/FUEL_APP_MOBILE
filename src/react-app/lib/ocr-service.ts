@@ -162,6 +162,44 @@ function countDigits(text: string): number {
   return (text.match(/\d/g) || []).length;
 }
 
+/**
+ * Percentile range of the luminance histogram, used to stretch a photo's
+ * contrast onto the full 0..255 band.
+ *
+ * A fixed gain cannot work for every photo: paper under a warm bulb sits around
+ * 170-200 and ballpoint ink around 50-80, so a pivot at 128 with a fixed gain
+ * clips the light end and thins the strokes. Tesseract's own guidance is to
+ * normalise contrast per image, which this computes from the image itself.
+ *
+ * Returns null when the image is already flat (a blank page, or a scan with no
+ * ink): stretching noise there would manufacture strokes that are not there.
+ */
+export function contrastStretchRange(
+  histogram: ArrayLike<number>,
+  totalPixels: number,
+  lowPercentile = 0.02,
+  highPercentile = 0.98,
+): { lo: number; hi: number } | null {
+  if (totalPixels <= 0) return null;
+  let lo = -1;
+  let hi = -1;
+  let seen = 0;
+  const lowTarget = totalPixels * lowPercentile;
+  const highTarget = totalPixels * highPercentile;
+  for (let value = 0; value < 256; value++) {
+    seen += histogram[value] || 0;
+    if (lo < 0 && seen >= lowTarget) lo = value;
+    if (seen >= highTarget) {
+      hi = value;
+      break;
+    }
+  }
+  if (lo < 0 || hi < 0) return null;
+  // Under ~40 levels of spread the page carries no real ink/paper separation.
+  if (hi - lo < 40) return null;
+  return { lo, hi };
+}
+
 function enhanceHandwritingCanvas(
   source: HTMLCanvasElement,
 ): HTMLCanvasElement {
@@ -173,12 +211,33 @@ function enhanceHandwritingCanvas(
   if (!srcCtx || !dstCtx) return source;
   const image = srcCtx.getImageData(0, 0, source.width, source.height);
   const data = image.data;
+
+  const histogram = new Uint32Array(256);
   for (let i = 0; i < data.length; i += 4) {
     const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-    const normalized = Math.max(0, Math.min(255, (gray - 128) * 1.75 + 128));
-    data[i] = normalized;
-    data[i + 1] = normalized;
-    data[i + 2] = normalized;
+    histogram[Math.max(0, Math.min(255, Math.round(gray)))] += 1;
+  }
+  const range = contrastStretchRange(histogram, source.width * source.height);
+
+  const lut = new Uint8ClampedArray(256);
+  if (range) {
+    const span = range.hi - range.lo;
+    for (let value = 0; value < 256; value++) {
+      lut[value] = ((value - range.lo) * 255) / span;
+    }
+  } else {
+    // Flat image: keep the previous gentle fixed gain rather than amplify noise.
+    for (let value = 0; value < 256; value++) {
+      lut[value] = Math.max(0, Math.min(255, (value - 128) * 1.75 + 128));
+    }
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    const normalised = lut[Math.max(0, Math.min(255, Math.round(gray)))];
+    data[i] = normalised;
+    data[i + 1] = normalised;
+    data[i + 2] = normalised;
     data[i + 3] = 255;
   }
   dstCtx.putImageData(image, 0, 0);
