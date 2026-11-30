@@ -882,7 +882,20 @@ export default function SalesTracking() {
   const updateEditableExpense = (index: number, field: string, value: any) => {
     if (!editableResult?.expenses) return;
     const expenses = [...editableResult.expenses];
-    expenses[index] = { ...expenses[index], [field]: value };
+    expenses[index] = {
+      ...expenses[index],
+      [field]: value,
+      ...(field === "amount" &&
+      Number.isFinite(Number(value)) &&
+      Number(value) > 0
+        ? {
+            name: String(expenses[index].name || "").replace(
+              /\\s*\\[AMOUNT REQUIRED\\]\\s*$/i,
+              "",
+            ),
+          }
+        : {}),
+    };
     setEditableResult({ ...editableResult, expenses });
   };
 
