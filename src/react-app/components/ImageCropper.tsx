@@ -427,6 +427,15 @@ export default function ImageCropper({
   const handleConfirmCrop = async () => {
     if (!image) return;
 
+    // If the user did not crop, rotate, or enhance, hand the original upload
+    // straight to OCR. This preserves the camera/file's exact bytes, native
+    // pixel dimensions, original format, and metadata instead of needlessly
+    // rasterizing and JPEG-compressing it just to pass through the preview.
+    if (!cropArea && rotation === 0 && !enhancedImage) {
+      onCrop(file);
+      return;
+    }
+
     const sourceImage = enhancedImage || image;
     const sourceW = sourceImage.naturalWidth;
     const sourceH = sourceImage.naturalHeight;
@@ -491,19 +500,18 @@ export default function ImageCropper({
       }
     }
 
-    outputCanvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        onCrop(
-          new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", {
-            type: "image/jpeg",
-            lastModified: Date.now(),
-          }),
-        );
-      },
-      "image/jpeg",
-      0.96,
-    );
+    // Cropping/rotation/enhancement must not introduce another lossy JPEG
+    // generation step. PNG retains the selected source pixels losslessly and
+    // gives OCR the clearest available text edges.
+    outputCanvas.toBlob((blob) => {
+      if (!blob) return;
+      onCrop(
+        new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
+          type: "image/png",
+          lastModified: Date.now(),
+        }),
+      );
+    }, "image/png");
   };
 
   return (
