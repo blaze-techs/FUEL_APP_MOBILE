@@ -886,6 +886,15 @@ export default function SalesTracking() {
       }
     }
 
+    const structuredBackwardPumpCount = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading != null &&
+        pump.closingReading != null &&
+        pump.openingLitres != null &&
+        pump.closingLitres != null &&
+        (pump.closingReading < pump.openingReading ||
+          pump.closingLitres < pump.openingLitres),
+    ).length;
     const incompleteStructuredExpenses = (structured?.expenses || []).filter(
       (expense) => expense.amount == null || !Number.isFinite(expense.amount),
     ).length;
@@ -1024,7 +1033,9 @@ export default function SalesTracking() {
       // High confidence still requires the deterministic parser's independent
       // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
       confidence:
-        incompleteStructuredPumps > 0 || incompleteStructuredExpenses > 0
+        incompleteStructuredPumps > 0 ||
+        incompleteStructuredExpenses > 0 ||
+        structuredBackwardPumpCount > 0
           ? "low"
           : structured?.confidence === "high" &&
               (structuredMeterMismatch ||
