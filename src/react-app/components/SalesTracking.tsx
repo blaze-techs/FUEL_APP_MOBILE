@@ -525,7 +525,7 @@ export default function SalesTracking() {
             value: expense.amount,
             sourcePhoto: file.name,
             confidence: expense.confidence,
-            evidence: expense.name,
+            evidence: expense.evidence,
           });
       });
       for (const [field, value] of [
@@ -584,7 +584,7 @@ export default function SalesTracking() {
         ...(structured?.expenses[index]
           ? {
               confidence: structured.expenses[index].confidence,
-              evidence: structured.expenses[index].name,
+              evidence: structured.expenses[index].evidence,
             }
           : {}),
       })),
