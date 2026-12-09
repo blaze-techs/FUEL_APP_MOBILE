@@ -3,6 +3,7 @@ import { Clipboard, Download, FileText } from "lucide-react";
 
 type Pump = {
   id?: string;
+  name?: string;
   openingKsh?: number;
   closingKsh?: number;
   openingL?: number;
@@ -32,6 +33,7 @@ type Props = {
   fuelPrices: Record<string, number>;
   expenses: Expense[];
   till: number;
+  tillBreakdown?: number[];
   petrolDeepstickClosing: number | null;
   dieselDeepstickClosing: number | null;
   previousShiftRecord?: ShiftRecord | null;
@@ -53,9 +55,6 @@ const numericValue = (input: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
-// Cumulative counters and tank dips may legitimately be 0.00 (for example,
-// a newly commissioned/reset meter). Treat only absent or non-numeric values
-// as missing; negative values remain visible for backward-counter checks.
 const readingValue = (input: unknown): number | null => {
   const parsed = numericValue(input);
   return parsed !== null && parsed >= 0 ? parsed : null;
@@ -64,11 +63,23 @@ const readingValue = (input: unknown): number | null => {
 const dateLabel = (iso: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "Date not set";
   const [year, month, day] = iso.split("-");
+  const dayNumber = Number(day);
+  const suffix =
+    dayNumber % 100 >= 11 && dayNumber % 100 <= 13
+      ? "th"
+      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          dayNumber % 10
+        ] || "th";
   const monthName = new Date(
     Date.UTC(Number(year), Number(month) - 1, 1),
   ).toLocaleString("en", { month: "long", timeZone: "UTC" });
-  return `${Number(day)} ${monthName} ${year}`;
+  return dayNumber + suffix + " " + monthName + " " + year;
 };
+
+const titleCase = (value: string) =>
+  value.replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+const signed = (amount: number) => (amount >= 0 ? "+" : "") + money(amount);
 
 const previousPumpsForFuel = (
   record: ShiftRecord | null | undefined,
@@ -96,22 +107,27 @@ export default function SalesFormatGenerator(props: Props) {
           .filter((row) => row.id)
           .map((row) => [String(row.id), row]),
       );
-      let fuelKsh = 0,
-        fuelLitres = 0,
-        verified = 0,
-        continuous = 0;
+      let fuelKsh = 0;
+      let fuelLitres = 0;
+      let verified = 0;
+      let continuous = 0;
       const lines = [
-        `\n_${fuel.toUpperCase()} — ${currentRows.length} configured pump/nozzle meter(s)_`,
+        "\n_" +
+          titleCase(fuel) +
+          " — " +
+          currentRows.length +
+          " configured pump/nozzle meter(s)_",
       ];
+
       for (const pump of currentRows) {
         const id = String(pump.id || "").trim();
         const prior = id ? previousById.get(id) : undefined;
-        const topKsh = readingValue(pump.closingKsh),
-          topLitres = readingValue(pump.closingL);
-        const bottomKsh = readingValue(pump.openingKsh),
-          bottomLitres = readingValue(pump.openingL);
-        const priorKsh = readingValue(prior?.closingKsh),
-          priorLitres = readingValue(prior?.closingL);
+        const topKsh = readingValue(pump.closingKsh);
+        const topLitres = readingValue(pump.closingL);
+        const bottomKsh = readingValue(pump.openingKsh);
+        const bottomLitres = readingValue(pump.openingL);
+        const priorKsh = readingValue(prior?.closingKsh);
+        const priorLitres = readingValue(prior?.closingL);
         const hasCurrent =
           topKsh !== null &&
           topLitres !== null &&
@@ -126,6 +142,7 @@ export default function SalesFormatGenerator(props: Props) {
           topKsh >= bottomKsh &&
           topLitres >= bottomLitres;
         if (complete) verified++;
+
         const kshDiff =
           hasPrevious && bottomKsh !== null ? bottomKsh - priorKsh : null;
         const litreDiff =
@@ -140,8 +157,12 @@ export default function SalesFormatGenerator(props: Props) {
               ? "UNVERIFIED — previous/current reading missing"
               : kshDiff === 0 && litreDiff === 0
                 ? "CONTINUOUS"
-                : `DISCONTINUITY — Ksh difference ${money(kshDiff || 0)}; litres difference ${number(litreDiff || 0)}`;
+                : "DISCONTINUITY — Ksh difference " +
+                  money(kshDiff || 0) +
+                  "; litres difference " +
+                  number(litreDiff || 0);
         if (continuity === "CONTINUOUS") continuous++;
+
         const salesKsh =
           topKsh !== null && bottomKsh !== null ? topKsh - bottomKsh : null;
         const salesLitres =
@@ -154,6 +175,7 @@ export default function SalesFormatGenerator(props: Props) {
             : salesKsh < 0 || salesLitres < 0
               ? "BACKWARD COUNTER — closing is below opening"
               : "OK";
+
         if (
           salesKsh !== null &&
           salesLitres !== null &&
@@ -163,32 +185,64 @@ export default function SalesFormatGenerator(props: Props) {
           fuelKsh += salesKsh;
           fuelLitres += salesLitres;
         }
+
         const price = Number(props.fuelPrices[fuel] || 0);
         const priceCheck =
           salesLitres !== null && salesLitres > 0 && salesKsh !== null
             ? price > 0
-              ? `${money(salesKsh / salesLitres)} per L; station price ${money(price)}${Math.abs(salesKsh / salesLitres - price) > 0.01 ? " — PRICE MISMATCH" : ""}`
+              ? money(salesKsh / salesLitres) +
+                " per L; station price " +
+                money(price) +
+                (Math.abs(salesKsh / salesLitres - price) > 0.01
+                  ? " — PRICE MISMATCH"
+                  : "")
               : "Station price unavailable"
             : "Not available";
+
+        const rawMeterName = String(
+          pump.name || id || "(missing meter ID)",
+        ).trim();
+        const meterName = /^pump\b/i.test(rawMeterName)
+          ? rawMeterName
+          : "Pump " + rawMeterName;
+        const fuelLabel = titleCase(fuel);
+        const heading = meterName
+          .toLowerCase()
+          .endsWith(fuelLabel.toLowerCase())
+          ? meterName
+          : meterName + " " + fuelLabel;
+
         lines.push(
-          `\n_Meter ${id || "(missing ID)"}_`,
-          `- Top / closing - ${topKsh === null ? "MISSING" : money(topKsh)} Ksh; ${topLitres === null ? "MISSING" : number(topLitres)} L`,
-          `- Bottom / opening - ${bottomKsh === null ? "MISSING" : money(bottomKsh)} Ksh; ${bottomLitres === null ? "MISSING" : number(bottomLitres)} L`,
-          `- Ksh sales - ${salesKsh === null ? "UNVERIFIED" : money(salesKsh)}`,
-          `- Litres sold - ${salesLitres === null ? "UNVERIFIED" : number(salesLitres)}`,
-          `- Counter check - ${counterCheck}`,
-          `- Price check - ${priceCheck}`,
-          `- Continuity - ${continuity}`,
+          "\n_" + heading + "_",
+          (topKsh === null ? "MISSING" : money(topKsh)) +
+            " - " +
+            (topLitres === null ? "MISSING" : number(topLitres)),
+          (bottomKsh === null ? "MISSING" : money(bottomKsh)) +
+            " - " +
+            (bottomLitres === null ? "MISSING" : number(bottomLitres)),
+          "=> " +
+            (salesKsh === null ? "UNVERIFIED" : money(salesKsh)) +
+            " Ksh - " +
+            (salesLitres === null ? "UNVERIFIED" : number(salesLitres)) +
+            " Litres",
+          "- Counter check - " + counterCheck,
+          "- Continuity - " + continuity,
+          "- Price check - " + priceCheck,
         );
       }
+
       for (const row of previousRows.filter(
         (row) =>
           row.id &&
           !currentRows.some((pump) => String(pump.id || "") === String(row.id)),
-      ))
+      )) {
         lines.push(
-          `\n_Meter ${row.id}_ — present in previous shift but absent from current station meter list; verify removal/inactivity.`,
+          "\n_Meter " +
+            row.id +
+            "_ — present in previous shift but absent from current station meter list; verify removal/inactivity.",
         );
+      }
+
       return {
         fuel,
         fuelKsh,
@@ -199,6 +253,7 @@ export default function SalesFormatGenerator(props: Props) {
         lines,
       };
     });
+
     const totalSales = summaries.reduce((sum, row) => sum + row.fuelKsh, 0);
     const totalLitres = summaries.reduce((sum, row) => sum + row.fuelLitres, 0);
     const configured = summaries.reduce((sum, row) => sum + row.configured, 0);
@@ -208,26 +263,18 @@ export default function SalesFormatGenerator(props: Props) {
       0,
     );
     const cash = totalSales - Number(props.till || 0) - totalExpenses;
+    const tillLine =
+      props.tillBreakdown && props.tillBreakdown.length > 0
+        ? "Till - " +
+          props.tillBreakdown.map((amount) => money(amount)).join(" + ") +
+          " => " +
+          money(props.till)
+        : "Till - " + money(props.till);
     const allVerified = configured > 0 && verified === configured;
-    const salesLines = [
-      `*${dateLabel(props.date)} ${props.shift}*`,
-      ...summaries.map(
-        (row) =>
-          `${row.fuel.toUpperCase()}: ${props.currencySymbol} ${money(row.fuelKsh)}`,
-      ),
-      `${allVerified ? "Total sales" : "Total sales (PARTIAL — meter readings missing/invalid)"} - ${props.currencySymbol} ${money(totalSales)}`,
-      `Till - ${props.currencySymbol} ${money(props.till)}`,
-      ...props.expenses.map(
-        (expense) =>
-          `${expense.desc || expense.name || "Unlabelled expense"} - ${props.currencySymbol} ${money(Number(expense.amount || 0))}`,
-      ),
-      `Total expenses - ${props.currencySymbol} ${money(totalExpenses)}`,
-      `${allVerified ? "Cash" : "Cash (PARTIAL — verify meter readings)"} - ${props.currencySymbol} ${money(cash)}`,
-    ];
-    const previousPetrolDip = readingValue(previous?.pmsTankClosing),
-      previousDieselDip = readingValue(previous?.agoTankClosing);
-    const currentPetrolDip = readingValue(props.petrolDeepstickClosing),
-      currentDieselDip = readingValue(props.dieselDeepstickClosing);
+    const previousPetrolDip = readingValue(previous?.pmsTankClosing);
+    const previousDieselDip = readingValue(previous?.agoTankClosing);
+    const currentPetrolDip = readingValue(props.petrolDeepstickClosing);
+    const currentDieselDip = readingValue(props.dieselDeepstickClosing);
     const petrolDipSold =
       previousPetrolDip === null || currentPetrolDip === null
         ? null
@@ -236,23 +283,195 @@ export default function SalesFormatGenerator(props: Props) {
       previousDieselDip === null || currentDieselDip === null
         ? null
         : previousDieselDip - currentDieselDip;
-    const nozzleLines = [
-      `_${props.date.split("-").reverse().join("/")} ${props.shift} — ${configured} configured pump/nozzle meter(s)_`,
-      ...summaries.flatMap((row) => [
-        `\n_${row.fuel.toUpperCase()} totals — ${row.verified}/${row.configured} readings verified; ${row.continuous}/${row.configured} continuous_`,
-        ...row.lines,
-      ]),
-      `\n_CONFIGURED METERS VERIFIED: ${verified}/${configured}. Totals are partial unless every configured meter has valid counters._`,
-      `\nDeepstick verification (previous shift: ${props.previousShiftLabel})`,
-      `Petrol: previous closing ${previousPetrolDip === null ? "UNAVAILABLE" : number(previousPetrolDip)} L; current closing ${currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)} L; sold ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold) + " L"}; pump litres ${number(summaries.find((row) => row.fuel === "petrol")?.fuelLitres || 0)}`,
-      `Diesel: previous closing ${previousDieselDip === null ? "UNAVAILABLE" : number(previousDieselDip)} L; current closing ${currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)} L; sold ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold) + " L"}; pump litres ${number(summaries.find((row) => row.fuel === "diesel")?.fuelLitres || 0)}`,
+    const petrolSummary = summaries.find((row) => row.fuel === "petrol");
+    const dieselSummary = summaries.find((row) => row.fuel === "diesel");
+    const petrolVariance =
+      petrolDipSold === null || !petrolSummary
+        ? null
+        : petrolSummary.fuelLitres - petrolDipSold;
+    const dieselVariance =
+      dieselDipSold === null || !dieselSummary
+        ? null
+        : dieselSummary.fuelLitres - dieselDipSold;
+    const varianceStatus = (value: number | null) =>
+      value === null
+        ? "UNVERIFIED"
+        : Math.abs(value) <= 20
+          ? "GOOD"
+          : value > 20
+            ? "HIGH"
+            : "LOW / NEGATIVE";
+
+    const pumpLines = summaries.flatMap((row) => [
+      "\n_" +
+        titleCase(row.fuel) +
+        " — " +
+        row.verified +
+        "/" +
+        row.configured +
+        " meter readings verified_",
+      ...row.lines,
+    ]);
+
+    const salesLines = [
+      dateLabel(props.date) + " " + props.shift,
+      "",
+      "Petrol: " +
+        (currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)),
+      "Diesel: " +
+        (currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)),
+      "",
+      (allVerified
+        ? "Total sales"
+        : "Total sales (PARTIAL — verify pump readings)") +
+        " - " +
+        money(totalSales),
+      tillLine,
+      ...props.expenses.map(
+        (expense) =>
+          (expense.desc || expense.name || "Unlabelled expense") +
+          " - " +
+          money(Number(expense.amount || 0)),
+      ),
+      "",
+      (allVerified ? "Cash" : "Cash (PARTIAL — verify pump readings)") +
+        " - " +
+        money(cash),
     ];
-    const salesText = salesLines.join("\n"),
-      pumpText = nozzleLines.join("\n");
+
+    const pumpText = [
+      dateLabel(props.date) + " " + props.shift,
+      ...pumpLines,
+      "",
+      "CONFIGURED METERS VERIFIED: " + verified + "/" + configured,
+    ].join("\n");
+
+    const financialLines = [
+      "",
+      "---",
+      "",
+      (allVerified
+        ? "Total sales"
+        : "Total sales (PARTIAL — verify pump readings)") +
+        " - " +
+        money(totalSales),
+      "",
+      ...props.expenses.map(
+        (expense) =>
+          (expense.desc || expense.name || "Unlabelled expense") +
+          " - " +
+          money(Number(expense.amount || 0)),
+      ),
+      tillLine,
+      "",
+      (allVerified ? "Cash" : "Cash (PARTIAL — verify pump readings)") +
+        " - " +
+        money(cash),
+      "",
+      "---",
+      "",
+      "Totals",
+      "",
+      "- _Petrol Total - " +
+        money(petrolSummary?.fuelKsh || 0) +
+        " Ksh - " +
+        number(petrolSummary?.fuelLitres || 0) +
+        " Litres_",
+      "- _Diesel Total - " +
+        money(dieselSummary?.fuelKsh || 0) +
+        " Ksh - " +
+        number(dieselSummary?.fuelLitres || 0) +
+        " Litres_",
+      "- _Grand Total - " +
+        money(totalSales) +
+        " Ksh - " +
+        number(totalLitres) +
+        " Litres_",
+      "",
+      "_DEEPSTICK VERIFICATION_",
+      "",
+      "Previous - " + props.previousShiftLabel + ":",
+      "- Petrol - " +
+        (previousPetrolDip === null
+          ? "UNAVAILABLE"
+          : number(previousPetrolDip)),
+      "- Diesel - " +
+        (previousDieselDip === null
+          ? "UNAVAILABLE"
+          : number(previousDieselDip)),
+      "",
+      "Current - " + dateLabel(props.date) + " " + props.shift + " Closing:",
+      "- Petrol - " +
+        (currentPetrolDip === null ? "UNAVAILABLE" : number(currentPetrolDip)),
+      "- Diesel - " +
+        (currentDieselDip === null ? "UNAVAILABLE" : number(currentDieselDip)),
+      "",
+      "_Dipstick Litres Sold:_",
+      "- _Petrol - " +
+        (petrolDipSold === null
+          ? "UNVERIFIED"
+          : number(previousPetrolDip!) +
+            " - " +
+            number(currentPetrolDip!) +
+            " = " +
+            number(petrolDipSold) +
+            " Litres") +
+        "_",
+      "- _Diesel - " +
+        (dieselDipSold === null
+          ? "UNVERIFIED"
+          : number(previousDieselDip!) +
+            " - " +
+            number(currentDieselDip!) +
+            " = " +
+            number(dieselDipSold) +
+            " Litres") +
+        "_",
+      "",
+      "Counter Check - Pump vs Dipstick",
+      "",
+      "- _Petrol - Pump " +
+        number(petrolSummary?.fuelLitres || 0) +
+        " - Dipstick " +
+        (petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold)) +
+        " = " +
+        (petrolVariance === null ? "UNVERIFIED" : signed(petrolVariance)) +
+        " Variance " +
+        varianceStatus(petrolVariance) +
+        "_",
+      "- _Diesel - Pump " +
+        number(dieselSummary?.fuelLitres || 0) +
+        " - Dipstick " +
+        (dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold)) +
+        " = " +
+        (dieselVariance === null ? "UNVERIFIED" : signed(dieselVariance)) +
+        " Variance " +
+        varianceStatus(dieselVariance) +
+        "_",
+      ...(previousPetrolDip !== null &&
+      currentPetrolDip !== null &&
+      currentPetrolDip > previousPetrolDip
+        ? [
+            "WARNING: Petrol current deepstick is higher than the previous closing level.",
+          ]
+        : []),
+      ...(previousDieselDip !== null &&
+      currentDieselDip !== null &&
+      currentDieselDip > previousDieselDip
+        ? [
+            "WARNING: Diesel current deepstick is higher than the previous closing level.",
+          ]
+        : []),
+    ];
+
     return {
-      salesText,
+      salesText: salesLines.join("\n"),
       pumpText,
-      combinedText: `${salesText}\n\n---------------- PUMP READINGS ----------------\n\n${pumpText}`,
+      combinedText: [
+        dateLabel(props.date) + " " + props.shift,
+        ...pumpLines,
+        ...financialLines,
+      ].join("\n"),
     };
   }, [props]);
 
@@ -267,12 +486,18 @@ export default function SalesFormatGenerator(props: Props) {
     await navigator.clipboard.writeText(output);
   };
 
+  const shareToWhatsApp = () => {
+    const url = "https://wa.me/?text=" + encodeURIComponent(output);
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
   const download = () => {
     const blob = new Blob([output], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `FuelPro-${format}-${props.date}-${props.shift}.txt`;
+    anchor.download =
+      "FuelPro-" + format + "-" + props.date + "-" + props.shift + ".txt";
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -285,8 +510,8 @@ export default function SalesFormatGenerator(props: Props) {
           <h3 className="text-lg font-bold">Generate Shift Formats</h3>
           <p className="text-xs text-gray-500">
             Generate from reviewed photo extraction or the current shift form
-            for {dateLabel(props.date)} — {props.shift} Shift. Slot numbering
-            follows fuel arrays, not a verified physical nozzle map.
+            for {dateLabel(props.date)} — {props.shift} Shift. Meter labels use
+            the configured station identifiers.
           </p>
         </div>
       </div>
@@ -297,11 +522,12 @@ export default function SalesFormatGenerator(props: Props) {
             key={key}
             type="button"
             onClick={() => setFormat(key)}
-            className={`rounded-lg border px-3 py-2 text-sm font-medium ${
-              format === key
+            className={
+              "rounded-lg border px-3 py-2 text-sm font-medium " +
+              (format === key
                 ? "border-amber-500 bg-amber-50 text-amber-800"
-                : "border-gray-300 dark:border-gray-600"
-            }`}
+                : "border-gray-300 dark:border-gray-600")
+            }
           >
             {key === "sales"
               ? "Sales Format"
@@ -317,16 +543,17 @@ export default function SalesFormatGenerator(props: Props) {
         >
           <Clipboard size={15} /> Copy
         </button>
+        <button
+          type="button"
+          onClick={shareToWhatsApp}
+          className="btn btn-outline"
+        >
+          <Clipboard size={15} /> Share to WhatsApp
+        </button>
         <button type="button" onClick={download} className="btn btn-primary">
           <Download size={15} /> Download TXT
         </button>
       </div>
-
-      <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-        Physical nozzle numbering is not yet linked to a verified station
-        layout. Treat the numbered entries as logical pump slots until the
-        station mapping is confirmed.
-      </p>
 
       {!props.previousShiftRecord && (
         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
@@ -339,7 +566,7 @@ export default function SalesFormatGenerator(props: Props) {
       <textarea
         readOnly
         value={output}
-        rows={Math.min(28, Math.max(12, output.split("\n").length))}
+        rows={Math.min(32, Math.max(12, output.split("\n").length))}
         className="w-full rounded-lg border border-gray-300 bg-white p-3 font-mono text-xs leading-5 text-gray-900 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
         aria-label="Generated shift format"
       />

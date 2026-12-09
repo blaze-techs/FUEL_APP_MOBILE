@@ -21,6 +21,13 @@ export interface GeminiFuelPump {
   evidence: string;
   confidence: "high" | "medium" | "low";
 }
+export interface GeminiFuelTank {
+  fuelType: string;
+  opening: number | null;
+  closing: number | null;
+  confidence: "high" | "medium" | "low";
+  evidence: string;
+}
 export interface GeminiFuelResult {
   date: string | null;
   shift: string | null;
@@ -30,7 +37,10 @@ export interface GeminiFuelResult {
     name: string;
     amount: number | null;
     confidence: "high" | "medium" | "low";
+    evidence: string;
   }>;
+  tanks: GeminiFuelTank[];
+  tillAmounts: number[];
   tillAmount: number | null;
   cashAmount: number | null;
   totalSalesWritten: number | null;
@@ -199,8 +209,15 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
       ].join(" | "),
     );
   }
+  for (const tank of result.tanks || []) {
+    lines.push(
+      `Tank ${tank.fuelType} deepstick opening ${tank.opening ?? ""} closing ${tank.closing ?? ""}`,
+    );
+  }
   if (result.totalSalesWritten != null)
     lines.push(`Total Sales: ${result.totalSalesWritten}`);
+  if (result.tillAmounts?.length)
+    lines.push(`Till amounts: ${result.tillAmounts.join(" + ")}`);
   if (result.tillAmount != null) lines.push(`Till: ${result.tillAmount}`);
   if (result.cashAmount != null) lines.push(`Cash: ${result.cashAmount}`);
   return lines.join("\n");

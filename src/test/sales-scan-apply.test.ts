@@ -39,12 +39,37 @@ describe("mergeScannedPumps", () => {
     expect(result.unmatched).toEqual([]);
     expect(result.working.petrol).toHaveLength(1);
     expect(result.working.petrol[0]).toMatchObject({
+      name: "1",
       openingKsh: 1234567,
       closingKsh: 1240000,
       openingL: 45678,
       closingL: 45890,
       salesKsh: 5433,
       salesL: 212,
+    });
+  });
+
+  it("preserves a photographed physical pump label on a matched row", () => {
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "Pump C Petrol",
+          fuelType: "petrol",
+          openingReading: 1000,
+          closingReading: 2000,
+          openingLitres: 100,
+          closingLitres: 150,
+        },
+      ],
+      working: { petrol: [row()], diesel: [] },
+      fuelTypes: ["petrol", "diesel"],
+      makeId,
+    });
+
+    expect(result.matched).toBe(1);
+    expect(result.working.petrol[0]).toMatchObject({
+      id: "PMS-1",
+      name: "Pump C Petrol",
     });
   });
 

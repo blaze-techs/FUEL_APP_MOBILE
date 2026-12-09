@@ -12,6 +12,7 @@ export interface ScannedPumpInput {
 export interface PumpRow {
   [key: string]: string | number;
   id: string;
+  name?: string;
   openingKsh: number;
   closingKsh: number;
   openingL: number;
@@ -132,6 +133,7 @@ export function mergeScannedPumps({
         : openingL;
       next[match.fuelType][match.index] = {
         ...row,
+        name: pump.name || row.name,
         openingKsh: appliedOpeningKsh,
         closingKsh,
         openingL: appliedOpeningL,
@@ -151,6 +153,7 @@ export function mergeScannedPumps({
       const rows = next[explicitType];
       rows.push({
         id: makeId(code, rows.length + 1),
+        name: pump.name || undefined,
         openingKsh,
         closingKsh,
         openingL,

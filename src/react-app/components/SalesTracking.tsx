@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useMemo } from "react";
+import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { parseInputNumber } from "@/react-app/utils/inputUtils";
 import {
   KENYA_BASE_PRICES,
@@ -51,6 +51,11 @@ import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import {
+  geminiExtractFuelSales,
+  fuelGeminiResultToSalesText,
+  type GeminiFuelResult,
+} from "@/react-app/lib/gemini-vision-ocr";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 import {
   mergeScannedPumps,
@@ -63,6 +68,14 @@ import {
 } from "@/react-app/lib/shift-reconciliation-workbook";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
+interface ExtractedFieldEvidence {
+  field: string;
+  value: number | string;
+  sourcePhoto: string;
+  confidence: "high" | "medium" | "low";
+  evidence: string;
+}
+
 interface ExtractedPump {
   name: string;
   fuelType: string;
@@ -72,11 +85,15 @@ interface ExtractedPump {
   closingLitres: number;
   salesAmount: number;
   salesLitres: number;
+  confidence?: "high" | "medium" | "low";
+  evidence?: string;
 }
 
 interface ExtractedExpense {
   name: string;
   amount: number;
+  confidence?: "high" | "medium" | "low";
+  evidence?: string;
 }
 
 interface ScanResultData {
@@ -87,11 +104,21 @@ interface ScanResultData {
   agoPumps?: any[];
   expenses?: ExtractedExpense[];
   totalSales?: number;
+  tillAmounts?: number[];
   tillAmount?: number;
+  tillReportedAmount?: number;
   tillPayment?: number;
   cashAmount?: number;
   fuelPricing?: Record<string, number>;
-  tanks?: Array<{ fuelType: string; opening?: number; closing?: number }>;
+  tanks?: Array<{
+    fuelType: string;
+    opening?: number;
+    closing?: number;
+    confidence?: "high" | "medium" | "low";
+    evidence?: string;
+    sourcePhoto?: string;
+  }>;
+  fieldEvidence?: ExtractedFieldEvidence[];
   otherDetails?: Array<{ label: string; value: number }>;
   confidence?: string;
   additionalNotes?: string;
@@ -100,6 +127,85 @@ interface ScanResultData {
 }
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
+
+interface SavedShiftPhotoThumbnail {
+  name: string;
+  dataUrl: string;
+  rotation: number;
+  savedAt: string;
+}
+
+async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
+  const angle = ((degrees % 360) + 360) % 360;
+  if (angle === 0) return file;
+  const bitmap = await createImageBitmap(file, {
+    imageOrientation: "from-image",
+  });
+  const swap = angle === 90 || angle === 270;
+  const canvas = document.createElement("canvas");
+  canvas.width = swap ? bitmap.height : bitmap.width;
+  canvas.height = swap ? bitmap.width : bitmap.height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Unable to prepare rotated photo for extraction.");
+  }
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate((angle * Math.PI) / 180);
+  context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(
+      resolve,
+      file.type === "image/png" ? "image/png" : "image/jpeg",
+      0.94,
+    ),
+  );
+  if (!blob) throw new Error("Unable to encode rotated photo.");
+  return new File([blob], file.name, {
+    type: blob.type,
+    lastModified: file.lastModified,
+  });
+}
+
+async function createShiftPhotoThumbnail(
+  file: File,
+  rotation: number,
+): Promise<SavedShiftPhotoThumbnail> {
+  const oriented = await rotatePhotoFile(file, rotation);
+  const bitmap = await createImageBitmap(oriented, {
+    imageOrientation: "from-image",
+  });
+  const maxSide = 480;
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Unable to create a saved photo thumbnail.");
+  }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return {
+    name: file.name,
+    dataUrl: canvas.toDataURL("image/jpeg", 0.62),
+    rotation,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function savedThumbnailToFile(photo: SavedShiftPhotoThumbnail): File {
+  const [header, encoded] = photo.dataUrl.split(",");
+  const mime = header.match(/data:([^;]+)/)?.[1] || "image/jpeg";
+  const binary = atob(encoded || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new File([bytes], photo.name, { type: mime });
+}
 
 function previousShiftHistoryKey(date: string, shift: string): string {
   if (String(shift).toLowerCase() === "night") return `${date}_Day`;
@@ -189,6 +295,10 @@ export default function SalesTracking() {
     return Array.from(set);
   }, [fuelTypeApi]);
 
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
+    "photos" | "sales" | "pump" | "combined" | "history"
+  >("photos");
+  const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
   const [scanStep, setScanStep] = useState<ScanStep>("idle");
   const [scanProgress, setScanProgress] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResultData | null>(null);
@@ -200,7 +310,7 @@ export default function SalesTracking() {
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [showCropper, setShowCropper] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [showScanPanel, setShowScanPanel] = useState(false);
+  const [showScanPanel, setShowScanPanel] = useState(true);
   const [textRecord, setTextRecord] = useState("");
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [excelImport, setExcelImport] =
@@ -210,6 +320,62 @@ export default function SalesTracking() {
     "idle",
   );
   const [loadedRecordKey, setLoadedRecordKey] = useState<string | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
+  const [photoRotations, setPhotoRotations] = useState<number[]>([]);
+  const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
+  const [photoThumbnails, setPhotoThumbnails] = useState<
+    SavedShiftPhotoThumbnail[]
+  >([]);
+  const [photoThumbnailsPending, setPhotoThumbnailsPending] = useState(false);
+  const [photoThumbnailError, setPhotoThumbnailError] = useState<string | null>(
+    null,
+  );
+  const [retakePhotoIndex, setRetakePhotoIndex] = useState<number | null>(null);
+  useEffect(() => {
+    const urls = selectedPhotos.map((file) => URL.createObjectURL(file));
+    setPhotoPreviewUrls(urls);
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [selectedPhotos]);
+  useEffect(() => {
+    if (!selectedPhotos.length) {
+      setPhotoThumbnailsPending(false);
+      setPhotoThumbnailError(null);
+      return;
+    }
+    let active = true;
+    setPhotoThumbnailsPending(true);
+    setPhotoThumbnailError(null);
+    Promise.all(
+      selectedPhotos.map((file, index) =>
+        createShiftPhotoThumbnail(file, photoRotations[index] || 0),
+      ),
+    )
+      .then((thumbnails) => {
+        if (active) setPhotoThumbnails(thumbnails);
+      })
+      .catch((error: unknown) => {
+        if (active)
+          setPhotoThumbnailError(
+            error instanceof Error
+              ? error.message
+              : "Could not prepare saved photo thumbnails.",
+          );
+      })
+      .finally(() => {
+        if (active) setPhotoThumbnailsPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPhotos, photoRotations]);
+  useEffect(() => {
+    if (selectedPhotos.length) return;
+    const key = `${state.salesDate}_${state.shift}`;
+    const record = state.salesHistory?.[key] as any;
+    setPhotoThumbnails(
+      Array.isArray(record?.photoThumbnails) ? record.photoThumbnails : [],
+    );
+  }, [state.salesDate, state.shift, state.salesHistory, selectedPhotos.length]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
@@ -241,10 +407,25 @@ export default function SalesTracking() {
 
     const files = Array.from(e.dataTransfer.files);
     if (
-      files.length > 1 &&
+      files.length > 0 &&
       files.every((file) => file.type.startsWith("image/"))
     ) {
-      void handleMultipleImageFiles(files);
+      setSelectedPhotos((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files]
+          : current.map((photo, index) =>
+              index === retakePhotoIndex ? files[0] : photo,
+            ),
+      );
+      setPhotoRotations((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files.map(() => 0)]
+          : current.map((rotation, index) =>
+              index === retakePhotoIndex ? 0 : rotation,
+            ),
+      );
+      setRetakePhotoIndex(null);
+      setShowScanPanel(true);
       return;
     }
     if (files.length > 0) {
@@ -259,8 +440,9 @@ export default function SalesTracking() {
         file.type === "application/pdf"
       ) {
         if (file.type.startsWith("image/")) {
-          setPendingFile(file);
-          setShowCropper(true);
+          setSelectedPhotos((current) => [...current, file]);
+          setPhotoRotations((current) => [...current, 0]);
+          setShowScanPanel(true);
         } else {
           handleScanDocument(file);
         }
@@ -292,25 +474,35 @@ export default function SalesTracking() {
     }
 
     let text = "";
-    let method: "ocr" | "pdf-text" | "none" = "none";
-    if (isImage) {
-      text = await ocrAnyFile(file, {
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-          ),
-      });
-      method = text.trim() ? "ocr" : "none";
-    } else {
-      const res = await extractPdfTextSmart(file, {
-        maxPages: 3,
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-          ),
-      });
-      text = res.text;
-      method = res.method;
+    let method: "gemini" | "ocr" | "pdf-text" | "none" = "none";
+    let structured: GeminiFuelResult | null = null;
+    setScanProgress(5);
+    try {
+      structured = await geminiExtractFuelSales(file);
+      text = fuelGeminiResultToSalesText(structured);
+      method = "gemini";
+    } catch {
+      // The existing OCR service retains its authenticated Gemini retry and
+      // then falls back to on-device Tesseract when the AI proxy is unavailable.
+      if (isImage) {
+        text = await ocrAnyFile(file, {
+          onProgress: (p) =>
+            setScanProgress(
+              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+            ),
+        });
+        method = text.trim() ? "ocr" : "none";
+      } else {
+        const res = await extractPdfTextSmart(file, {
+          maxPages: 3,
+          onProgress: (p) =>
+            setScanProgress(
+              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+            ),
+        });
+        text = res.text;
+        method = res.method;
+      }
     }
 
     if (!text.trim()) {
@@ -320,33 +512,201 @@ export default function SalesTracking() {
     }
 
     const fields = extractSalesSheetFromText(text);
+    const fieldEvidence: ExtractedFieldEvidence[] = [];
+    if (structured) {
+      structured.pumps.forEach((pump, index) => {
+        const label = pump.visiblePumpId || `Pump ${index + 1}`;
+        const values: Array<[string, number | null]> = [
+          ["Opening Ksh", pump.openingReading],
+          ["Opening Litres", pump.openingLitres],
+          ["Closing Ksh", pump.closingReading],
+          ["Closing Litres", pump.closingLitres],
+          ["Sales Ksh", pump.writtenSalesAmount],
+          ["Sales Litres", pump.writtenSalesLitres],
+        ];
+        for (const [name, value] of values) {
+          if (value !== null)
+            fieldEvidence.push({
+              field: `${label} — ${name}`,
+              value,
+              sourcePhoto: file.name,
+              confidence: pump.confidence,
+              evidence: pump.evidence,
+            });
+        }
+      });
+      structured.expenses.forEach((expense) => {
+        if (expense.amount !== null)
+          fieldEvidence.push({
+            field: `Expense — ${expense.name}`,
+            value: expense.amount,
+            sourcePhoto: file.name,
+            confidence: expense.confidence,
+            evidence: expense.evidence,
+          });
+      });
+      structured.tillAmounts.forEach((amount, index) => {
+        fieldEvidence.push({
+          field: "Till " + (index + 1),
+          value: amount,
+          sourcePhoto: file.name,
+          confidence: structured.confidence,
+          evidence: "Separate till amount " + (index + 1),
+        });
+      });
+      for (const [field, value] of [
+        ["Total Sales", structured.totalSalesWritten],
+        ["Till Total", structured.tillAmount],
+        ["Cash", structured.cashAmount],
+      ] as const) {
+        if (value !== null)
+          fieldEvidence.push({
+            field,
+            value,
+            sourcePhoto: file.name,
+            confidence: structured.confidence,
+            evidence: field,
+          });
+      }
+      for (const tank of structured.tanks || []) {
+        for (const [side, value] of [
+          ["Previous / Opening", tank.opening],
+          ["Current / Closing", tank.closing],
+        ] as const) {
+          if (value !== null)
+            fieldEvidence.push({
+              field: `${tank.fuelType} Deepstick — ${side}`,
+              value,
+              sourcePhoto: file.name,
+              confidence: tank.confidence,
+              evidence: tank.evidence,
+            });
+        }
+      }
+    } else {
+      const fallbackConfidence =
+        fields.confidence === "high" || fields.confidence === "medium"
+          ? fields.confidence
+          : "low";
+      const fallbackEvidence = text.slice(0, 180);
+      fields.pumps.forEach((pump, index) => {
+        const label = pump.name || "Pump " + (index + 1);
+        for (const [name, value] of [
+          ["Opening Ksh", pump.openingReading],
+          ["Opening Litres", pump.openingLitres],
+          ["Closing Ksh", pump.closingReading],
+          ["Closing Litres", pump.closingLitres],
+          ["Sales Ksh", pump.salesAmount],
+          ["Sales Litres", pump.salesLitres],
+        ] as Array<[string, number]>) {
+          if (Number.isFinite(value))
+            fieldEvidence.push({
+              field: label + " — " + name,
+              value,
+              sourcePhoto: file.name,
+              confidence: fallbackConfidence,
+              evidence: fallbackEvidence,
+            });
+        }
+      });
+      fields.expenses.forEach((expense) => {
+        fieldEvidence.push({
+          field: "Expense — " + expense.name,
+          value: expense.amount,
+          sourcePhoto: file.name,
+          confidence: fallbackConfidence,
+          evidence: fallbackEvidence,
+        });
+      });
+      for (const tank of fields.tanks || []) {
+        for (const [side, value] of [
+          ["Previous / Opening", tank.opening],
+          ["Current / Closing", tank.closing],
+        ] as const) {
+          if (value != null)
+            fieldEvidence.push({
+              field: tank.fuelType + " Deepstick — " + side,
+              value,
+              sourcePhoto: file.name,
+              confidence: fallbackConfidence,
+              evidence: fallbackEvidence,
+            });
+        }
+      }
+      for (const [field, value] of [
+        ["Total Sales", fields.totalSales],
+        ["Till Total", fields.tillAmount],
+        ["Cash", fields.cashAmount],
+      ] as const) {
+        if (value != null)
+          fieldEvidence.push({
+            field,
+            value,
+            sourcePhoto: file.name,
+            confidence: fallbackConfidence,
+            evidence: fallbackEvidence,
+          });
+      }
+    }
+
     return {
       rawText: text,
-      date: fields.date,
-      shift: fields.shift,
-      pumps: fields.pumps.map((p) => ({
-        name: p.name,
-        fuelType: p.fuelType,
-        openingReading: p.openingReading,
-        closingReading: p.closingReading,
-        openingLitres: p.openingLitres,
-        closingLitres: p.closingLitres,
-        salesAmount: p.salesAmount,
-        salesLitres: p.salesLitres,
+      date: structured?.date || fields.date,
+      shift: structured?.shift || fields.shift,
+      pumps: fields.pumps.map((pump, index) => ({
+        name: pump.name,
+        fuelType: pump.fuelType,
+        openingReading: pump.openingReading,
+        closingReading: pump.closingReading,
+        openingLitres: pump.openingLitres,
+        closingLitres: pump.closingLitres,
+        salesAmount: pump.salesAmount,
+        salesLitres: pump.salesLitres,
+        ...(structured?.pumps[index]
+          ? {
+              confidence: structured.pumps[index].confidence,
+              evidence: structured.pumps[index].evidence,
+            }
+          : {}),
       })),
-      expenses: fields.expenses,
-      totalSales: fields.totalSales,
-      tillAmount: fields.tillAmount,
-      cashAmount: fields.cashAmount,
+      expenses: fields.expenses.map((expense, index) => ({
+        ...expense,
+        ...(structured?.expenses[index]
+          ? {
+              confidence: structured.expenses[index].confidence,
+              evidence: structured.expenses[index].evidence,
+            }
+          : {}),
+      })),
+      totalSales: structured?.totalSalesWritten ?? fields.totalSales,
+      tillAmounts: structured?.tillAmounts || [],
+      tillAmount: structured?.tillAmounts?.length
+        ? structured.tillAmounts.reduce((sum, amount) => sum + amount, 0)
+        : (structured?.tillAmount ?? fields.tillAmount),
+      tillReportedAmount: structured?.tillAmount ?? undefined,
+      cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
-      tanks: fields.tanks,
+      tanks: structured?.tanks?.length
+        ? structured.tanks.map((tank) => ({
+            fuelType: tank.fuelType,
+            opening: tank.opening ?? undefined,
+            closing: tank.closing ?? undefined,
+            confidence: tank.confidence,
+            evidence: tank.evidence,
+            sourcePhoto: file.name,
+          }))
+        : fields.tanks,
+      fieldEvidence,
       otherDetails: fields.otherDetails,
-      confidence: fields.confidence,
+      confidence: structured?.confidence || fields.confidence,
       additionalNotes: [
-        method === "ocr"
-          ? `Read visually (OCR) from "${file.name}".`
-          : `Read from "${file.name}".`,
+        method === "gemini"
+          ? `Read using Gemini Vision from "${file.name}".`
+          : method === "ocr"
+            ? `Read visually (OCR) from "${file.name}".`
+            : `Read from "${file.name}".`,
         ...fields.notes,
+        ...(structured?.notes || []),
       ].join(" "),
     };
   };
@@ -620,7 +980,10 @@ export default function SalesTracking() {
 
     try {
       const pages: ScanResultData[] = [];
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        setScanSuggestion(
+          `Reading Photo ${index + 1}/${files.length}: ${file.name}`,
+        );
         pages.push(await extractScanData(file));
       }
 
@@ -637,19 +1000,27 @@ export default function SalesTracking() {
         }
       }
 
+      const mergedTillAmounts = pages.flatMap((page) => page.tillAmounts || []);
       const merged: ScanResultData = {
         date: pages.find((page) => page.date)?.date,
         shift: pages.find((page) => page.shift)?.shift,
         pumps: Array.from(pumpRows.values()),
         expenses: pages.flatMap((page) => page.expenses || []),
         totalSales: pages.find((page) => page.totalSales != null)?.totalSales,
-        tillAmount: pages.find((page) => page.tillAmount != null)?.tillAmount,
+        tillAmounts: mergedTillAmounts,
+        tillAmount: mergedTillAmounts.length
+          ? mergedTillAmounts.reduce((sum, amount) => sum + amount, 0)
+          : pages.find((page) => page.tillAmount != null)?.tillAmount,
+        tillReportedAmount: pages.find(
+          (page) => page.tillReportedAmount != null,
+        )?.tillReportedAmount,
         cashAmount: pages.find((page) => page.cashAmount != null)?.cashAmount,
         fuelPricing: Object.assign(
           {},
           ...pages.map((page) => page.fuelPricing || {}),
         ),
         tanks: pages.flatMap((page) => page.tanks || []),
+        fieldEvidence: pages.flatMap((page) => page.fieldEvidence || []),
         otherDetails: pages.flatMap((page) => page.otherDetails || []),
         confidence: pages.every((page) => page.confidence === "high")
           ? "high"
@@ -680,10 +1051,25 @@ export default function SalesTracking() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (
-      files.length > 1 &&
+      files.length > 0 &&
       files.every((file) => file.type.startsWith("image/"))
     ) {
-      void handleMultipleImageFiles(files);
+      setSelectedPhotos((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files]
+          : current.map((photo, index) =>
+              index === retakePhotoIndex ? files[0] : photo,
+            ),
+      );
+      setPhotoRotations((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files.map(() => 0)]
+          : current.map((rotation, index) =>
+              index === retakePhotoIndex ? 0 : rotation,
+            ),
+      );
+      setRetakePhotoIndex(null);
+      setShowScanPanel(true);
     } else {
       const file = files[0];
       if (file) {
@@ -693,15 +1079,31 @@ export default function SalesTracking() {
           /spreadsheetml|ms-excel/i.test(file.type)
         ) {
           void handleExcelWorkbook(file);
-        } else if (file.type.startsWith("image/")) {
-          setPendingFile(file);
-          setShowCropper(true);
         } else {
           handleScanDocument(file);
         }
       }
     }
     e.target.value = "";
+  };
+
+  const extractSelectedPhotos = async () => {
+    if (!selectedPhotos.length) {
+      toastError("Add at least one photo before extracting data.");
+      return;
+    }
+    try {
+      const prepared = await Promise.all(
+        selectedPhotos.map((file, index) =>
+          rotatePhotoFile(file, photoRotations[index] || 0),
+        ),
+      );
+      await handleMultipleImageFiles(prepared);
+    } catch (error: any) {
+      setScanError(error?.message || "Could not prepare the selected photos.");
+      setScanStep("error");
+      setShowScanPanel(true);
+    }
   };
 
   const handleCropComplete = (croppedFile: File) => {
@@ -719,7 +1121,33 @@ export default function SalesTracking() {
   // Update editable result field
   const updateEditableField = (field: string, value: any) => {
     if (!editableResult) return;
-    setEditableResult({ ...editableResult, [field]: value });
+    setEditableResult({
+      ...editableResult,
+      [field]: value,
+      ...(field === "tillAmount" ? { tillAmounts: [] } : {}),
+    });
+  };
+
+  const updateEditableTillAmount = (index: number, value: number) => {
+    if (!editableResult) return;
+    const tillAmounts = [...(editableResult.tillAmounts || [])];
+    tillAmounts[index] = value;
+    setEditableResult({
+      ...editableResult,
+      tillAmounts,
+      tillAmount: tillAmounts.reduce((sum, amount) => sum + amount, 0),
+    });
+  };
+
+  const updateTillBreakdown = (index: number, value: number) => {
+    const next = [...tillBreakdown];
+    while (next.length <= index) next.push(0);
+    next[index] = value;
+    setTillBreakdown(next);
+    dispatch({
+      type: "SET_TILL_PAYMENT",
+      payload: next.reduce((sum, amount) => sum + amount, 0),
+    });
   };
 
   // Update editable pump
@@ -822,7 +1250,13 @@ export default function SalesTracking() {
     }
 
     // Handle till payment (support both tillAmount and tillPayment)
-    const tillValue = data.tillAmount ?? data.tillPayment;
+    const tillValue =
+      data.tillAmount ??
+      data.tillPayment ??
+      (data.tillAmounts?.length
+        ? data.tillAmounts.reduce((sum, amount) => sum + amount, 0)
+        : undefined);
+    setTillBreakdown(data.tillAmounts || []);
     if (tillValue !== null && tillValue !== undefined) {
       dispatch({ type: "SET_TILL_PAYMENT", payload: tillValue });
     }
@@ -1134,6 +1568,7 @@ export default function SalesTracking() {
       }
       dispatch({ type: "SET_EXPENSES", payload: [] });
       dispatch({ type: "SET_TILL_PAYMENT", payload: 0 });
+      setTillBreakdown([]);
       // Keep the station's configured prices — do NOT reset to hardcoded
       // Kenya base prices (that would silently overwrite a user's custom
       // per-litre price on every "Clear" click and confuse cross-device
@@ -1160,6 +1595,18 @@ export default function SalesTracking() {
     trackedFuelTypes.some((ft) => hasBackwardCounters(pumpsForType(ft)));
 
   const saveSalesData = () => {
+    if (
+      selectedPhotos.length &&
+      (photoThumbnailsPending ||
+        photoThumbnailError ||
+        photoThumbnails.length !== selectedPhotos.length)
+    ) {
+      toastError(
+        photoThumbnailError ||
+          "Wait for photo thumbnails to finish preparing before saving this shift.",
+      );
+      return;
+    }
     if (hasBackwardPumpCounters()) {
       toastError(
         "Cannot save this shift: at least one pump closing counter is below its opening counter. Correct the readings or record an authorised meter reset before saving.",
@@ -1187,6 +1634,7 @@ export default function SalesTracking() {
       fuelTankValuesByType: { ...(state.fuelTankValuesByType || {}) },
       expenses: [...state.expenses],
       tillPayment: state.tillPayment,
+      tillBreakdown: [...tillBreakdown],
       pmsPrice: state.pmsPrice,
       agoPrice: state.agoPrice,
       pmsTankOpening: state.pmsTankOpening,
@@ -1197,6 +1645,10 @@ export default function SalesTracking() {
       posSales: existing.posSales,
       // Preserve imported reconciliation evidence when the operational form is saved.
       reconciliationImport: existing.reconciliationImport,
+      // Store compressed source-photo thumbnails with the shift for History.
+      photoThumbnails: selectedPhotos.length
+        ? photoThumbnails
+        : existing.photoThumbnails || photoThumbnails,
       savedAt: new Date().toISOString(),
     };
 
@@ -1212,6 +1664,11 @@ export default function SalesTracking() {
     setTimeout(() => {
       setSaveStatus("synced");
       setLoadedRecordKey(key);
+      setPhotoThumbnails(
+        selectedPhotos.length
+          ? photoThumbnails
+          : existing.photoThumbnails || photoThumbnails,
+      );
       setTimeout(() => setSaveStatus("idle"), 3000);
     }, 600);
   };
@@ -1242,6 +1699,11 @@ export default function SalesTracking() {
       });
     dispatch({ type: "SET_EXPENSES", payload: data.expenses || [] });
     dispatch({ type: "SET_TILL_PAYMENT", payload: data.tillPayment || 0 });
+    setTillBreakdown(
+      Array.isArray((data as any).tillBreakdown)
+        ? (data as any).tillBreakdown
+        : [],
+    );
     dispatch({
       type: "SET_PRICES",
       payload: {
@@ -1264,6 +1726,13 @@ export default function SalesTracking() {
         agoTankClosing: data.agoTankClosing || 0,
       },
     });
+    setPhotoThumbnails(
+      Array.isArray((data as any).photoThumbnails)
+        ? (data as any).photoThumbnails
+        : [],
+    );
+    setSelectedPhotos([]);
+    setPhotoRotations([]);
     setLoadedRecordKey(key);
   };
 
@@ -1272,7 +1741,12 @@ export default function SalesTracking() {
       const updatedHistory = { ...state.salesHistory };
       delete updatedHistory[key];
       dispatch({ type: "SET_SALES_HISTORY", payload: updatedHistory });
-      if (loadedRecordKey === key) setLoadedRecordKey(null);
+      if (loadedRecordKey === key) {
+        setLoadedRecordKey(null);
+        setPhotoThumbnails([]);
+        setSelectedPhotos([]);
+        setPhotoRotations([]);
+      }
     }
   };
 
@@ -1439,6 +1913,42 @@ export default function SalesTracking() {
       className="p-4 md:p-6 space-y-3 fp-motion-enter"
       data-ux-surface="sales-tracking"
     >
+      <nav
+        aria-label="Sales Record Tracking sections"
+        className="sticky top-0 z-20 flex gap-1 overflow-x-auto rounded-xl border border-gray-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95"
+      >
+        {(
+          [
+            ["photos", "sales-record-photos", "📷 Photos"],
+            ["sales", "sales-record-sales", "Sales"],
+            ["pump", "sales-record-pumps", "Pump Reading"],
+            ["combined", "sales-record-combined", "Combined"],
+            ["history", "sales-record-history", "History"],
+          ] as const
+        ).map(([key, target, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              setActiveWorkspaceTab(key);
+              document.getElementById(target)?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
+            }}
+            aria-current={activeWorkspaceTab === key ? "page" : undefined}
+            className={
+              "shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition-colors " +
+              (activeWorkspaceTab === key
+                ? "bg-amber-500 text-gray-950"
+                : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800")
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
       {/* Image Cropper Modal */}
       {showCropper && pendingFile && (
         <ImageCropper
@@ -1449,7 +1959,10 @@ export default function SalesTracking() {
       )}
 
       {/* Scan & Upload Panel - Collapsible */}
-      <div className="card overflow-hidden">
+      <div
+        id="sales-record-photos"
+        className="card scroll-mt-24 overflow-hidden"
+      >
         <button
           onClick={() => setShowScanPanel(!showScanPanel)}
           className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-white dark:bg-gray-800/50 transition-colors"
@@ -1488,6 +2001,200 @@ export default function SalesTracking() {
 
         {showScanPanel && (
           <div className="border-t border-gray-200 dark:border-gray-700 p-4">
+            <section aria-label="Photo extraction" className="mb-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-semibold text-gray-900 dark:text-white">
+                    Photo extraction
+                  </h4>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Add one or multiple pump, deepstick, till or expense photos.
+                    Review extracted values before applying them.
+                  </p>
+                </div>
+                <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                  {selectedPhotos.length} photo
+                  {selectedPhotos.length === 1 ? "" : "s"} selected
+                </span>
+              </div>
+              {photoThumbnailsPending && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Preparing compressed shift-photo thumbnails…
+                </p>
+              )}
+              {photoThumbnailError && (
+                <p
+                  role="alert"
+                  className="text-xs text-red-700 dark:text-red-300"
+                >
+                  {photoThumbnailError}
+                </p>
+              )}
+              {selectedPhotos.length === 0 && photoThumbnails.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                    Saved photos for this shift
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {photoThumbnails.map((photo, index) => (
+                      <div
+                        key={`${photo.name}-${index}`}
+                        className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700"
+                      >
+                        <img
+                          src={photo.dataUrl}
+                          alt={`Saved source photo ${index + 1}`}
+                          className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
+                        />
+                        <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
+                          {photo.name}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleMultipleImageFiles(
+                          photoThumbnails.map(savedThumbnailToFile),
+                        )
+                      }
+                      className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
+                    >
+                      Re-extract from saved photos
+                    </button>
+                    <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                      Uses compressed history thumbnails. Upload original photos
+                      for the best OCR accuracy.
+                    </span>
+                  </div>
+                </div>
+              )}
+              {selectedPhotos.length > 0 && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                  {selectedPhotos.map((photo, index) => (
+                    <article
+                      key={`${photo.name}-${photo.lastModified}-${index}`}
+                      className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900"
+                    >
+                      <div className="aspect-[4/5] overflow-hidden bg-gray-100 dark:bg-gray-800">
+                        {photoPreviewUrls[index] && (
+                          <img
+                            src={photoPreviewUrls[index]}
+                            alt={`Selected sales record photo ${index + 1}`}
+                            className="h-full w-full object-contain transition-transform"
+                            style={{
+                              transform: `rotate(${photoRotations[index] || 0}deg)`,
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div className="space-y-2 p-2">
+                        <p
+                          className="truncate text-xs font-medium text-gray-700 dark:text-gray-200"
+                          title={photo.name}
+                        >
+                          Photo {index + 1}: {photo.name}
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPhotoRotations((items) =>
+                                items.map((value, itemIndex) =>
+                                  itemIndex === index
+                                    ? (value + 90) % 360
+                                    : value,
+                                ),
+                              )
+                            }
+                            className="rounded-md border px-2 py-1 text-xs"
+                          >
+                            Rotate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRetakePhotoIndex(index);
+                              cameraInputRef.current?.click();
+                            }}
+                            className="rounded-md border px-2 py-1 text-xs"
+                          >
+                            Retake
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPhotos((items) =>
+                                items.filter(
+                                  (_, itemIndex) => itemIndex !== index,
+                                ),
+                              );
+                              setPhotoRotations((items) =>
+                                items.filter(
+                                  (_, itemIndex) => itemIndex !== index,
+                                ),
+                              );
+                            }}
+                            className="rounded-md border border-red-200 px-2 py-1 text-xs text-red-700 dark:border-red-900 dark:text-red-300"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRetakePhotoIndex(null);
+                    fileInputRef.current?.click();
+                  }}
+                  className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
+                >
+                  <Upload size={16} className="mr-2 inline" /> Add Photos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRetakePhotoIndex(null);
+                    cameraInputRef.current?.click();
+                  }}
+                  className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
+                >
+                  <Camera size={16} className="mr-2 inline" /> Take Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void extractSelectedPhotos()}
+                  disabled={!selectedPhotos.length || scanStep === "analyzing"}
+                  className="rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-gray-950 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {scanStep === "analyzing" ? (
+                    <Loader2 size={16} className="mr-2 inline animate-spin" />
+                  ) : (
+                    <Sparkles size={16} className="mr-2 inline" />
+                  )}
+                  Extract Data From Photos
+                </button>
+                {selectedPhotos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPhotos([]);
+                      setPhotoRotations([]);
+                    }}
+                    className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-600"
+                  >
+                    Clear Photos
+                  </button>
+                )}
+              </div>
+            </section>
             {/* Step indicator */}
             {scanStep !== "idle" && (
               <div className="flex items-center justify-center gap-2 mb-4">
@@ -1970,8 +2677,68 @@ export default function SalesTracking() {
 
                 <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400">
                   Review and edit the extracted data below, then click "Apply to
-                  Form" to use it.
+                  Form" to use it. Manual edits take precedence over OCR values.
                 </p>
+
+                {editableResult.fieldEvidence &&
+                  editableResult.fieldEvidence.length > 0 && (
+                    <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+                      <h4 className="mb-2 text-sm font-semibold">
+                        Extracted values and source evidence
+                      </h4>
+                      <div className="max-h-64 space-y-2 overflow-y-auto">
+                        {editableResult.fieldEvidence.map((item, index) => {
+                          const photoIndex = selectedPhotos.findIndex(
+                            (photo) => photo.name === item.sourcePhoto,
+                          );
+                          const savedPhoto = photoThumbnails.find(
+                            (photo) => photo.name === item.sourcePhoto,
+                          );
+                          const sourceImage =
+                            photoPreviewUrls[photoIndex] || savedPhoto?.dataUrl;
+                          return (
+                            <div
+                              key={`${item.sourcePhoto}-${item.field}-${index}`}
+                              className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-2">
+                                {sourceImage && (
+                                  <img
+                                    src={sourceImage}
+                                    alt={`Source for ${item.field}`}
+                                    className="h-14 w-12 shrink-0 rounded bg-white object-contain dark:bg-gray-900"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="font-semibold">
+                                    {item.field}:{" "}
+                                    {formatNumber(Number(item.value), 2)}
+                                  </p>
+                                  <p className="text-gray-500 dark:text-gray-400">
+                                    Source: {item.sourcePhoto}
+                                  </p>
+                                  <p className="mt-0.5 text-gray-500 dark:text-gray-400">
+                                    {item.evidence}
+                                  </p>
+                                </div>
+                              </div>
+                              <span
+                                className={`rounded-full px-2 py-1 font-semibold ${
+                                  item.confidence === "high"
+                                    ? "bg-green-100 text-green-800"
+                                    : "bg-yellow-100 text-yellow-800"
+                                }`}
+                              >
+                                {item.confidence === "low"
+                                  ? "Check this — low confidence"
+                                  : `${item.confidence} confidence`}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                 {/* Editable fields */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -2001,7 +2768,7 @@ export default function SalesTracking() {
                     </select>
                   </div>
                   <div className="form-group">
-                    <label className="text-xs">Till/M-Pesa</label>
+                    <label className="text-xs">Till/M-Pesa total</label>
                     <input
                       type="number"
                       value={editableResult.tillAmount ?? ""}
@@ -2014,6 +2781,90 @@ export default function SalesTracking() {
                       className="text-sm"
                       placeholder="0"
                     />
+                  </div>
+                  {(editableResult.tillAmounts || []).map((amount, index) => (
+                    <div className="form-group" key={`till-${index}`}>
+                      <label className="text-xs">Till {index + 1}</label>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          value={amount}
+                          onChange={(e) =>
+                            updateEditableTillAmount(
+                              index,
+                              parseInputNumber(e.target.value) ?? 0,
+                            )
+                          }
+                          className="text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tillAmounts = (
+                              editableResult.tillAmounts || []
+                            ).filter((_, itemIndex) => itemIndex !== index);
+                            setEditableResult({
+                              ...editableResult,
+                              tillAmounts,
+                              tillAmount: tillAmounts.reduce(
+                                (sum, value) => sum + value,
+                                0,
+                              ),
+                            });
+                          }}
+                          className="rounded border px-2 text-xs text-red-600"
+                          aria-label={`Remove Till ${index + 1}`}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {editableResult.tillAmounts &&
+                    editableResult.tillAmounts.length > 0 &&
+                    editableResult.tillReportedAmount != null &&
+                    Math.abs(
+                      editableResult.tillAmounts.reduce(
+                        (sum, value) => sum + value,
+                        0,
+                      ) - editableResult.tillReportedAmount,
+                    ) > 0.01 && (
+                      <p className="col-span-full rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                        Till total mismatch: separate amounts add up to{" "}
+                        {formatNumber(
+                          editableResult.tillAmounts.reduce(
+                            (sum, value) => sum + value,
+                            0,
+                          ),
+                          2,
+                        )}
+                        , but the photographed total reads{" "}
+                        {formatNumber(editableResult.tillReportedAmount, 2)}.
+                        The individual amounts are used to calculate the total;
+                        verify the source.
+                      </p>
+                    )}
+                  <div className="col-span-full">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const tillAmounts = [
+                          ...(editableResult.tillAmounts || []),
+                          0,
+                        ];
+                        setEditableResult({
+                          ...editableResult,
+                          tillAmounts,
+                          tillAmount: tillAmounts.reduce(
+                            (sum, value) => sum + value,
+                            0,
+                          ),
+                        });
+                      }}
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                    >
+                      + Add Till Amount
+                    </button>
                   </div>
                   <div className="form-group">
                     <label className="text-xs">Cash</label>
@@ -2262,6 +3113,33 @@ export default function SalesTracking() {
                         );
                       })}
                     </div>
+                    {editableResult.tanks.some(
+                      (tank) =>
+                        tank.opening != null &&
+                        tank.closing != null &&
+                        Number(tank.closing) > Number(tank.opening) + 100,
+                    ) && (
+                      <p
+                        role="alert"
+                        className="mt-2 rounded-lg bg-red-100 p-2 text-xs font-semibold text-red-800 dark:bg-red-950/40 dark:text-red-200"
+                      >
+                        RED WARNING: A deepstick level increased by more than
+                        100 litres. Check the photographed value before
+                        applying.
+                      </p>
+                    )}
+                    {editableResult.tanks.some(
+                      (tank) =>
+                        tank.opening != null &&
+                        tank.closing != null &&
+                        Number(tank.closing) > Number(tank.opening) &&
+                        Number(tank.closing) <= Number(tank.opening) + 100,
+                    ) && (
+                      <p className="mt-2 rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                        Check this: one or more current deepstick readings are
+                        higher than their previous levels.
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -2523,23 +3401,26 @@ export default function SalesTracking() {
         )}
       </div>
 
-      <SalesFormatGenerator
-        date={state.salesDate}
-        shift={state.shift}
-        pumpsByFuelType={Object.fromEntries(
-          trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
-        )}
-        fuelPrices={Object.fromEntries(
-          trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
-        )}
-        expenses={state.expenses || []}
-        till={state.tillPayment || 0}
-        petrolDeepstickClosing={state.pmsTankClosing || 0}
-        dieselDeepstickClosing={state.agoTankClosing || 0}
-        previousShiftRecord={continuitySourceRecord || null}
-        previousShiftLabel={continuitySourceKey.replace("_", " — ")}
-        currencySymbol={currencySymbol}
-      />
+      <div id="sales-record-combined" className="scroll-mt-24">
+        <SalesFormatGenerator
+          date={state.salesDate}
+          shift={state.shift}
+          pumpsByFuelType={Object.fromEntries(
+            trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
+          )}
+          fuelPrices={Object.fromEntries(
+            trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
+          )}
+          expenses={state.expenses || []}
+          till={state.tillPayment || 0}
+          tillBreakdown={tillBreakdown}
+          petrolDeepstickClosing={state.pmsTankClosing || 0}
+          dieselDeepstickClosing={state.agoTankClosing || 0}
+          previousShiftRecord={continuitySourceRecord || null}
+          previousShiftLabel={continuitySourceKey.replace("_", " — ")}
+          currencySymbol={currencySymbol}
+        />
+      </div>
 
       {/* Hidden file inputs */}
       <input
@@ -2560,7 +3441,7 @@ export default function SalesTracking() {
       />
 
       {/* Header */}
-      <div className="card">
+      <div id="sales-record-sales" className="card scroll-mt-24">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
           <div className="flex items-center gap-3">
             <h2 className="text-xl md:text-2xl font-bold text-blue-900 dark:text-blue-200">
@@ -2630,18 +3511,20 @@ export default function SalesTracking() {
               <input
                 type="date"
                 value={state.salesDate}
-                onChange={(e) =>
-                  dispatch({ type: "SET_SALES_DATE", payload: e.target.value })
-                }
+                onChange={(e) => {
+                  setTillBreakdown([]);
+                  dispatch({ type: "SET_SALES_DATE", payload: e.target.value });
+                }}
               />
             </div>
             <div className="form-group">
               <label>Shift</label>
               <select
                 value={state.shift}
-                onChange={(e) =>
-                  dispatch({ type: "SET_SHIFT", payload: e.target.value })
-                }
+                onChange={(e) => {
+                  setTillBreakdown([]);
+                  dispatch({ type: "SET_SHIFT", payload: e.target.value });
+                }}
               >
                 <option value="Day">Day</option>
                 <option value="Night">Night</option>
@@ -2801,7 +3684,11 @@ export default function SalesTracking() {
           const code = getFuelCode(ft);
           const pumps = pumpsForType(ft);
           return (
-            <div className="mb-6" key={ft}>
+            <div
+              id={ft === trackedFuelTypes[0] ? "sales-record-pumps" : undefined}
+              className="mb-6 scroll-mt-24"
+              key={ft}
+            >
               <div className="flex justify-between items-center mb-3">
                 <h3 className="text-lg font-semibold">
                   {label} ({code}) Pumps
@@ -2987,20 +3874,52 @@ export default function SalesTracking() {
         {/* Till/Mobile Payment */}
         <div className="mb-6">
           <h3 className="text-lg font-semibold mb-3">Till/Mobile Payment</h3>
+          <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+            {Array.from(
+              { length: Math.max(2, tillBreakdown.length) },
+              (_, index) => (
+                <div className="form-group" key={`till-entry-${index}`}>
+                  <label>
+                    Till {index + 1} ({currencySymbol})
+                  </label>
+                  <input
+                    type="number"
+                    value={tillBreakdown[index] ?? ""}
+                    onChange={(e) =>
+                      updateTillBreakdown(
+                        index,
+                        parseInputNumber(e.target.value) ?? 0,
+                      )
+                    }
+                    step="0.01"
+                    placeholder="0.00"
+                  />
+                </div>
+              ),
+            )}
+          </div>
           <div className="form-group max-w-md">
             <label>Total Till/Mobile Payment ({currencySymbol})</label>
             <input
               type="number"
               value={state.tillPayment}
-              onChange={(e) =>
+              onChange={(e) => {
+                setTillBreakdown([]);
                 dispatch({
                   type: "SET_TILL_PAYMENT",
                   payload: parseInputNumber(e.target.value) ?? 0,
-                })
-              }
-              step="0.1"
+                });
+              }}
+              step="0.01"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setTillBreakdown((items) => [...items, 0])}
+            className="rounded-lg border px-3 py-2 text-xs font-semibold"
+          >
+            + Add another Till
+          </button>
         </div>
 
         {/* Daily Summary — per-fuel-type sales + totals */}
@@ -3057,7 +3976,7 @@ export default function SalesTracking() {
       </div>
 
       {/* Saved Sales Tracking */}
-      <div className="card">
+      <div id="sales-record-history" className="card scroll-mt-24">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-xl font-bold flex items-center gap-2">
             <BarChart3 size={20} className="text-blue-500" />
