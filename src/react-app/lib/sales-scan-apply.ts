@@ -126,9 +126,13 @@ export function mergeScannedPumps({
         // record supplies an opening, preserve it exactly so continuity
         // differences remain visible instead of being silently overwritten.
         const openingKsh =
-          pump.openingReading == null ? Number(row.closingKsh) : Number(pump.openingReading);
+          pump.openingReading == null
+            ? Number(row.closingKsh)
+            : Number(pump.openingReading);
         const openingL =
-          pump.openingLitres == null ? Number(row.closingL) : Number(pump.openingLitres);
+          pump.openingLitres == null
+            ? Number(row.closingL)
+            : Number(pump.openingLitres);
         if (
           !Number.isFinite(openingKsh) ||
           !Number.isFinite(openingL) ||
@@ -140,8 +144,10 @@ export function mergeScannedPumps({
           );
           continue;
         }
-        const salesKsh = Math.round((closingKsh - openingKsh + Number.EPSILON) * 100) / 100;
-        const salesL = Math.round((closingL - openingL + Number.EPSILON) * 100) / 100;
+        const salesKsh =
+          Math.round((closingKsh - openingKsh + Number.EPSILON) * 100) / 100;
+        const salesL =
+          Math.round((closingL - openingL + Number.EPSILON) * 100) / 100;
         next[fuelType][index] = {
           ...row,
           name: pump.name || row.name,
@@ -252,8 +258,11 @@ export function mergeScannedPumps({
         closingKsh,
         openingL: appliedOpeningL,
         closingL,
-        salesL: Math.round((closingL - appliedOpeningL + Number.EPSILON) * 100) / 100,
-        salesKsh: Math.round((closingKsh - appliedOpeningKsh + Number.EPSILON) * 100) / 100,
+        salesL:
+          Math.round((closingL - appliedOpeningL + Number.EPSILON) * 100) / 100,
+        salesKsh:
+          Math.round((closingKsh - appliedOpeningKsh + Number.EPSILON) * 100) /
+          100,
       };
       matched += 1;
       continue;

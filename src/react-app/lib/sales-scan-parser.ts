@@ -11,7 +11,8 @@
  */
 import { normalizeFuelType } from "@/react-app/config/pricing";
 
-const roundMeterDelta = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const roundMeterDelta = (value: number) =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
 
 export interface SalesSheetPump {
   name: string;
