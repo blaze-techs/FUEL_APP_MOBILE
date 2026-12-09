@@ -81,7 +81,10 @@ export function mergeScannedPumps({
       for (const fuelType of fuelTypes) {
         if (explicitType && fuelType !== explicitType) continue;
         (next[fuelType] || []).forEach((row, index) => {
-          if (normaliseId(row.id) === stableScannedId)
+          if (
+            normaliseId(row.id) === stableScannedId ||
+            normaliseId(row.name) === stableScannedId
+          )
             lockedMatches.push({ fuelType, index });
         });
       }
@@ -181,7 +184,11 @@ export function mergeScannedPumps({
     for (const fuelType of fuelTypes) {
       if (explicitType && fuelType !== explicitType) continue;
       next[fuelType].forEach((row, index) => {
-        if (scannedId && normaliseId(row.id) === scannedId)
+        if (
+          scannedId &&
+          (normaliseId(row.id) === scannedId ||
+            normaliseId(row.name) === scannedId)
+        )
           idMatches.push({ fuelType, index });
       });
     }
