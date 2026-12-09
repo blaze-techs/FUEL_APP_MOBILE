@@ -513,8 +513,21 @@ export default function SalesTracking() {
         structured.totalSalesWritten !== null),
     );
 
-    if (!hasStructuredEvidence) {
-      structured = null;
+    const hasCompleteStructuredPump = Boolean(
+      structured?.pumps?.some(
+        (pump) =>
+          pump.openingReading != null &&
+          pump.closingReading != null &&
+          pump.openingLitres != null &&
+          pump.closingLitres != null,
+      ),
+    );
+
+    // An expense-only Gemini response is not enough for a pump sheet. Run
+    // independent OCR whenever the image has no complete meter row, while
+    // retaining any structured expenses/till/deepstick values already read.
+    if (!hasStructuredEvidence || (isImage && !hasCompleteStructuredPump)) {
+      if (!hasStructuredEvidence) structured = null;
       text = "";
       // Do not stop at a Gemini HTTP 200 that contains no usable readings.
       // For photos, run the generic vision OCR and then on-device Tesseract;
@@ -549,10 +562,10 @@ export default function SalesTracking() {
     const structuredMeterMismatch = Boolean(
       structured?.pumps?.some((pump) => {
         if (
-          pump.openingReading === null ||
-          pump.closingReading === null ||
-          pump.openingLitres === null ||
-          pump.closingLitres === null
+          pump.openingReading == null ||
+          pump.closingReading == null ||
+          pump.openingLitres == null ||
+          pump.closingLitres == null
         )
           return false;
         const meterSales = pump.closingReading - pump.openingReading;
@@ -708,10 +721,10 @@ export default function SalesTracking() {
 
     const incompleteStructuredPumps = (structured?.pumps || []).filter(
       (pump) =>
-        pump.openingReading === null ||
-        pump.closingReading === null ||
-        pump.openingLitres === null ||
-        pump.closingLitres === null,
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null,
     ).length;
 
     return {
@@ -721,13 +734,19 @@ export default function SalesTracking() {
       // Keep every row the vision model detected, even when one or more
       // counters are unreadable. The review screen must show missing values;
       // filtering partial rows would silently hide a nozzle from the operator.
-      pumps: structured?.pumps?.length
+      pumps: structured?.pumps?.some(
+        (pump) =>
+          pump.openingReading != null &&
+          pump.closingReading != null &&
+          pump.openingLitres != null &&
+          pump.closingLitres != null,
+      )
         ? structured.pumps.map((pump, index) => {
             const complete =
-              pump.openingReading !== null &&
-              pump.closingReading !== null &&
-              pump.openingLitres !== null &&
-              pump.closingLitres !== null;
+              pump.openingReading != null &&
+              pump.closingReading != null &&
+              pump.openingLitres != null &&
+              pump.closingLitres != null;
             const meterSales = complete
               ? pump.closingReading! - pump.openingReading!
               : null;
@@ -761,16 +780,29 @@ export default function SalesTracking() {
               evidence: pump.evidence,
             };
           })
-        : fields.pumps.map((pump) => ({
-            name: pump.name,
+        : fields.pumps.length
+          ? fields.pumps.map((pump) => ({
+              name: pump.name,
             fuelType: pump.fuelType,
             openingReading: pump.openingReading,
             closingReading: pump.closingReading,
             openingLitres: pump.openingLitres,
             closingLitres: pump.closingLitres,
             salesAmount: pump.salesAmount,
-            salesLitres: pump.salesLitres,
-          })),
+              salesLitres: pump.salesLitres,
+            }))
+          : (structured?.pumps || []).map((pump, index) => ({
+              name: pump.visiblePumpId || `Pump ${index + 1}`,
+              fuelType: pump.fuelType || "",
+              openingReading: pump.openingReading,
+              closingReading: pump.closingReading,
+              openingLitres: pump.openingLitres,
+              closingLitres: pump.closingLitres,
+              salesAmount: pump.writtenSalesAmount,
+              salesLitres: pump.writtenSalesLitres,
+              confidence: "low" as const,
+              evidence: pump.evidence,
+            })),
       expenses: structured?.expenses?.some(
         (expense) => expense.amount !== null && Number.isFinite(expense.amount),
       )
