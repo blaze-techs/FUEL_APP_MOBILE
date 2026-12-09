@@ -91,7 +91,7 @@ interface ExtractedPump {
 
 interface ExtractedExpense {
   name: string;
-  amount: number;
+  amount: number | null;
   confidence?: "high" | "medium" | "low";
   evidence?: string;
 }
@@ -324,6 +324,10 @@ function projectedCashFromScan(
   fallbackTill: number,
 ): number | null {
   if (
+    data.expenses?.some(
+      (expense) =>
+        expense.amount == null || !Number.isFinite(expense.amount),
+    ) ||
     !data.pumps?.length ||
     data.pumps.some(
       (pump) =>
@@ -639,7 +643,8 @@ export default function SalesTracking() {
       ) ||
         (structured.expenses || []).some(
           (expense) =>
-            expense.amount !== null && Number.isFinite(expense.amount),
+            Boolean(expense.name?.trim()) ||
+            (expense.amount != null && Number.isFinite(expense.amount)),
         ) ||
         (structured.tanks || []).some(
           (tank) =>
@@ -767,10 +772,12 @@ export default function SalesTracking() {
         }
       });
       structured.expenses.forEach((expense) => {
-        if (expense.amount != null && Number.isFinite(expense.amount))
-          fieldEvidence.push({
+        fieldEvidence.push({
             field: `Expense — ${expense.name}`,
-            value: expense.amount,
+            value:
+              expense.amount != null && Number.isFinite(expense.amount)
+                ? expense.amount
+                : "UNREADABLE",
             sourcePhoto: file.name,
             confidence: expense.confidence,
             evidence: expense.evidence,
@@ -967,20 +974,16 @@ export default function SalesTracking() {
                 confidence: "low" as const,
                 evidence: pump.evidence,
               })),
-      expenses: structured?.expenses?.some(
-        (expense) => expense.amount !== null && Number.isFinite(expense.amount),
-      )
-        ? structured.expenses
-            .filter(
-              (expense) =>
-                expense.amount !== null && Number.isFinite(expense.amount),
-            )
-            .map((expense) => ({
-              name: expense.name,
-              amount: expense.amount!,
-              confidence: expense.confidence,
-              evidence: expense.evidence,
-            }))
+      expenses: structured?.expenses?.length
+        ? structured.expenses.map((expense) => ({
+            name: expense.name,
+            amount:
+              expense.amount != null && Number.isFinite(expense.amount)
+                ? expense.amount
+                : null,
+            confidence: expense.confidence,
+            evidence: expense.evidence,
+          }))
         : fields.expenses.map((expense, index) => ({
             ...expense,
             ...(structured?.expenses[index]
@@ -1628,11 +1631,23 @@ export default function SalesTracking() {
       }
     }
 
+    // Do not silently apply an unreadable expense as a zero-value expense.
+    const incompleteExpenses = (data.expenses || []).filter(
+      (expense) =>
+        expense.amount == null || !Number.isFinite(expense.amount),
+    );
+    if (incompleteExpenses.length) {
+      toastError(
+        `${incompleteExpenses.length} expense amount(s) are unreadable. Correct them in Review before applying the shift.`,
+      );
+      return;
+    }
+
     // Handle expenses (support both name and desc fields)
     if (data.expenses && data.expenses.length > 0) {
       const expenses = data.expenses.map((e: any) => ({
         desc: e.name || e.desc || "Expense",
-        amount: e.amount || 0,
+        amount: Number(e.amount),
       }));
       dispatch({ type: "SET_EXPENSES", payload: expenses });
     }
@@ -3462,7 +3477,7 @@ export default function SalesTracking() {
                                   updateEditableField("fuelPricing", {
                                     ...editableResult.fuelPricing,
                                     [rawType]:
-                                      parseInputNumber(e.target.value) ?? 0,
+                                      parseInputNumber(e.target.value),
                                   })
                                 }
                                 className="w-24 px-2 py-1 rounded border text-xs"
