@@ -56,7 +56,7 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
     id: "sales-payments",
     label: "Sales & Payments",
     description: "Manage customers, sales, invoices, credit and payments.",
-    modules: ["invoice", "mpesa", "credit", "customers", "fuelsalesreport"],
+    modules: ["invoice", "mpesa", "credit", "customers"],
   },
   {
     id: "people",

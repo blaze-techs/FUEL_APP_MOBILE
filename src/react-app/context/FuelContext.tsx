@@ -674,21 +674,13 @@ const initialState: FuelState = {
       order: 6,
       visible: true,
     },
-    {
-      id: "fuelsalesreport",
-      label: "Fuel Sales Report",
-      originalLabel: "Fuel Sales Report",
-      description: "Monthly fuel sales reporting",
-      order: 7,
-      visible: true,
-    },
     // ─── REGULAR MANAGEMENT TABS (Frequently Used) ───
     {
       id: "invoice",
       label: "Invoice",
       originalLabel: "Invoice",
       description: "Generate & manage customer invoices and sales invoices",
-      order: 8,
+      order: 7,
       visible: true,
     },
     {
@@ -696,7 +688,7 @@ const initialState: FuelState = {
       label: "Credit",
       originalLabel: "Credit",
       description: "Manage customer credit accounts",
-      order: 9,
+      order: 8,
       visible: true,
     },
     {
@@ -704,7 +696,7 @@ const initialState: FuelState = {
       label: "Customers",
       originalLabel: "Customers",
       description: "Customer loyalty & rewards program",
-      order: 10,
+      order: 9,
       visible: true,
     },
     {
@@ -712,7 +704,7 @@ const initialState: FuelState = {
       label: "M-PESA Analyzer",
       originalLabel: "M-PESA Analyzer",
       description: "Analyze mobile money transactions",
-      order: 11,
+      order: 10,
       visible: true,
     },
     {
@@ -720,7 +712,7 @@ const initialState: FuelState = {
       label: "Payroll System",
       originalLabel: "Payroll System",
       description: "Manage employee payments",
-      order: 12,
+      order: 11,
       visible: true,
     },
     {
@@ -728,7 +720,7 @@ const initialState: FuelState = {
       label: "Supplier Management",
       originalLabel: "Supplier Management",
       description: "Manage fuel suppliers, purchase orders & purchases",
-      order: 13,
+      order: 12,
       visible: true,
     },
     {
@@ -736,7 +728,7 @@ const initialState: FuelState = {
       label: "Expenses",
       originalLabel: "Expenses",
       description: "Track operational expenses & approvals",
-      order: 14,
+      order: 13,
       visible: true,
     },
     {
@@ -744,7 +736,7 @@ const initialState: FuelState = {
       label: "Projects & Time",
       originalLabel: "Projects & Time",
       description: "Client projects, budgets & billable time tracking",
-      order: 15,
+      order: 14,
       visible: true,
     },
     {
@@ -753,7 +745,7 @@ const initialState: FuelState = {
       originalLabel: "Fuel Type Manager",
       description:
         "Manage fuel products, pump settings, price board & quality testing",
-      order: 16,
+      order: 15,
       visible: true,
     },
     {
@@ -762,7 +754,7 @@ const initialState: FuelState = {
       originalLabel: "Team Manager",
       description:
         "Invite & manage team access, shift scheduling & leave management",
-      order: 17,
+      order: 16,
       visible: true,
     },
     {
@@ -770,7 +762,7 @@ const initialState: FuelState = {
       label: "Maintenance",
       originalLabel: "Maintenance",
       description: "Equipment maintenance & servicing schedules",
-      order: 18,
+      order: 17,
       visible: true,
     },
     // ─── ANALYTICS & REPORTING TABS (Regularly Used) ───
@@ -779,7 +771,7 @@ const initialState: FuelState = {
       label: "Reports Center",
       originalLabel: "Reports Center",
       description: "Generate business reports and analytics",
-      order: 19,
+      order: 18,
       visible: true,
     },
     {
@@ -787,7 +779,7 @@ const initialState: FuelState = {
       label: "Analytics",
       originalLabel: "Analytics",
       description: "Predictions, trends & business intelligence",
-      order: 20,
+      order: 19,
       visible: true,
     },
     {
@@ -795,7 +787,7 @@ const initialState: FuelState = {
       label: "Audit Trail",
       originalLabel: "Audit Trail",
       description: "Complete activity log for compliance",
-      order: 21,
+      order: 20,
       visible: true,
     },
     {
@@ -803,7 +795,7 @@ const initialState: FuelState = {
       label: "Pump Mapping V1",
       originalLabel: "Pump Mapping V1",
       description: "AI-powered pump ledger parsing & extraction",
-      order: 22,
+      order: 21,
       visible: true,
     },
     // ─── ADMINISTRATIVE TABS (Occasionally Used) ───
@@ -812,7 +804,7 @@ const initialState: FuelState = {
       label: "Communication",
       originalLabel: "Communication",
       description: "Client relationship management",
-      order: 23,
+      order: 22,
       visible: true,
     },
     {
@@ -820,7 +812,7 @@ const initialState: FuelState = {
       label: "Document Center",
       originalLabel: "Document Center",
       description: "Smart document management & format conversion",
-      order: 24,
+      order: 23,
       visible: true,
     },
     {
@@ -828,7 +820,7 @@ const initialState: FuelState = {
       label: "Data Manager",
       originalLabel: "Data Manager",
       description: "Backup, restore & cloud sync",
-      order: 25,
+      order: 24,
       visible: true,
     },
     {
@@ -837,7 +829,7 @@ const initialState: FuelState = {
       originalLabel: "Integration Hub",
       description:
         "Country-specific integrations & payment setup (M-PESA, Kopo Kopo, KRA, banks)",
-      order: 26,
+      order: 25,
       visible: true,
     },
     {
@@ -846,7 +838,7 @@ const initialState: FuelState = {
       originalLabel: "Compliance",
       description:
         "Country-specific regulations & compliance for all 195+ countries",
-      order: 27,
+      order: 26,
       visible: true,
     },
     {
@@ -854,7 +846,7 @@ const initialState: FuelState = {
       label: "News",
       originalLabel: "News",
       description: "Fuel industry news, regulations, and price updates",
-      order: 28,
+      order: 27,
       visible: true,
     },
     {
@@ -863,7 +855,7 @@ const initialState: FuelState = {
       originalLabel: "Web Studio",
       description:
         "Run your public website content — blog, team, testimonials, FAQs, portfolio, careers",
-      order: 29,
+      order: 28,
       visible: true,
     },
     {
@@ -872,7 +864,7 @@ const initialState: FuelState = {
       originalLabel: "Video Games",
       description:
         "Play the full no-ads arcade — 1,300+ Flash & HTML5 games with search, genres & favorites",
-      order: 30,
+      order: 29,
       visible: true,
     },
     // ─── SPECIALIZED TABS (Rarely Used) ───
@@ -881,7 +873,7 @@ const initialState: FuelState = {
       label: "Terminal Sessions",
       originalLabel: "Terminal Sessions",
       description: "POS terminal session open/close & reconciliation",
-      order: 31,
+      order: 30,
       visible: true,
     },
     {
@@ -890,7 +882,7 @@ const initialState: FuelState = {
       originalLabel: "Automation Engine",
       description:
         "The site's brain — auto-reorder, auto-sync, auto-refresh, activity log",
-      order: 32,
+      order: 31,
       visible: true,
     },
     {
@@ -899,7 +891,7 @@ const initialState: FuelState = {
       originalLabel: "Fuel Price Finder",
       description:
         "GPS-based nearby fuel price locator & auto fuel price comparison",
-      order: 33,
+      order: 32,
       visible: true,
     },
     {
@@ -908,7 +900,7 @@ const initialState: FuelState = {
       originalLabel: "Subscription",
       description:
         "See your plan, usage, and billing details — switch plans & manage payments",
-      order: 34,
+      order: 33,
       visible: true,
     },
     {
@@ -917,7 +909,7 @@ const initialState: FuelState = {
       originalLabel: "Agreements",
       description:
         "Create contracts, send for signature, and keep a record once signed",
-      order: 35,
+      order: 34,
       visible: true,
     },
     {
@@ -926,7 +918,7 @@ const initialState: FuelState = {
       originalLabel: "Settings",
       description:
         "Admin control center — manage tabs, features, integrations, branding, security & system config",
-      order: 36,
+      order: 35,
       visible: true,
     },
   ],

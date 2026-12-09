@@ -55,8 +55,8 @@ const FuelOffloading = lazy(
 );
 const Invoice = lazy(() => import("@/react-app/components/Invoice"));
 // DebtReminder merged into CreditManagement as a sub-tab (no top-level tab).
-const SalesTracking = lazy(
-  () => import("@/react-app/components/SalesTracking"),
+const UnifiedSalesTracking = lazy(
+  () => import("@/react-app/components/UnifiedSalesTracking"),
 );
 const ReportsCenter = lazy(
   () => import("@/react-app/components/ReportsCenter"),
@@ -72,9 +72,7 @@ const News = lazy(() => import("@/react-app/components/News"));
 const LiveTransaction = lazy(
   () => import("@/react-app/components/LiveTransaction"),
 );
-const FuelSalesReport = lazy(
-  () => import("@/react-app/components/FuelSalesReport"),
-);
+
 const Communication = lazy(
   () => import("@/react-app/components/Communication"),
 );
@@ -601,7 +599,7 @@ function HomeContent() {
       case "invoice":
         return <Invoice />;
       case "sales":
-        return <SalesTracking />;
+        return <UnifiedSalesTracking />;
       case "reports":
         return <ReportsCenter />;
       case "mpesa":
@@ -614,8 +612,10 @@ function HomeContent() {
         return <News />;
       case "livetransaction":
         return <LiveTransaction />;
+      // Legacy deep links remain valid, but the report now lives inside the
+      // original Sales Tracking workspace instead of a second navigation tab.
       case "fuelsalesreport":
-        return <FuelSalesReport />;
+        return <UnifiedSalesTracking initialView="report" />;
       case "communication":
         return <Communication />;
       case "pos":

@@ -170,7 +170,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
-    hostTab: "fuelsalesreport",
+    hostTab: "sales",
     kind: "subtabbar",
     subTabs: [
       { id: "report", label: "Report" },

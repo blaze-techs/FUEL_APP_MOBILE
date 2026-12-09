@@ -146,6 +146,7 @@ const HIDDEN_LEGACY_IDS = new Set([
   "docconverter",
   "purchases",
   "sales-invoices",
+  "fuelsalesreport",
   "integrations-settings",
 ]);
 

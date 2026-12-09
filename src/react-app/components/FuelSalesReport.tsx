@@ -43,7 +43,7 @@ export default function FuelSalesReport() {
     "report" | "analysis" | "vehicles" | "services" | "payrecon" | "mix"
   >("report");
   // Deep-link: QuickSearch/AIChatbot can jump straight into a sub-tab.
-  useSubTabDeepLink("fuelsalesreport", setInnerView);
+  useSubTabDeepLink("sales", setInnerView);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [reportData, setReportData] = useState<SalesEntry[]>([]);
