@@ -254,7 +254,7 @@ describe("mergeScannedPumps", () => {
           openingReading: null,
           closingReading: 2000,
           openingLitres: null,
-          closingLitres: 150,
+          closingLitres: 250,
         },
       ],
       working: { petrol: [row()], diesel: [] },
@@ -269,9 +269,9 @@ describe("mergeScannedPumps", () => {
       openingKsh: 1500,
       closingKsh: 2000,
       openingL: 160,
-      closingL: 150,
+      closingL: 250,
       salesKsh: 500,
-      salesL: -10,
+      salesL: 90,
     });
   });
   it("matches a legacy saved meter by its photographed name when its stored ID differs", () => {
@@ -284,7 +284,7 @@ describe("mergeScannedPumps", () => {
           openingReading: null,
           closingReading: 2000,
           openingLitres: null,
-          closingLitres: 150,
+          closingLitres: 250,
         },
       ],
       working: { petrol: [legacy], diesel: [] },
