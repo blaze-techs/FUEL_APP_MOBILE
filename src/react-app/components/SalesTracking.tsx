@@ -3879,7 +3879,9 @@ export default function SalesTracking() {
               { length: Math.max(2, tillBreakdown.length) },
               (_, index) => (
                 <div className="form-group" key={`till-entry-${index}`}>
-                  <label>Till {index + 1} ({currencySymbol})</label>
+                  <label>
+                    Till {index + 1} ({currencySymbol})
+                  </label>
                   <input
                     type="number"
                     value={tillBreakdown[index] ?? ""}
