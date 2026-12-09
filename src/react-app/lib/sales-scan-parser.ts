@@ -797,7 +797,7 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   ]);
   let date: string | undefined;
   const dm = text.match(
-    /\\b\\d{1,2}(?:st|nd|rd|th)?[-/.:]\\d{1,2}[-/.:]\\d{2,4}\\b|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+[A-Za-z]{3,9},?\\s*\\d{4}\\b|\\b[A-Za-z]{3,9}\\s+\\d{1,2},?\\s*\\d{4}\\b/i,
+    /\b\d{1,2}(?:st|nd|rd|th)?[-/.:]\d{1,2}[-/.:]\d{2,4}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9},?\s*\d{4}\b|\b[A-Za-z]{3,9}\s+\d{1,2},?\s*\d{4}\b/i,
   );
   if (dm) date = parseSalesSheetDate(dm[0]);
   const sm = text.match(/\bshift\s*[:–-]?\s*(day|night|morning|evening)/i);
