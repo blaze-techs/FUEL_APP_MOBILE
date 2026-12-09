@@ -196,15 +196,99 @@ async function createShiftPhotoThumbnail(
   };
 }
 
-function savedThumbnailToFile(photo: SavedShiftPhotoThumbnail): File {
-  const [header, encoded] = photo.dataUrl.split(",");
-  const mime = header.match(/data:([^;]+)/)?.[1] || "image/jpeg";
-  const binary = atob(encoded || "");
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return new File([bytes], photo.name, { type: mime });
+interface StoredOriginalShiftPhoto {
+  id: string;
+  shiftKey: string;
+  index: number;
+  name: string;
+  type: string;
+  lastModified: number;
+  rotation: number;
+  blob: Blob;
+}
+
+const SALES_PHOTO_DB = "fuelpro-sales-original-photos";
+const SALES_PHOTO_STORE = "shift-photos";
+
+function openSalesPhotoDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("This browser does not support local original-photo storage."));
+      return;
+    }
+    const request = indexedDB.open(SALES_PHOTO_DB, 1);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(SALES_PHOTO_STORE)) {
+        database.createObjectStore(SALES_PHOTO_STORE, { keyPath: "id" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Could not open original-photo storage."));
+    request.onblocked = () => reject(new Error("Original-photo storage is blocked by another tab."));
+  });
+}
+
+async function saveOriginalShiftPhotos(
+  shiftKey: string,
+  files: File[],
+  rotations: number[],
+): Promise<void> {
+  const database = await openSalesPhotoDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(SALES_PHOTO_STORE, "readwrite");
+    const store = transaction.objectStore(SALES_PHOTO_STORE);
+    const keys = store.getAllKeys();
+    keys.onsuccess = () => {
+      for (const key of keys.result) {
+        if (String(key).startsWith(`${shiftKey}:`)) store.delete(key);
+      }
+      files.forEach((file, index) => {
+        const record: StoredOriginalShiftPhoto = {
+          id: `${shiftKey}:${index}`,
+          shiftKey,
+          index,
+          name: file.name,
+          type: file.type,
+          lastModified: file.lastModified,
+          rotation: rotations[index] || 0,
+          blob: file,
+        };
+        store.put(record);
+      });
+    };
+    keys.onerror = () => transaction.abort();
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error("Could not save original shift photos."));
+    transaction.onabort = () => reject(transaction.error || new Error("Original shift-photo save was aborted."));
+  }).finally(() => database.close());
+}
+
+async function loadOriginalShiftPhotos(
+  shiftKey: string,
+): Promise<Array<{ file: File; rotation: number }>> {
+  const database = await openSalesPhotoDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(SALES_PHOTO_STORE, "readonly");
+    const request = transaction.objectStore(SALES_PHOTO_STORE).getAll();
+    request.onsuccess = () => {
+      const records = (request.result as StoredOriginalShiftPhoto[])
+        .filter((record) => record.shiftKey === shiftKey)
+        .sort((a, b) => a.index - b.index);
+      resolve(
+        records.map((record) => ({
+          file: new File([record.blob], record.name, {
+            type: record.type,
+            lastModified: record.lastModified,
+          }),
+          rotation: record.rotation,
+        })),
+      );
+    };
+    request.onerror = () => reject(request.error || new Error("Could not load original shift photos."));
+    transaction.oncomplete = () => database.close();
+    transaction.onerror = () => database.close();
+  });
 }
 
 function previousShiftHistoryKey(date: string, shift: string): string {
