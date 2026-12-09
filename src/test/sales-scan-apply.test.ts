@@ -273,4 +273,29 @@ describe("mergeScannedPumps", () => {
       salesL: 50,
     });
   });
+  it("matches a legacy saved meter by its photographed name when its stored ID differs", () => {
+    const legacy = row({ id: "PMS-1-1-abcd", name: "PMS-1" });
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "PMS-1",
+          fuelType: "petrol",
+          openingReading: null,
+          closingReading: 2000,
+          openingLitres: null,
+          closingLitres: 150,
+        },
+      ],
+      working: { petrol: [legacy], diesel: [] },
+      fuelTypes: ["petrol", "diesel"],
+      continuityLocked: true,
+      makeId,
+    });
+
+    expect(result.matched).toBe(1);
+    expect(result.unmatched).toEqual([]);
+    expect(result.working.petrol[0].id).toBe("PMS-1-1-abcd");
+    expect(result.working.petrol[0].salesKsh).toBe(1000);
+  });
+
 });
