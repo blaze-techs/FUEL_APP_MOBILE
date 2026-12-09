@@ -557,12 +557,31 @@ export default function SalesTracking() {
       );
     }
 
+    const expectedPumpMeters = trackedFuelTypes.flatMap((fuelType) =>
+      (pumpsForType(fuelType) || []).map((pump) => ({
+        meterId: String(pump.id || ""),
+        label: String(pump.name || pump.id || ""),
+        fuelType,
+      })),
+    );
+    const expectedConfiguredPumpCount = expectedPumpMeters.length;
+
     let text = "";
     let method: "gemini" | "ocr" | "pdf-text" | "none" = "none";
     let structured: GeminiFuelResult | null = null;
     setScanProgress(5);
     try {
-      structured = await geminiExtractFuelSales(file);
+      structured = await geminiExtractFuelSales(file, {
+        expectedPumpCount: expectedConfiguredPumpCount,
+        expectedPumpMeters,
+        extractionRules: [
+          "Inspect the entire image and extract every visible pump/nozzle row.",
+          "Use the expected meter list only to identify known meters; do not invent readings or missing rows.",
+          "If a configured meter is not visible or any counter is unreadable, leave that value null and explain it in notes.",
+          "Return additional visible meters even when they are not in the expected list.",
+          "Read KSh and litres counters independently; preserve decimal places and comma-grouped digits exactly.",
+        ],
+      });
       text = fuelGeminiResultToSalesText(structured);
       method = "gemini";
     } catch {
@@ -597,10 +616,6 @@ export default function SalesTracking() {
         structured.totalSalesWritten !== null),
     );
 
-    const expectedConfiguredPumpCount = trackedFuelTypes.reduce(
-      (count, fuelType) => count + (pumpsForType(fuelType) || []).length,
-      0,
-    );
     const hasCompleteStructuredPump = Boolean(
       structured?.pumps?.some(
         (pump) =>
