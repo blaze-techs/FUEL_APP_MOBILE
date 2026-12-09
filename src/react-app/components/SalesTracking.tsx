@@ -541,8 +541,7 @@ export default function SalesTracking() {
       // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
-      tillAmount: 0,
-      cashAmount: 0,
+      // No OCR evidence is not a zero-value till or cash report.
       confidence: "low",
       additionalNotes: note,
     });
