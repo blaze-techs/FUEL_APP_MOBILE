@@ -794,12 +794,12 @@ export default function SalesTracking() {
         : fields.pumps.length
           ? fields.pumps.map((pump) => ({
               name: pump.name,
-            fuelType: pump.fuelType,
-            openingReading: pump.openingReading,
-            closingReading: pump.closingReading,
-            openingLitres: pump.openingLitres,
-            closingLitres: pump.closingLitres,
-            salesAmount: pump.salesAmount,
+              fuelType: pump.fuelType,
+              openingReading: pump.openingReading,
+              closingReading: pump.closingReading,
+              openingLitres: pump.openingLitres,
+              closingLitres: pump.closingLitres,
+              salesAmount: pump.salesAmount,
               salesLitres: pump.salesLitres,
             }))
           : (structured?.pumps || []).map((pump, index) => ({
