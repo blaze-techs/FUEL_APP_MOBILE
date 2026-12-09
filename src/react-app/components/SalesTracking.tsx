@@ -2905,7 +2905,7 @@ export default function SalesTracking() {
                       onChange={(e) =>
                         updateEditableField(
                           "tillAmount",
-                          parseInputNumber(e.target.value),
+                          parseInputNumber(e.target.value) ?? 0,
                         )
                       }
                       className="text-sm"
@@ -2922,7 +2922,7 @@ export default function SalesTracking() {
                           onChange={(e) =>
                             updateEditableTillAmount(
                               index,
-                              parseInputNumber(e.target.value),
+                              parseInputNumber(e.target.value) ?? 0,
                             )
                           }
                           className="text-sm"
@@ -3004,7 +3004,7 @@ export default function SalesTracking() {
                       onChange={(e) =>
                         updateEditableField(
                           "cashAmount",
-                          parseInputNumber(e.target.value),
+                          parseInputNumber(e.target.value) ?? 0,
                         )
                       }
                       className="text-sm"
@@ -3136,7 +3136,7 @@ export default function SalesTracking() {
                                 ];
                                 next[i] = {
                                   ...next[i],
-                                  value: parseInputNumber(e.target.value),
+                                  value: parseInputNumber(e.target.value) ?? 0,
                                 };
                                 updateEditableField("otherDetails", next);
                               }}
@@ -3173,7 +3173,7 @@ export default function SalesTracking() {
                                   updateEditableField("fuelPricing", {
                                     ...editableResult.fuelPricing,
                                     [rawType]:
-                                      parseInputNumber(e.target.value),
+                                      parseInputNumber(e.target.value) ?? 0,
                                   })
                                 }
                                 className="w-24 px-2 py-1 rounded border text-xs"
@@ -3215,7 +3215,7 @@ export default function SalesTracking() {
                               onChange={(e) =>
                                 updateTank(
                                   "opening",
-                                  parseInputNumber(e.target.value),
+                                  parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -3233,7 +3233,7 @@ export default function SalesTracking() {
                               onChange={(e) =>
                                 updateTank(
                                   "closing",
-                                  parseInputNumber(e.target.value),
+                                  parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -3318,7 +3318,7 @@ export default function SalesTracking() {
                                 updateEditableExpense(
                                   i,
                                   "amount",
-                                  parseInputNumber(e.target.value),
+                                  parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -3433,7 +3433,7 @@ export default function SalesTracking() {
                               onChange={(e) =>
                                 updateEditablePrice(
                                   fuel,
-                                  parseInputNumber(e.target.value),
+                                  parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
                               className="text-sm"
@@ -3466,7 +3466,7 @@ export default function SalesTracking() {
                               updateEditableTank(
                                 i,
                                 "opening",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             className="w-28 px-2 py-1 rounded border text-xs"
@@ -3479,7 +3479,7 @@ export default function SalesTracking() {
                               updateEditableTank(
                                 i,
                                 "closing",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             className="w-28 px-2 py-1 rounded border text-xs"
@@ -3743,7 +3743,7 @@ export default function SalesTracking() {
                       }
                       onChange={(e) =>
                         setTank(
-                          parseInputNumber(e.target.value),
+                          parseInputNumber(e.target.value) ?? 0,
                           tankVal.closing,
                         )
                       }
@@ -3764,7 +3764,7 @@ export default function SalesTracking() {
                       onChange={(e) =>
                         setTank(
                           tankVal.opening,
-                          parseInputNumber(e.target.value),
+                          parseInputNumber(e.target.value) ?? 0,
                         )
                       }
                       step="0.1"
@@ -3862,7 +3862,7 @@ export default function SalesTracking() {
                                 index,
                                 ft,
                                 "openingKsh",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             step="0.1"
@@ -3878,7 +3878,7 @@ export default function SalesTracking() {
                                 index,
                                 ft,
                                 "closingKsh",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             step="0.1"
@@ -3900,7 +3900,7 @@ export default function SalesTracking() {
                                 index,
                                 ft,
                                 "openingL",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             step="0.1"
@@ -3916,7 +3916,7 @@ export default function SalesTracking() {
                                 index,
                                 ft,
                                 "closingL",
-                                parseInputNumber(e.target.value),
+                                parseInputNumber(e.target.value) ?? 0,
                               )
                             }
                             step="0.1"
@@ -4018,7 +4018,7 @@ export default function SalesTracking() {
                     onChange={(e) =>
                       updateTillBreakdown(
                         index,
-                        parseInputNumber(e.target.value),
+                        parseInputNumber(e.target.value) ?? 0,
                       )
                     }
                     step="0.01"
@@ -4037,7 +4037,7 @@ export default function SalesTracking() {
                 setTillBreakdown([]);
                 dispatch({
                   type: "SET_TILL_PAYMENT",
-                  payload: parseInputNumber(e.target.value),
+                  payload: parseInputNumber(e.target.value) ?? 0,
                 });
               }}
               step="0.01"
