@@ -325,8 +325,7 @@ function projectedCashFromScan(
 ): number | null {
   if (
     data.expenses?.some(
-      (expense) =>
-        expense.amount == null || !Number.isFinite(expense.amount),
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
     ) ||
     !data.pumps?.length ||
     data.pumps.some(
@@ -773,15 +772,15 @@ export default function SalesTracking() {
       });
       structured.expenses.forEach((expense) => {
         fieldEvidence.push({
-            field: `Expense — ${expense.name}`,
-            value:
-              expense.amount != null && Number.isFinite(expense.amount)
-                ? expense.amount
-                : "UNREADABLE",
-            sourcePhoto: file.name,
-            confidence: expense.confidence,
-            evidence: expense.evidence,
-          });
+          field: `Expense — ${expense.name}`,
+          value:
+            expense.amount != null && Number.isFinite(expense.amount)
+              ? expense.amount
+              : "UNREADABLE",
+          sourcePhoto: file.name,
+          confidence: expense.confidence,
+          evidence: expense.evidence,
+        });
       });
       structured.tillAmounts.forEach((amount, index) => {
         fieldEvidence.push({
@@ -895,8 +894,7 @@ export default function SalesTracking() {
         pump.closingLitres != null,
     ).length;
     const incompleteStructuredExpenses = (structured?.expenses || []).filter(
-      (expense) =>
-        expense.amount == null || !Number.isFinite(expense.amount),
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
     ).length;
     const incompleteStructuredPumps = (structured?.pumps || []).filter(
       (pump) =>
@@ -1584,8 +1582,7 @@ export default function SalesTracking() {
     if (!data) return { needsReview: false };
 
     const incompleteExpenses = (data.expenses || []).filter(
-      (expense) =>
-        expense.amount == null || !Number.isFinite(expense.amount),
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
     );
     if (incompleteExpenses.length) {
       toastError(
@@ -3479,8 +3476,7 @@ export default function SalesTracking() {
                                 onChange={(e) =>
                                   updateEditableField("fuelPricing", {
                                     ...editableResult.fuelPricing,
-                                    [rawType]:
-                                      parseInputNumber(e.target.value),
+                                    [rawType]: parseInputNumber(e.target.value),
                                   })
                                 }
                                 className="w-24 px-2 py-1 rounded border text-xs"
