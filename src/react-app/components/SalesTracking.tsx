@@ -826,8 +826,8 @@ export default function SalesTracking() {
       // High confidence still requires the deterministic parser's independent
       // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
       confidence:
-        structuredMeterMismatch ||
-        (structured && fields.confidence !== "high" && hasStructuredEvidence)
+        structured?.confidence === "high" &&
+        (structuredMeterMismatch || fields.confidence !== "high")
           ? "medium"
           : structured?.confidence || fields.confidence,
       additionalNotes: [
