@@ -493,18 +493,15 @@ export default function ImageCropper({
     }
 
     // Crop/rotate at native pixel dimensions and use lossless PNG output.
-    outputCanvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        onCrop(
-          new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
-            type: "image/png",
-            lastModified: Date.now(),
-          }),
-        );
-      },
-      "image/png",
-    );
+    outputCanvas.toBlob((blob) => {
+      if (!blob) return;
+      onCrop(
+        new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
+          type: "image/png",
+          lastModified: Date.now(),
+        }),
+      );
+    }, "image/png");
   };
 
   return (
