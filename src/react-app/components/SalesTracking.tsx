@@ -1139,6 +1139,17 @@ export default function SalesTracking() {
     });
   };
 
+  const updateTillBreakdown = (index: number, value: number) => {
+    const next = [...tillBreakdown];
+    while (next.length <= index) next.push(0);
+    next[index] = value;
+    setTillBreakdown(next);
+    dispatch({
+      type: "SET_TILL_PAYMENT",
+      payload: next.reduce((sum, amount) => sum + amount, 0),
+    });
+  };
+
   // Update editable pump
   const updateEditablePump = (index: number, field: string, value: any) => {
     if (!editableResult?.pumps) return;
@@ -3863,6 +3874,28 @@ export default function SalesTracking() {
         {/* Till/Mobile Payment */}
         <div className="mb-6">
           <h3 className="text-lg font-semibold mb-3">Till/Mobile Payment</h3>
+          <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+            {Array.from(
+              { length: Math.max(2, tillBreakdown.length) },
+              (_, index) => (
+                <div className="form-group" key={`till-entry-${index}`}>
+                  <label>Till {index + 1} ({currencySymbol})</label>
+                  <input
+                    type="number"
+                    value={tillBreakdown[index] ?? ""}
+                    onChange={(e) =>
+                      updateTillBreakdown(
+                        index,
+                        parseInputNumber(e.target.value) ?? 0,
+                      )
+                    }
+                    step="0.01"
+                    placeholder="0.00"
+                  />
+                </div>
+              ),
+            )}
+          </div>
           <div className="form-group max-w-md">
             <label>Total Till/Mobile Payment ({currencySymbol})</label>
             <input
@@ -3875,9 +3908,16 @@ export default function SalesTracking() {
                   payload: parseInputNumber(e.target.value) ?? 0,
                 });
               }}
-              step="0.1"
+              step="0.01"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setTillBreakdown((items) => [...items, 0])}
+            className="rounded-lg border px-3 py-2 text-xs font-semibold"
+          >
+            + Add another Till
+          </button>
         </div>
 
         {/* Daily Summary — per-fuel-type sales + totals */}
