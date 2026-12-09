@@ -730,6 +730,13 @@ export default function SalesTracking() {
       }
     }
 
+    const structuredCompletePumpCount = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading != null &&
+        pump.closingReading != null &&
+        pump.openingLitres != null &&
+        pump.closingLitres != null,
+    ).length;
     const incompleteStructuredPumps = (structured?.pumps || []).filter(
       (pump) =>
         pump.openingReading == null ||
@@ -745,14 +752,10 @@ export default function SalesTracking() {
       // Keep every row the vision model detected, even when one or more
       // counters are unreadable. The review screen must show missing values;
       // filtering partial rows would silently hide a nozzle from the operator.
-      pumps: structured?.pumps?.some(
-        (pump) =>
-          pump.openingReading != null &&
-          pump.closingReading != null &&
-          pump.openingLitres != null &&
-          pump.closingLitres != null,
-      )
-        ? structured.pumps.map((pump, index) => {
+      pumps:
+        structuredCompletePumpCount > 0 &&
+        structuredCompletePumpCount >= fields.pumps.length
+          ? structured!.pumps.map((pump, index) => {
             const complete =
               pump.openingReading != null &&
               pump.closingReading != null &&
