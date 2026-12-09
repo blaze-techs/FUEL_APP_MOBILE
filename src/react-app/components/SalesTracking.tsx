@@ -1939,7 +1939,8 @@ export default function SalesTracking() {
                       Re-extract from saved photos
                     </button>
                     <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Uses compressed history thumbnails. Upload original photos for the best OCR accuracy.
+                      Uses compressed history thumbnails. Upload original photos
+                      for the best OCR accuracy.
                     </span>
                   </div>
                 </div>
