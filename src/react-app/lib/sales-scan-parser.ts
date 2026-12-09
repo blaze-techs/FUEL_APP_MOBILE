@@ -524,25 +524,28 @@ function buildPumpFromColumns(
   const openingKsh = pick("openingKsh");
   const closingKsh = pick("closingKsh");
   if (openingKsh <= 0 || closingKsh <= 0) return null;
+  const openingL = pick("openingL");
+  const closingL = pick("closingL");
   const pump = buildPump(
     name,
     fuelType,
     openingKsh,
     closingKsh,
-    pick("openingL"),
-    pick("closingL"),
+    openingL,
+    closingL,
     "medium",
   );
-  const backward =
-    closingKsh < openingKsh || pump.closingLitres < pump.openingLitres;
+  const backward = closingKsh < openingKsh || closingL < openingL;
   const salesKsh = pick("salesKsh");
   if (!backward && salesKsh > 0) pump.salesAmount = salesKsh;
   const salesL = pick("salesL");
   if (!backward && salesL > 0) pump.salesLitres = salesL;
   if (
     !backward &&
+    openingL > 0 &&
+    closingL > 0 &&
     salesMatchesDelta(closingKsh - openingKsh, pump.salesAmount) &&
-    pump.salesLitres >= 0
+    salesMatchesDelta(closingL - openingL, pump.salesLitres)
   )
     pump.confidence = "high";
   return pump;
