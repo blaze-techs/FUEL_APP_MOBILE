@@ -2491,36 +2491,49 @@ export default function SalesTracking() {
                         Extracted values and source evidence
                       </h4>
                       <div className="max-h-64 space-y-2 overflow-y-auto">
-                        {editableResult.fieldEvidence.map((item, index) => (
+                        {editableResult.fieldEvidence.map((item, index) => {
+                        const photoIndex = selectedPhotos.findIndex(
+                          (photo) => photo.name === item.sourcePhoto,
+                        );
+                        return (
                           <div
                             key={`${item.sourcePhoto}-${item.field}-${index}`}
                             className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
                           >
-                            <div className="min-w-0 flex-1">
-                              <p className="font-semibold">
-                                {item.field}:{" "}
-                                {formatNumber(Number(item.value), 2)}
-                              </p>
-                              <p className="text-gray-500 dark:text-gray-400">
-                                Source: {item.sourcePhoto}
-                              </p>
-                              <p className="mt-0.5 text-gray-500 dark:text-gray-400">
-                                {item.evidence}
-                              </p>
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                              {photoPreviewUrls[photoIndex] && (
+                                <img
+                                  src={photoPreviewUrls[photoIndex]}
+                                  alt={`Source for ${item.field}`}
+                                  className="h-14 w-12 shrink-0 rounded object-cover"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <p className="font-semibold">
+                                  {item.field}: {formatNumber(Number(item.value), 2)}
+                                </p>
+                                <p className="text-gray-500 dark:text-gray-400">
+                                  Source: {item.sourcePhoto}
+                                </p>
+                                <p className="mt-0.5 text-gray-500 dark:text-gray-400">
+                                  {item.evidence}
+                                </p>
+                              </div>
                             </div>
                             <span
                               className={`rounded-full px-2 py-1 font-semibold ${
                                 item.confidence === "high"
                                   ? "bg-green-100 text-green-800"
-                                  : item.confidence === "medium"
-                                    ? "bg-yellow-100 text-yellow-800"
-                                    : "bg-red-100 text-red-800"
+                                  : "bg-yellow-100 text-yellow-800"
                               }`}
                             >
-                              {item.confidence} confidence
+                              {item.confidence === "low"
+                                ? "Check this — low confidence"
+                                : `${item.confidence} confidence`}
                             </span>
                           </div>
-                        ))}
+                        );
+                      })}
                       </div>
                     </div>
                   )}
@@ -2814,6 +2827,30 @@ export default function SalesTracking() {
                         );
                       })}
                     </div>
+                    {editableResult.tanks.some(
+                      (tank) =>
+                        tank.opening != null &&
+                        tank.closing != null &&
+                        Number(tank.closing) > Number(tank.opening) + 100,
+                    ) && (
+                      <p
+                        role="alert"
+                        className="mt-2 rounded-lg bg-red-100 p-2 text-xs font-semibold text-red-800 dark:bg-red-950/40 dark:text-red-200"
+                      >
+                        RED WARNING: A deepstick level increased by more than 100 litres. Check the photographed value before applying.
+                      </p>
+                    )}
+                    {editableResult.tanks.some(
+                      (tank) =>
+                        tank.opening != null &&
+                        tank.closing != null &&
+                        Number(tank.closing) > Number(tank.opening) &&
+                        Number(tank.closing) <= Number(tank.opening) + 100,
+                    ) && (
+                      <p className="mt-2 rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                        Check this: one or more current deepstick readings are higher than their previous levels.
+                      </p>
+                    )}
                   </div>
                 )}
 
