@@ -282,6 +282,9 @@ export default function SalesTracking() {
     return Array.from(set);
   }, [fuelTypeApi]);
 
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
+    "photos" | "sales" | "pump" | "combined" | "history"
+  >("photos");
   const [scanStep, setScanStep] = useState<ScanStep>("idle");
   const [scanProgress, setScanProgress] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResultData | null>(null);
@@ -1773,6 +1776,40 @@ export default function SalesTracking() {
       className="p-4 md:p-6 space-y-3 fp-motion-enter"
       data-ux-surface="sales-tracking"
     >
+      <nav
+        aria-label="Sales Record Tracking sections"
+        className="sticky top-0 z-20 flex gap-1 overflow-x-auto rounded-xl border border-gray-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95"
+      >
+        {([
+          ["photos", "sales-record-photos", "📷 Photos"],
+          ["sales", "sales-record-sales", "Sales"],
+          ["pump", "sales-record-pumps", "Pump Reading"],
+          ["combined", "sales-record-combined", "Combined"],
+          ["history", "sales-record-history", "History"],
+        ] as const).map(([key, target, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              setActiveWorkspaceTab(key);
+              document.getElementById(target)?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
+            }}
+            aria-current={activeWorkspaceTab === key ? "page" : undefined}
+            className={
+              "shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition-colors " +
+              (activeWorkspaceTab === key
+                ? "bg-amber-500 text-gray-950"
+                : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800")
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
       {/* Image Cropper Modal */}
       {showCropper && pendingFile && (
         <ImageCropper
@@ -1783,7 +1820,7 @@ export default function SalesTracking() {
       )}
 
       {/* Scan & Upload Panel - Collapsible */}
-      <div className="card overflow-hidden">
+      <div id="sales-record-photos" className="card scroll-mt-24 overflow-hidden">
         <button
           onClick={() => setShowScanPanel(!showScanPanel)}
           className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-white dark:bg-gray-800/50 transition-colors"
@@ -3116,7 +3153,8 @@ export default function SalesTracking() {
         )}
       </div>
 
-      <SalesFormatGenerator
+      <div id="sales-record-combined" className="scroll-mt-24">
+        <SalesFormatGenerator
         date={state.salesDate}
         shift={state.shift}
         pumpsByFuelType={Object.fromEntries(
@@ -3132,7 +3170,8 @@ export default function SalesTracking() {
         previousShiftRecord={continuitySourceRecord || null}
         previousShiftLabel={continuitySourceKey.replace("_", " — ")}
         currencySymbol={currencySymbol}
-      />
+        />
+      </div>
 
       {/* Hidden file inputs */}
       <input
@@ -3153,7 +3192,7 @@ export default function SalesTracking() {
       />
 
       {/* Header */}
-      <div className="card">
+      <div id="sales-record-sales" className="card scroll-mt-24">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
           <div className="flex items-center gap-3">
             <h2 className="text-xl md:text-2xl font-bold text-blue-900 dark:text-blue-200">
@@ -3394,7 +3433,11 @@ export default function SalesTracking() {
           const code = getFuelCode(ft);
           const pumps = pumpsForType(ft);
           return (
-            <div className="mb-6" key={ft}>
+            <div
+              id={ft === trackedFuelTypes[0] ? "sales-record-pumps" : undefined}
+              className="mb-6 scroll-mt-24"
+              key={ft}
+            >
               <div className="flex justify-between items-center mb-3">
                 <h3 className="text-lg font-semibold">
                   {label} ({code}) Pumps
@@ -3650,7 +3693,7 @@ export default function SalesTracking() {
       </div>
 
       {/* Saved Sales Tracking */}
-      <div className="card">
+      <div id="sales-record-history" className="card scroll-mt-24">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-xl font-bold flex items-center gap-2">
             <BarChart3 size={20} className="text-blue-500" />
