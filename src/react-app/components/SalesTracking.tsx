@@ -583,6 +583,70 @@ export default function SalesTracking() {
             });
         }
       }
+    } else {
+      const fallbackConfidence =
+        fields.confidence === "high" || fields.confidence === "medium"
+          ? fields.confidence
+          : "low";
+      const fallbackEvidence = text.slice(0, 180);
+      fields.pumps.forEach((pump, index) => {
+        const label = pump.name || "Pump " + (index + 1);
+        for (const [name, value] of [
+          ["Opening Ksh", pump.openingReading],
+          ["Opening Litres", pump.openingLitres],
+          ["Closing Ksh", pump.closingReading],
+          ["Closing Litres", pump.closingLitres],
+          ["Sales Ksh", pump.salesAmount],
+          ["Sales Litres", pump.salesLitres],
+        ] as Array<[string, number]>) {
+          if (Number.isFinite(value))
+            fieldEvidence.push({
+              field: label + " — " + name,
+              value,
+              sourcePhoto: file.name,
+              confidence: fallbackConfidence,
+              evidence: fallbackEvidence,
+            });
+        }
+      });
+      fields.expenses.forEach((expense) => {
+        fieldEvidence.push({
+          field: "Expense — " + expense.name,
+          value: expense.amount,
+          sourcePhoto: file.name,
+          confidence: fallbackConfidence,
+          evidence: fallbackEvidence,
+        });
+      });
+      for (const tank of fields.tanks || []) {
+        for (const [side, value] of [
+          ["Previous / Opening", tank.opening],
+          ["Current / Closing", tank.closing],
+        ] as const) {
+          if (value != null)
+            fieldEvidence.push({
+              field: tank.fuelType + " Deepstick — " + side,
+              value,
+              sourcePhoto: file.name,
+              confidence: fallbackConfidence,
+              evidence: fallbackEvidence,
+            });
+        }
+      }
+      for (const [field, value] of [
+        ["Total Sales", fields.totalSales],
+        ["Till Total", fields.tillAmount],
+        ["Cash", fields.cashAmount],
+      ] as const) {
+        if (value != null)
+          fieldEvidence.push({
+            field,
+            value,
+            sourcePhoto: file.name,
+            confidence: fallbackConfidence,
+            evidence: fallbackEvidence,
+          });
+      }
     }
 
     return {
