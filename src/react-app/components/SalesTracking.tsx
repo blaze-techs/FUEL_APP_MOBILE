@@ -2564,17 +2564,22 @@ export default function SalesTracking() {
                           const photoIndex = selectedPhotos.findIndex(
                             (photo) => photo.name === item.sourcePhoto,
                           );
+                          const savedPhoto = photoThumbnails.find(
+                            (photo) => photo.name === item.sourcePhoto,
+                          );
+                          const sourceImage =
+                            photoPreviewUrls[photoIndex] || savedPhoto?.dataUrl;
                           return (
                             <div
                               key={`${item.sourcePhoto}-${item.field}-${index}`}
                               className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
                             >
                               <div className="flex min-w-0 flex-1 items-start gap-2">
-                                {photoPreviewUrls[photoIndex] && (
+                                {sourceImage && (
                                   <img
-                                    src={photoPreviewUrls[photoIndex]}
+                                    src={sourceImage}
                                     alt={`Source for ${item.field}`}
-                                    className="h-14 w-12 shrink-0 rounded object-cover"
+                                    className="h-14 w-12 shrink-0 rounded bg-white object-contain dark:bg-gray-900"
                                   />
                                 )}
                                 <div className="min-w-0">
