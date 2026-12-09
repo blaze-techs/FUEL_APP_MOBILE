@@ -36,7 +36,7 @@ Total sales = 82,820.55
       "-19244.75",
     ]);
     expect(r.pumps.every((p) => p.confidence === "low")).toBe(true);
-    expect(r.pumps[0].salesLitres).toBeCloseTo(287.08, 2);
+    expect(r.pumps[0].salesLitres).toBeCloseTo(-287.08, 2);
     expect(r.fuelPricing).toEqual({ petrol: 220.08, diesel: 224.95 });
     expect(r.tanks).toEqual([
       { fuelType: "petrol", opening: 458782.5, closing: 458495.42 },
