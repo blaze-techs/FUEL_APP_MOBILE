@@ -101,6 +101,13 @@ interface ScanResultData {
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
 
+interface SavedShiftPhotoThumbnail {
+  name: string;
+  dataUrl: string;
+  rotation: number;
+  savedAt: string;
+}
+
 async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
   const angle = ((degrees % 360) + 360) % 360;
   if (angle === 0) return file;
@@ -132,6 +139,32 @@ async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
     type: blob.type,
     lastModified: file.lastModified,
   });
+}
+
+async function createShiftPhotoThumbnail(
+  file: File,
+  rotation: number,
+): Promise<SavedShiftPhotoThumbnail> {
+  const oriented = await rotatePhotoFile(file, rotation);
+  const bitmap = await createImageBitmap(oriented, { imageOrientation: "from-image" });
+  const maxSide = 480;
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Unable to create a saved photo thumbnail.");
+  }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return {
+    name: file.name,
+    dataUrl: canvas.toDataURL("image/jpeg", 0.62),
+    rotation,
+    savedAt: new Date().toISOString(),
+  };
 }
 
 function previousShiftHistoryKey(date: string, shift: string): string {
@@ -246,12 +279,53 @@ export default function SalesTracking() {
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
   const [photoRotations, setPhotoRotations] = useState<number[]>([]);
   const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
+  const [photoThumbnails, setPhotoThumbnails] = useState<SavedShiftPhotoThumbnail[]>([]);
+  const [photoThumbnailsPending, setPhotoThumbnailsPending] = useState(false);
+  const [photoThumbnailError, setPhotoThumbnailError] = useState<string | null>(null);
   const [retakePhotoIndex, setRetakePhotoIndex] = useState<number | null>(null);
   useEffect(() => {
     const urls = selectedPhotos.map((file) => URL.createObjectURL(file));
     setPhotoPreviewUrls(urls);
     return () => urls.forEach((url) => URL.revokeObjectURL(url));
   }, [selectedPhotos]);
+  useEffect(() => {
+    if (!selectedPhotos.length) {
+      setPhotoThumbnailsPending(false);
+      setPhotoThumbnailError(null);
+      return;
+    }
+    let active = true;
+    setPhotoThumbnailsPending(true);
+    setPhotoThumbnailError(null);
+    Promise.all(
+      selectedPhotos.map((file, index) =>
+        createShiftPhotoThumbnail(file, photoRotations[index] || 0),
+      ),
+    )
+      .then((thumbnails) => {
+        if (active) setPhotoThumbnails(thumbnails);
+      })
+      .catch((error: unknown) => {
+        if (active)
+          setPhotoThumbnailError(
+            error instanceof Error ? error.message : "Could not prepare saved photo thumbnails.",
+          );
+      })
+      .finally(() => {
+        if (active) setPhotoThumbnailsPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPhotos, photoRotations]);
+  useEffect(() => {
+    if (selectedPhotos.length) return;
+    const key = `${state.salesDate}_${state.shift}`;
+    const record = state.salesHistory?.[key] as any;
+    setPhotoThumbnails(
+      Array.isArray(record?.photoThumbnails) ? record.photoThumbnails : [],
+    );
+  }, [state.salesDate, state.shift, state.salesHistory, selectedPhotos.length]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
@@ -1252,6 +1326,10 @@ export default function SalesTracking() {
     trackedFuelTypes.some((ft) => hasBackwardCounters(pumpsForType(ft)));
 
   const saveSalesData = () => {
+    if (selectedPhotos.length && (photoThumbnailsPending || photoThumbnailError || photoThumbnails.length !== selectedPhotos.length)) {
+      toastError(photoThumbnailError || "Wait for photo thumbnails to finish preparing before saving this shift.");
+      return;
+    }
     if (hasBackwardPumpCounters()) {
       toastError(
         "Cannot save this shift: at least one pump closing counter is below its opening counter. Correct the readings or record an authorised meter reset before saving.",
@@ -1289,6 +1367,10 @@ export default function SalesTracking() {
       posSales: existing.posSales,
       // Preserve imported reconciliation evidence when the operational form is saved.
       reconciliationImport: existing.reconciliationImport,
+      // Store compressed source-photo thumbnails with the shift for History.
+      photoThumbnails: selectedPhotos.length
+        ? photoThumbnails
+        : existing.photoThumbnails || photoThumbnails,
       savedAt: new Date().toISOString(),
     };
 
@@ -1304,6 +1386,9 @@ export default function SalesTracking() {
     setTimeout(() => {
       setSaveStatus("synced");
       setLoadedRecordKey(key);
+      setPhotoThumbnails(
+        selectedPhotos.length ? photoThumbnails : existing.photoThumbnails || photoThumbnails,
+      );
       setTimeout(() => setSaveStatus("idle"), 3000);
     }, 600);
   };
@@ -1356,6 +1441,11 @@ export default function SalesTracking() {
         agoTankClosing: data.agoTankClosing || 0,
       },
     });
+    setPhotoThumbnails(
+      Array.isArray((data as any).photoThumbnails) ? (data as any).photoThumbnails : [],
+    );
+    setSelectedPhotos([]);
+    setPhotoRotations([]);
     setLoadedRecordKey(key);
   };
 
@@ -1364,7 +1454,12 @@ export default function SalesTracking() {
       const updatedHistory = { ...state.salesHistory };
       delete updatedHistory[key];
       dispatch({ type: "SET_SALES_HISTORY", payload: updatedHistory });
-      if (loadedRecordKey === key) setLoadedRecordKey(null);
+      if (loadedRecordKey === key) {
+        setLoadedRecordKey(null);
+        setPhotoThumbnails([]);
+        setSelectedPhotos([]);
+        setPhotoRotations([]);
+      }
     }
   };
 
@@ -1596,6 +1691,25 @@ export default function SalesTracking() {
                   {selectedPhotos.length === 1 ? "" : "s"} selected
                 </span>
               </div>
+              {photoThumbnailsPending && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">Preparing compressed shift-photo thumbnails…</p>
+              )}
+              {photoThumbnailError && (
+                <p role="alert" className="text-xs text-red-700 dark:text-red-300">{photoThumbnailError}</p>
+              )}
+              {selectedPhotos.length === 0 && photoThumbnails.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">Saved photos for this shift</p>
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {photoThumbnails.map((photo, index) => (
+                      <div key={`${photo.name}-${index}`} className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
+                        <img src={photo.dataUrl} alt={`Saved source photo ${index + 1}`} className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800" />
+                        <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">{photo.name}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {selectedPhotos.length > 0 && (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                   {selectedPhotos.map((photo, index) => (
