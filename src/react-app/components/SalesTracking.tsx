@@ -513,6 +513,10 @@ export default function SalesTracking() {
         structured.totalSalesWritten !== null),
     );
 
+    const expectedConfiguredPumpCount = trackedFuelTypes.reduce(
+      (count, fuelType) => count + (pumpsForType(fuelType) || []).length,
+      0,
+    );
     const hasCompleteStructuredPump = Boolean(
       structured?.pumps?.some(
         (pump) =>
@@ -526,7 +530,14 @@ export default function SalesTracking() {
     // An expense-only Gemini response is not enough for a pump sheet. Run
     // independent OCR whenever the image has no complete meter row, while
     // retaining any structured expenses/till/deepstick values already read.
-    if (!hasStructuredEvidence || (isImage && !hasCompleteStructuredPump)) {
+    const hasExpectedConfiguredPumpRows =
+      expectedConfiguredPumpCount === 0 ||
+      (structured?.pumps?.length || 0) >= expectedConfiguredPumpCount;
+    if (
+      !hasStructuredEvidence ||
+      (isImage &&
+        (!hasCompleteStructuredPump || !hasExpectedConfiguredPumpRows))
+    ) {
       if (!hasStructuredEvidence) structured = null;
       text = "";
       // Do not stop at a Gemini HTTP 200 that contains no usable readings.
