@@ -182,15 +182,19 @@ function buildPump(
     closingReading: closingKsh,
     openingLitres,
     closingLitres,
-    salesAmount: Math.abs(closingKsh - openingKsh),
-    salesLitres: Math.abs(closingLitres - openingLitres),
+    // Keep signed deltas: a decreasing totalizer is an error, never positive sales.
+    salesAmount: closingKsh - openingKsh,
+    salesLitres: closingLitres - openingLitres,
     direction:
       closingKsh > openingKsh
         ? "increasing"
         : closingKsh < openingKsh
           ? "decreasing"
           : "unknown",
-    confidence,
+    confidence:
+      closingKsh < openingKsh || closingLitres < openingLitres
+        ? "low"
+        : confidence,
   };
 }
 function addUniquePump(pumps: SalesSheetPump[], pump: SalesSheetPump): void {
