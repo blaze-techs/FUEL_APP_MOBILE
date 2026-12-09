@@ -1266,15 +1266,67 @@ export default function SalesTracking() {
       }
 
       const pumpRows = new Map<string, ExtractedPump>();
-      for (const page of pages) {
-        for (const pump of page.pumps || []) {
-          const key = [
-            pump.name,
-            pump.fuelType,
-            pump.openingReading,
-            pump.openingLitres,
-          ].join("|");
-          pumpRows.set(key, pump);
+      const pumpConflicts: string[] = [];
+      const confidenceRank = { high: 3, medium: 2, low: 1 } as const;
+      for (const [pageIndex, page] of pages.entries()) {
+        for (const [pumpIndex, pump] of (page.pumps || []).entries()) {
+          const label = String(pump.name || "")
+            .trim()
+            .toUpperCase()
+            .replace(/\\s+/g, "-");
+          // Only merge across photos when a stable visible meter label and
+          // fuel type identify the same physical nozzle. Unlabelled rows stay
+          // separate rather than being guessed together by row position.
+          const key = label
+            ? `${label}|${normalizeFuelType(pump.fuelType || "")}`
+            : `unlabelled:${pageIndex}:${pumpIndex}`;
+          const existing = pumpRows.get(key);
+          if (!existing) {
+            pumpRows.set(key, { ...pump });
+            continue;
+          }
+
+          const preferNew =
+            confidenceRank[pump.confidence || "low"] >
+            confidenceRank[existing.confidence || "low"];
+          const mergedPump: ExtractedPump = { ...existing };
+          const numericFields = [
+            "openingReading",
+            "closingReading",
+            "openingLitres",
+            "closingLitres",
+            "salesAmount",
+            "salesLitres",
+          ] as const;
+          for (const field of numericFields) {
+            const oldValue = existing[field];
+            const newValue = pump[field];
+            if (oldValue == null) {
+              mergedPump[field] = newValue;
+            } else if (
+              newValue != null &&
+              Math.abs(oldValue - newValue) >
+                (field.toLowerCase().includes("litres") ? 0.001 : 0.01)
+            ) {
+              pumpConflicts.push(
+                `${pump.name} ${field}: photo readings ${oldValue} and ${newValue} disagree; verify against the original images.`,
+              );
+              if (preferNew) mergedPump[field] = newValue;
+            }
+          }
+          mergedPump.confidence =
+            confidenceRank[pump.confidence || "low"] <
+            confidenceRank[existing.confidence || "low"]
+              ? pump.confidence || "low"
+              : existing.confidence || pump.confidence || "low";
+          mergedPump.evidence = [
+            existing.evidence,
+            pump.evidence,
+          ]
+            .filter(Boolean)
+            .filter((value, index, values) => values.indexOf(value) === index)
+            .join(" | ");
+          pumpRows.set(key, mergedPump);
         }
       }
 
@@ -1310,6 +1362,7 @@ export default function SalesTracking() {
             .map((file) => file.name)
             .join(", ")}.`,
           ...pages.map((page) => page.additionalNotes || "").filter(Boolean),
+          ...pumpConflicts,
           "Review every merged field before applying. Expense rows are retained individually; matching pump rows with identical opening counters are collapsed.",
         ].join(" "),
       };
