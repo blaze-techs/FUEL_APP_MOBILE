@@ -74,6 +74,7 @@ Totals
     ]);
     expect(result.totalSales).toBeCloseTo(261909.9, 2);
     expect(result.tillAmount).toBe(132497);
+    expect(result.expenses).toContainEqual({ name: "Home", amount: 5000 });
     expect(
       result.expenses.reduce((sum, item) => sum + item.amount, 0),
     ).toBeCloseTo(42733.2, 2);
