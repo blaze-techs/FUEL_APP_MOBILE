@@ -217,8 +217,19 @@ export function mergeScannedPumps({
       // reading still belongs somewhere rather than throwing mid-scan.
       if (!next[explicitType]) next[explicitType] = [];
       const rows = next[explicitType];
+      const stableId = normaliseId(pump.name);
+      const stableIdAlreadyUsed = stableId
+        ? Object.values(next).some((items) =>
+            items.some((row) => normaliseId(row.id) === stableId),
+          )
+        : false;
       rows.push({
-        id: makeId(code, rows.length + 1),
+        // Keep the photographed meter label as its persistent identity when
+        // possible, so the next shift can match the same physical nozzle.
+        id:
+          stableId && !stableIdAlreadyUsed
+            ? stableId
+            : makeId(code, rows.length + 1),
         name: pump.name || undefined,
         openingKsh,
         closingKsh,
