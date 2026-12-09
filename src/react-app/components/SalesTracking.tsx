@@ -1623,7 +1623,11 @@ export default function SalesTracking() {
       });
     dispatch({ type: "SET_EXPENSES", payload: data.expenses || [] });
     dispatch({ type: "SET_TILL_PAYMENT", payload: data.tillPayment || 0 });
-    setTillBreakdown(Array.isArray((data as any).tillBreakdown) ? (data as any).tillBreakdown : []);
+    setTillBreakdown(
+      Array.isArray((data as any).tillBreakdown)
+        ? (data as any).tillBreakdown
+        : [],
+    );
     dispatch({
       type: "SET_PRICES",
       payload: {
@@ -2720,16 +2724,16 @@ export default function SalesTracking() {
                         <button
                           type="button"
                           onClick={() => {
-                            const tillAmounts = (editableResult.tillAmounts || []).filter(
-                              (_, itemIndex) => itemIndex !== index,
-                            );
-                            updateEditableField(
-                              "tillAmounts",
-                              tillAmounts,
-                            );
+                            const tillAmounts = (
+                              editableResult.tillAmounts || []
+                            ).filter((_, itemIndex) => itemIndex !== index);
+                            updateEditableField("tillAmounts", tillAmounts);
                             updateEditableField(
                               "tillAmount",
-                              tillAmounts.reduce((sum, value) => sum + value, 0),
+                              tillAmounts.reduce(
+                                (sum, value) => sum + value,
+                                0,
+                              ),
                             );
                           }}
                           className="rounded border px-2 text-xs text-red-600"
@@ -2744,11 +2748,17 @@ export default function SalesTracking() {
                     <button
                       type="button"
                       onClick={() => {
-                        const tillAmounts = [...(editableResult.tillAmounts || []), 0];
+                        const tillAmounts = [
+                          ...(editableResult.tillAmounts || []),
+                          0,
+                        ];
                         setEditableResult({
                           ...editableResult,
                           tillAmounts,
-                          tillAmount: tillAmounts.reduce((sum, value) => sum + value, 0),
+                          tillAmount: tillAmounts.reduce(
+                            (sum, value) => sum + value,
+                            0,
+                          ),
                         });
                       }}
                       className="rounded-lg border px-3 py-2 text-xs font-semibold"
