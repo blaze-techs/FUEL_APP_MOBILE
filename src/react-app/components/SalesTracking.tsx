@@ -1181,9 +1181,9 @@ export default function SalesTracking() {
       (data.tillAmounts?.length
         ? data.tillAmounts.reduce((sum, amount) => sum + amount, 0)
         : undefined);
+    setTillBreakdown(data.tillAmounts || []);
     if (tillValue !== null && tillValue !== undefined) {
       dispatch({ type: "SET_TILL_PAYMENT", payload: tillValue });
-      setTillBreakdown(data.tillAmounts || []);
     }
 
     // Apply detected per-litre fuel prices only when they are plausible for
@@ -3429,18 +3429,20 @@ export default function SalesTracking() {
               <input
                 type="date"
                 value={state.salesDate}
-                onChange={(e) =>
-                  dispatch({ type: "SET_SALES_DATE", payload: e.target.value })
-                }
+                onChange={(e) => {
+                  setTillBreakdown([]);
+                  dispatch({ type: "SET_SALES_DATE", payload: e.target.value });
+                }}
               />
             </div>
             <div className="form-group">
               <label>Shift</label>
               <select
                 value={state.shift}
-                onChange={(e) =>
-                  dispatch({ type: "SET_SHIFT", payload: e.target.value })
-                }
+                onChange={(e) => {
+                  setTillBreakdown([]);
+                  dispatch({ type: "SET_SHIFT", payload: e.target.value });
+                }}
               >
                 <option value="Day">Day</option>
                 <option value="Night">Night</option>
