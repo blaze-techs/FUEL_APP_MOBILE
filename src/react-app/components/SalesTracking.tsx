@@ -50,7 +50,7 @@ import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
-import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import { ocrImage, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import {
   geminiExtractFuelSales,
   fuelGeminiResultToSalesText,
@@ -79,19 +79,19 @@ interface ExtractedFieldEvidence {
 interface ExtractedPump {
   name: string;
   fuelType: string;
-  openingReading: number;
-  closingReading: number;
-  openingLitres: number;
-  closingLitres: number;
-  salesAmount: number;
-  salesLitres: number;
+  openingReading: number | null;
+  closingReading: number | null;
+  openingLitres: number | null;
+  closingLitres: number | null;
+  salesAmount: number | null;
+  salesLitres: number | null;
   confidence?: "high" | "medium" | "low";
   evidence?: string;
 }
 
 interface ExtractedExpense {
   name: string;
-  amount: number;
+  amount: number | null;
   confidence?: "high" | "medium" | "low";
   evidence?: string;
 }
@@ -154,12 +154,10 @@ async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
   context.rotate((angle * Math.PI) / 180);
   context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
   bitmap.close();
+  // Rotation changes orientation only. Encode losslessly at the original
+  // pixel dimensions so handwriting detail is not softened before OCR.
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(
-      resolve,
-      file.type === "image/png" ? "image/png" : "image/jpeg",
-      0.94,
-    ),
+    canvas.toBlob(resolve, "image/png"),
   );
   if (!blob) throw new Error("Unable to encode rotated photo.");
   return new File([blob], file.name, {
@@ -196,15 +194,117 @@ async function createShiftPhotoThumbnail(
   };
 }
 
-function savedThumbnailToFile(photo: SavedShiftPhotoThumbnail): File {
-  const [header, encoded] = photo.dataUrl.split(",");
-  const mime = header.match(/data:([^;]+)/)?.[1] || "image/jpeg";
-  const binary = atob(encoded || "");
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return new File([bytes], photo.name, { type: mime });
+interface StoredOriginalShiftPhoto {
+  id: string;
+  shiftKey: string;
+  index: number;
+  name: string;
+  type: string;
+  lastModified: number;
+  rotation: number;
+  blob: Blob;
+}
+
+const SALES_PHOTO_DB = "fuelpro-sales-original-photos";
+const SALES_PHOTO_STORE = "shift-photos";
+
+function openSalesPhotoDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(
+        new Error(
+          "This browser does not support local original-photo storage.",
+        ),
+      );
+      return;
+    }
+    const request = indexedDB.open(SALES_PHOTO_DB, 1);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(SALES_PHOTO_STORE)) {
+        database.createObjectStore(SALES_PHOTO_STORE, { keyPath: "id" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(
+        request.error || new Error("Could not open original-photo storage."),
+      );
+    request.onblocked = () =>
+      reject(new Error("Original-photo storage is blocked by another tab."));
+  });
+}
+
+async function saveOriginalShiftPhotos(
+  shiftKey: string,
+  files: File[],
+  rotations: number[],
+): Promise<void> {
+  const database = await openSalesPhotoDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(SALES_PHOTO_STORE, "readwrite");
+    const store = transaction.objectStore(SALES_PHOTO_STORE);
+    const keys = store.getAllKeys();
+    keys.onsuccess = () => {
+      for (const key of keys.result) {
+        if (String(key).startsWith(`${shiftKey}:`)) store.delete(key);
+      }
+      files.forEach((file, index) => {
+        const record: StoredOriginalShiftPhoto = {
+          id: `${shiftKey}:${index}`,
+          shiftKey,
+          index,
+          name: file.name,
+          type: file.type,
+          lastModified: file.lastModified,
+          rotation: rotations[index] || 0,
+          blob: file,
+        };
+        store.put(record);
+      });
+    };
+    keys.onerror = () => transaction.abort();
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () =>
+      reject(
+        transaction.error || new Error("Could not save original shift photos."),
+      );
+    transaction.onabort = () =>
+      reject(
+        transaction.error ||
+          new Error("Original shift-photo save was aborted."),
+      );
+  }).finally(() => database.close());
+}
+
+async function loadOriginalShiftPhotos(
+  shiftKey: string,
+): Promise<Array<{ file: File; rotation: number }>> {
+  const database = await openSalesPhotoDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(SALES_PHOTO_STORE, "readonly");
+    const request = transaction.objectStore(SALES_PHOTO_STORE).getAll();
+    request.onsuccess = () => {
+      const records = (request.result as StoredOriginalShiftPhoto[])
+        .filter((record) => record.shiftKey === shiftKey)
+        .sort((a, b) => a.index - b.index);
+      resolve(
+        records.map((record) => ({
+          file: new File([record.blob], record.name, {
+            type: record.type,
+            lastModified: record.lastModified,
+          }),
+          rotation: record.rotation,
+        })),
+      );
+    };
+    request.onerror = () =>
+      reject(
+        request.error || new Error("Could not load original shift photos."),
+      );
+    transaction.oncomplete = () => database.close();
+    transaction.onerror = () => database.close();
+  });
 }
 
 function previousShiftHistoryKey(date: string, shift: string): string {
@@ -223,7 +323,29 @@ function projectedCashFromScan(
   data: ScanResultData,
   fallbackTill: number,
 ): number | null {
-  if (!data.pumps?.length) return null;
+  if (
+    data.expenses?.some(
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
+    ) ||
+    !data.pumps?.length ||
+    data.pumps.some(
+      (pump) =>
+        pump.salesAmount == null ||
+        !Number.isFinite(pump.salesAmount) ||
+        pump.salesAmount < 0 ||
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null ||
+        (pump.openingReading != null &&
+          pump.closingReading != null &&
+          pump.closingReading < pump.openingReading) ||
+        (pump.openingLitres != null &&
+          pump.closingLitres != null &&
+          pump.closingLitres < pump.openingLitres),
+    )
+  )
+    return null;
   const revenue = data.pumps.reduce(
     (s, p) => s + Number(p.salesAmount || 0),
     0,
@@ -459,8 +581,7 @@ export default function SalesTracking() {
       // Never invent a date or shift when the source does not contain one.
       pumps: [],
       expenses: [],
-      tillAmount: 0,
-      cashAmount: 0,
+      // No OCR evidence is not a zero-value till or cash report.
       confidence: "low",
       additionalNotes: note,
     });
@@ -473,24 +594,111 @@ export default function SalesTracking() {
       );
     }
 
+    const expectedPumpMeters = trackedFuelTypes.flatMap((fuelType) =>
+      (pumpsForType(fuelType) || []).map((pump) => ({
+        meterId: String(pump.id || ""),
+        label: String(pump.name || pump.id || ""),
+        fuelType,
+      })),
+    );
+    const expectedConfiguredPumpCount = expectedPumpMeters.length;
+
     let text = "";
     let method: "gemini" | "ocr" | "pdf-text" | "none" = "none";
     let structured: GeminiFuelResult | null = null;
     setScanProgress(5);
     try {
-      structured = await geminiExtractFuelSales(file);
+      structured = await geminiExtractFuelSales(file, {
+        expectedPumpCount: expectedConfiguredPumpCount,
+        expectedPumpMeters,
+        extractionRules: [
+          "Inspect the entire image and extract every visible pump/nozzle row.",
+          "Use the expected meter list only to identify known meters; do not invent readings or missing rows.",
+          "If a configured meter is not visible or any counter is unreadable, leave that value null and explain it in notes.",
+          "Return additional visible meters even when they are not in the expected list.",
+          "Read KSh and litres counters independently; preserve decimal places and comma-grouped digits exactly.",
+        ],
+      });
       text = fuelGeminiResultToSalesText(structured);
       method = "gemini";
     } catch {
-      // The existing OCR service retains its authenticated Gemini retry and
-      // then falls back to on-device Tesseract when the AI proxy is unavailable.
+      // A provider error and a successful-but-empty response both use the
+      // same visual fallback below. A 200 response with empty fields is not a
+      // successful extraction.
+      structured = null;
+    }
+
+    const hasStructuredEvidence = Boolean(
+      structured &&
+      ((structured.pumps || []).some((pump) =>
+        [
+          pump.openingReading,
+          pump.openingLitres,
+          pump.closingReading,
+          pump.closingLitres,
+          pump.writtenSalesAmount,
+          pump.writtenSalesLitres,
+        ].some((value) => value !== null && Number.isFinite(value)),
+      ) ||
+        (structured.expenses || []).some(
+          (expense) =>
+            Boolean(expense.name?.trim()) ||
+            (expense.amount != null && Number.isFinite(expense.amount)),
+        ) ||
+        (structured.tanks || []).some(
+          (tank) =>
+            (tank.opening != null && Number.isFinite(tank.opening)) ||
+            (tank.closing != null && Number.isFinite(tank.closing)),
+        ) ||
+        (structured.tillAmounts || []).length > 0 ||
+        (structured.tillAmount != null &&
+          Number.isFinite(structured.tillAmount)) ||
+        (structured.cashAmount != null &&
+          Number.isFinite(structured.cashAmount)) ||
+        (structured.totalSalesWritten != null &&
+          Number.isFinite(structured.totalSalesWritten))),
+    );
+
+    const structuredCompletePumpCount = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading != null &&
+        pump.closingReading != null &&
+        pump.openingLitres != null &&
+        pump.closingLitres != null,
+    ).length;
+    const hasCompleteStructuredPump = structuredCompletePumpCount > 0;
+    const hasIncompleteStructuredPumpRows = (structured?.pumps || []).some(
+      (pump) =>
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null,
+    );
+
+    // An expense-only Gemini response is not enough for a pump sheet. Run
+    // independent OCR whenever the image has no complete meter row, while
+    // retaining any structured expenses/till/deepstick values already read.
+    const hasExpectedConfiguredPumpRowsFromGemini =
+      expectedConfiguredPumpCount === 0 ||
+      structuredCompletePumpCount >= expectedConfiguredPumpCount;
+    if (
+      !hasStructuredEvidence ||
+      (isImage &&
+        (!hasCompleteStructuredPump ||
+          hasIncompleteStructuredPumpRows ||
+          !hasExpectedConfiguredPumpRowsFromGemini))
+    ) {
+      if (!hasStructuredEvidence) structured = null;
+      text = "";
+      // Do not stop at a Gemini HTTP 200 that contains no usable readings.
+      // For photos, run the generic vision OCR and then on-device Tesseract;
+      // for PDFs, use the text layer and rendered-page OCR fallback.
       if (isImage) {
-        text = await ocrAnyFile(file, {
-          onProgress: (p) =>
-            setScanProgress(
-              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-            ),
-        });
+        text = await ocrImage(file, (p) =>
+          setScanProgress(
+            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+          ),
+        );
         method = text.trim() ? "ocr" : "none";
       } else {
         const res = await extractPdfTextSmart(file, {
@@ -505,13 +713,40 @@ export default function SalesTracking() {
       }
     }
 
-    if (!text.trim()) {
+    if (!text.trim() && !hasStructuredEvidence) {
       return manualTemplate(
         `No readable text found in "${file.name}" — please enter pump readings manually.`,
       );
     }
 
     const fields = extractSalesSheetFromText(text);
+    const hasExpectedConfiguredPumpRows =
+      expectedConfiguredPumpCount === 0 ||
+      Math.max(structured?.pumps?.length || 0, fields.pumps.length) >=
+        expectedConfiguredPumpCount;
+    const structuredMeterMismatch = Boolean(
+      structured?.pumps?.some((pump) => {
+        if (
+          pump.openingReading == null ||
+          pump.closingReading == null ||
+          pump.openingLitres == null ||
+          pump.closingLitres == null
+        )
+          return false;
+        const meterSales = pump.closingReading - pump.openingReading;
+        const meterLitres = pump.closingLitres - pump.openingLitres;
+        return (
+          meterSales < 0 ||
+          meterLitres < 0 ||
+          (pump.writtenSalesAmount !== null &&
+            Math.abs(meterSales - pump.writtenSalesAmount) >
+              Math.max(1, Math.abs(meterSales) * 0.005)) ||
+          (pump.writtenSalesLitres !== null &&
+            Math.abs(meterLitres - pump.writtenSalesLitres) >
+              Math.max(0.05, Math.abs(meterLitres) * 0.005))
+        );
+      }),
+    );
     const fieldEvidence: ExtractedFieldEvidence[] = [];
     if (structured) {
       structured.pumps.forEach((pump, index) => {
@@ -525,7 +760,7 @@ export default function SalesTracking() {
           ["Sales Litres", pump.writtenSalesLitres],
         ];
         for (const [name, value] of values) {
-          if (value !== null)
+          if (value != null && Number.isFinite(value))
             fieldEvidence.push({
               field: `${label} — ${name}`,
               value,
@@ -536,14 +771,16 @@ export default function SalesTracking() {
         }
       });
       structured.expenses.forEach((expense) => {
-        if (expense.amount !== null)
-          fieldEvidence.push({
-            field: `Expense — ${expense.name}`,
-            value: expense.amount,
-            sourcePhoto: file.name,
-            confidence: expense.confidence,
-            evidence: expense.evidence,
-          });
+        fieldEvidence.push({
+          field: `Expense — ${expense.name}`,
+          value:
+            expense.amount != null && Number.isFinite(expense.amount)
+              ? expense.amount
+              : "UNREADABLE",
+          sourcePhoto: file.name,
+          confidence: expense.confidence,
+          evidence: expense.evidence,
+        });
       });
       structured.tillAmounts.forEach((amount, index) => {
         fieldEvidence.push({
@@ -649,35 +886,130 @@ export default function SalesTracking() {
       }
     }
 
+    const structuredBackwardPumpCount = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading != null &&
+        pump.closingReading != null &&
+        pump.openingLitres != null &&
+        pump.closingLitres != null &&
+        (pump.closingReading < pump.openingReading ||
+          pump.closingLitres < pump.openingLitres),
+    ).length;
+    const incompleteStructuredExpenses = (structured?.expenses || []).filter(
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
+    ).length;
+    const incompleteStructuredPumps = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null,
+    ).length;
+
     return {
       rawText: text,
       date: structured?.date || fields.date,
       shift: structured?.shift || fields.shift,
-      pumps: fields.pumps.map((pump, index) => ({
-        name: pump.name,
-        fuelType: pump.fuelType,
-        openingReading: pump.openingReading,
-        closingReading: pump.closingReading,
-        openingLitres: pump.openingLitres,
-        closingLitres: pump.closingLitres,
-        salesAmount: pump.salesAmount,
-        salesLitres: pump.salesLitres,
-        ...(structured?.pumps[index]
-          ? {
-              confidence: structured.pumps[index].confidence,
-              evidence: structured.pumps[index].evidence,
-            }
-          : {}),
-      })),
-      expenses: fields.expenses.map((expense, index) => ({
-        ...expense,
-        ...(structured?.expenses[index]
-          ? {
-              confidence: structured.expenses[index].confidence,
-              evidence: structured.expenses[index].evidence,
-            }
-          : {}),
-      })),
+      // Keep every row the vision model detected, even when one or more
+      // counters are unreadable. The review screen must show missing values;
+      // filtering partial rows would silently hide a nozzle from the operator.
+      pumps:
+        structuredCompletePumpCount > 0 &&
+        structuredCompletePumpCount >= fields.pumps.length
+          ? structured!.pumps.map((pump, index) => {
+              const complete =
+                pump.openingReading != null &&
+                pump.closingReading != null &&
+                pump.openingLitres != null &&
+                pump.closingLitres != null;
+              const meterSales = complete
+                ? pump.closingReading! - pump.openingReading!
+                : null;
+              const meterLitres = complete
+                ? pump.closingLitres! - pump.openingLitres!
+                : null;
+              const backward =
+                (meterSales !== null && meterSales < 0) ||
+                (meterLitres !== null && meterLitres < 0);
+              const mismatch =
+                backward ||
+                (meterSales !== null &&
+                  pump.writtenSalesAmount !== null &&
+                  Math.abs(meterSales - pump.writtenSalesAmount) >
+                    Math.max(1, Math.abs(meterSales) * 0.005)) ||
+                (meterLitres !== null &&
+                  pump.writtenSalesLitres !== null &&
+                  Math.abs(meterLitres - pump.writtenSalesLitres) >
+                    Math.max(0.05, Math.abs(meterLitres) * 0.005));
+              return {
+                name: pump.visiblePumpId || `Pump ${index + 1}`,
+                fuelType: pump.fuelType || "",
+                openingReading: pump.openingReading,
+                closingReading: pump.closingReading,
+                openingLitres: pump.openingLitres,
+                closingLitres: pump.closingLitres,
+                salesAmount: backward
+                  ? meterSales
+                  : (pump.writtenSalesAmount ?? meterSales),
+                salesLitres: backward
+                  ? meterLitres
+                  : (pump.writtenSalesLitres ?? meterLitres),
+                confidence: !complete || mismatch ? "low" : pump.confidence,
+                evidence: pump.evidence,
+              };
+            })
+          : fields.pumps.length
+            ? fields.pumps.map((pump) => ({
+                name: pump.name,
+                fuelType: pump.fuelType,
+                openingReading: pump.openingReading,
+                closingReading: pump.closingReading,
+                openingLitres: pump.openingLitres,
+                closingLitres: pump.closingLitres,
+                salesAmount: pump.salesAmount,
+                salesLitres: pump.salesLitres,
+              }))
+            : (structured?.pumps || []).map((pump, index) => ({
+                name: pump.visiblePumpId || `Pump ${index + 1}`,
+                fuelType: pump.fuelType || "",
+                openingReading: pump.openingReading,
+                closingReading: pump.closingReading,
+                openingLitres: pump.openingLitres,
+                closingLitres: pump.closingLitres,
+                salesAmount:
+                  pump.openingReading != null &&
+                  pump.closingReading != null &&
+                  pump.closingReading < pump.openingReading
+                    ? pump.closingReading - pump.openingReading
+                    : pump.writtenSalesAmount,
+                salesLitres:
+                  pump.openingLitres != null &&
+                  pump.closingLitres != null &&
+                  pump.closingLitres < pump.openingLitres
+                    ? pump.closingLitres - pump.openingLitres
+                    : pump.writtenSalesLitres,
+                confidence: "low" as const,
+                evidence: pump.evidence,
+              })),
+      expenses: structured?.expenses?.length
+        ? structured.expenses.map((expense) => ({
+            name: expense.name,
+            amount:
+              expense.amount != null && Number.isFinite(expense.amount)
+                ? expense.amount
+                : null,
+            confidence: expense.confidence,
+            evidence: expense.evidence,
+          }))
+        : fields.expenses.map((expense, index) => ({
+            ...expense,
+            ...(structured?.expenses[index]
+              ? {
+                  confidence: structured.expenses[index].confidence,
+                  evidence: structured.expenses[index].evidence,
+                }
+              : {}),
+          })),
       totalSales: structured?.totalSalesWritten ?? fields.totalSales,
       tillAmounts: structured?.tillAmounts || [],
       tillAmount: structured?.tillAmounts?.length
@@ -698,7 +1030,19 @@ export default function SalesTracking() {
         : fields.tanks,
       fieldEvidence,
       otherDetails: fields.otherDetails,
-      confidence: structured?.confidence || fields.confidence,
+      // High confidence still requires the deterministic parser's independent
+      // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
+      confidence:
+        incompleteStructuredPumps > 0 ||
+        incompleteStructuredExpenses > 0 ||
+        structuredBackwardPumpCount > 0
+          ? "low"
+          : structured?.confidence === "high" &&
+              (structuredMeterMismatch ||
+                fields.confidence !== "high" ||
+                !hasExpectedConfiguredPumpRows)
+            ? "medium"
+            : structured?.confidence || fields.confidence,
       additionalNotes: [
         method === "gemini"
           ? `Read using Gemini Vision from "${file.name}".`
@@ -707,6 +1051,11 @@ export default function SalesTracking() {
             : `Read from "${file.name}".`,
         ...fields.notes,
         ...(structured?.notes || []),
+        ...(incompleteStructuredPumps
+          ? [
+              `${incompleteStructuredPumps} detected pump/nozzle row(s) have missing meter values. They are retained for correction and will not be applied until complete.`,
+            ]
+          : []),
       ].join(" "),
     };
   };
@@ -988,15 +1337,65 @@ export default function SalesTracking() {
       }
 
       const pumpRows = new Map<string, ExtractedPump>();
-      for (const page of pages) {
-        for (const pump of page.pumps || []) {
-          const key = [
-            pump.name,
-            pump.fuelType,
-            pump.openingReading,
-            pump.openingLitres,
-          ].join("|");
-          pumpRows.set(key, pump);
+      const pumpConflicts: string[] = [];
+      const confidenceRank = { high: 3, medium: 2, low: 1 } as const;
+      for (const [pageIndex, page] of pages.entries()) {
+        for (const [pumpIndex, pump] of (page.pumps || []).entries()) {
+          const label = String(pump.name || "")
+            .trim()
+            .toUpperCase()
+            .replace(/\\s+/g, "-");
+          // Only merge across photos when a stable visible meter label and
+          // fuel type identify the same physical nozzle. Unlabelled rows stay
+          // separate rather than being guessed together by row position.
+          const hasStableLabel = label && !/^PUMP-\\d+$/.test(label);
+          const key = hasStableLabel
+            ? `${label}|${normalizeFuelType(pump.fuelType || "")}`
+            : `unlabelled:${pageIndex}:${pumpIndex}`;
+          const existing = pumpRows.get(key);
+          if (!existing) {
+            pumpRows.set(key, { ...pump });
+            continue;
+          }
+
+          const preferNew =
+            confidenceRank[pump.confidence || "low"] >
+            confidenceRank[existing.confidence || "low"];
+          const mergedPump: ExtractedPump = { ...existing };
+          const numericFields = [
+            "openingReading",
+            "closingReading",
+            "openingLitres",
+            "closingLitres",
+            "salesAmount",
+            "salesLitres",
+          ] as const;
+          for (const field of numericFields) {
+            const oldValue = existing[field];
+            const newValue = pump[field];
+            if (oldValue == null) {
+              mergedPump[field] = newValue;
+            } else if (
+              newValue != null &&
+              Math.abs(oldValue - newValue) >
+                (field.toLowerCase().includes("litres") ? 0.001 : 0.01)
+            ) {
+              pumpConflicts.push(
+                `${pump.name} ${field}: photo readings ${oldValue} and ${newValue} disagree; verify against the original images.`,
+              );
+              if (preferNew) mergedPump[field] = newValue;
+            }
+          }
+          mergedPump.confidence =
+            confidenceRank[pump.confidence || "low"] <
+            confidenceRank[existing.confidence || "low"]
+              ? pump.confidence || "low"
+              : existing.confidence || pump.confidence || "low";
+          mergedPump.evidence = [existing.evidence, pump.evidence]
+            .filter(Boolean)
+            .filter((value, index, values) => values.indexOf(value) === index)
+            .join(" | ");
+          pumpRows.set(key, mergedPump);
         }
       }
 
@@ -1032,7 +1431,8 @@ export default function SalesTracking() {
             .map((file) => file.name)
             .join(", ")}.`,
           ...pages.map((page) => page.additionalNotes || "").filter(Boolean),
-          "Review every merged field before applying. Expense rows are retained individually; matching pump rows with identical opening counters are collapsed.",
+          ...pumpConflicts,
+          "Review every merged field before applying. Expense rows are retained individually; pump rows are merged across photos only when a stable meter label and fuel type identify the same nozzle.",
         ].join(" "),
       };
 
@@ -1198,6 +1598,16 @@ export default function SalesTracking() {
     const data = override || editableResult || scanResult;
     if (!data) return { needsReview: false };
 
+    const incompleteExpenses = (data.expenses || []).filter(
+      (expense) => expense.amount == null || !Number.isFinite(expense.amount),
+    );
+    if (incompleteExpenses.length) {
+      toastError(
+        `${incompleteExpenses.length} expense amount(s) are unreadable. Correct them in Review before applying the shift.`,
+      );
+      return { needsReview: true };
+    }
+
     if (data.date) dispatch({ type: "SET_SALES_DATE", payload: data.date });
     if (data.shift) dispatch({ type: "SET_SHIFT", payload: data.shift });
 
@@ -1233,6 +1643,16 @@ export default function SalesTracking() {
       for (const ft of trackedFuelTypes)
         setPumpsForType(ft, merged.working[ft]);
       pumpsNeedingReview = merged.unmatched.length;
+      const configuredMeterCount = trackedFuelTypes.reduce(
+        (count, fuelType) => count + (working[fuelType]?.length || 0),
+        0,
+      );
+      if (merged.matched < configuredMeterCount) {
+        const missingCount = configuredMeterCount - merged.matched;
+        toastError(
+          `Only ${merged.matched} of ${configuredMeterCount} configured pump/nozzle meters were matched. ${missingCount} meter(s) still need a reading or explicit inactive/missing review; do not treat this shift as fully verified.`,
+        );
+      }
       if (merged.unmatched.length) {
         toastError(
           `${merged.unmatched.length} scanned pump reading${merged.unmatched.length === 1 ? "" : "s"} could not be placed: assign a fuel type in Review, then apply again.`,
@@ -1244,7 +1664,7 @@ export default function SalesTracking() {
     if (data.expenses && data.expenses.length > 0) {
       const expenses = data.expenses.map((e: any) => ({
         desc: e.name || e.desc || "Expense",
-        amount: e.amount || 0,
+        amount: Number(e.amount),
       }));
       dispatch({ type: "SET_EXPENSES", payload: expenses });
     }
@@ -1614,6 +2034,14 @@ export default function SalesTracking() {
       return;
     }
     const key = `${state.salesDate}_${state.shift}`;
+    if (selectedPhotos.length) {
+      void saveOriginalShiftPhotos(key, selectedPhotos, photoRotations).catch(
+        () =>
+          toastError(
+            "Shift data was saved, but the original photos could not be stored on this device. Keep the originals and upload them again if you need to re-extract.",
+          ),
+      );
+    }
 
     // Preserve posSales from the existing entry — POS sales (PointOfSale tab)
     // are stored in the same salesHistory[key].posSales sub-object. Without
@@ -1645,7 +2073,8 @@ export default function SalesTracking() {
       posSales: existing.posSales,
       // Preserve imported reconciliation evidence when the operational form is saved.
       reconciliationImport: existing.reconciliationImport,
-      // Store compressed source-photo thumbnails with the shift for History.
+      // Store preview-only thumbnails in history. Original photo blobs are
+      // retained separately in IndexedDB and are the only files used for OCR.
       photoThumbnails: selectedPhotos.length
         ? photoThumbnails
         : existing.photoThumbnails || photoThumbnails,
@@ -2043,7 +2472,7 @@ export default function SalesTracking() {
                       >
                         <img
                           src={photo.dataUrl}
-                          alt={`Saved source photo ${index + 1}`}
+                          alt={`Saved photo preview ${index + 1}`}
                           className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
                         />
                         <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
@@ -2055,18 +2484,40 @@ export default function SalesTracking() {
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        void handleMultipleImageFiles(
-                          photoThumbnails.map(savedThumbnailToFile),
-                        )
-                      }
+                      onClick={() => {
+                        void (async () => {
+                          try {
+                            const originals = await loadOriginalShiftPhotos(
+                              `${state.salesDate}_${state.shift}`,
+                            );
+                            if (!originals.length) {
+                              toastError(
+                                "Only preview thumbnails are available for this saved shift. Upload the original photos to re-extract at full resolution.",
+                              );
+                              return;
+                            }
+                            const prepared = await Promise.all(
+                              originals.map(({ file, rotation }) =>
+                                rotatePhotoFile(file, rotation),
+                              ),
+                            );
+                            await handleMultipleImageFiles(prepared);
+                          } catch (error) {
+                            toastError(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not load the original shift photos.",
+                            );
+                          }
+                        })();
+                      }}
                       className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
                     >
                       Re-extract from saved photos
                     </button>
                     <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Uses compressed history thumbnails. Upload original photos
-                      for the best OCR accuracy.
+                      Preview thumbnails are never used for OCR. Original files
+                      are re-used from this device when available.
                     </span>
                   </div>
                 </div>
@@ -2926,7 +3377,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -2939,7 +3390,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingReading",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
@@ -2952,7 +3403,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "openingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -2965,7 +3416,7 @@ export default function SalesTracking() {
                                 updateEditablePump(
                                   i,
                                   "closingLitres",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-24 px-2 py-1 rounded border text-xs"
@@ -3042,8 +3493,7 @@ export default function SalesTracking() {
                                 onChange={(e) =>
                                   updateEditableField("fuelPricing", {
                                     ...editableResult.fuelPricing,
-                                    [rawType]:
-                                      parseInputNumber(e.target.value) ?? 0,
+                                    [rawType]: parseInputNumber(e.target.value),
                                   })
                                 }
                                 className="w-24 px-2 py-1 rounded border text-xs"
@@ -3085,7 +3535,7 @@ export default function SalesTracking() {
                               onChange={(e) =>
                                 updateTank(
                                   "opening",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"

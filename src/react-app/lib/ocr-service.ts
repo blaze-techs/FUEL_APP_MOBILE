@@ -78,15 +78,10 @@ export async function renderPdfPagesForOcr(
   return pages;
 }
 
-/**
- * Longest side handed to tesseract. Measured on a 1080x2400 sheet photo:
- * upscaling to 4320x9600 (41.5 MP — what this module used to do) produced the
- * SAME text as 1600 px but cost 3.4x the time and 16x the memory. That upscale,
- * run once per pass, is why a single scan took minutes on a phone.
- */
-const OCR_MAX_LONG_SIDE = 1600;
-/** Below this, small print stops being legible, so tiny crops are scaled up. */
-const OCR_MIN_LONG_SIDE = 900;
+/** Keep the uploaded photo's native pixel dimensions for handwriting OCR. */
+function fitForOcr(source: HTMLCanvasElement): HTMLCanvasElement {
+  return source;
+}
 
 /** Decode an image at its own resolution. Never resamples. */
 async function decodeToCanvas(
@@ -133,29 +128,6 @@ async function decodeToCanvas(
     };
     img.src = url;
   });
-}
-
-/** Bring the image into tesseract's sweet spot without ever inflating it. */
-function fitForOcr(source: HTMLCanvasElement): HTMLCanvasElement {
-  const longSide = Math.max(source.width, source.height);
-  if (!longSide) return source;
-  const scale =
-    longSide > OCR_MAX_LONG_SIDE
-      ? OCR_MAX_LONG_SIDE / longSide
-      : longSide < OCR_MIN_LONG_SIDE
-        ? OCR_MIN_LONG_SIDE / longSide
-        : 1;
-  if (scale === 1) return source;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(source.width * scale));
-  canvas.height = Math.max(1, Math.round(source.height * scale));
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return source;
-  ctx.imageSmoothingQuality = "high";
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return canvas;
 }
 
 function countDigits(text: string): number {

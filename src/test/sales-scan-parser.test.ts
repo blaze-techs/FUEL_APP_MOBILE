@@ -30,9 +30,13 @@ Total sales = 82,820.55
 `;
     const r = extractSalesSheetFromText(text);
     expect(r.pumps).toHaveLength(2);
-    expect(r.confidence).toBe("high");
-    expect(r.pumps.map((p) => p.salesAmount)).toEqual([63575.8, 19244.75]);
-    expect(r.pumps[0].salesLitres).toBeCloseTo(287.08, 2);
+    expect(r.confidence).toBe("low");
+    expect(r.pumps.map((p) => p.salesAmount.toFixed(2))).toEqual([
+      "-63575.80",
+      "-19244.75",
+    ]);
+    expect(r.pumps.every((p) => p.confidence === "low")).toBe(true);
+    expect(r.pumps[0].salesLitres).toBeCloseTo(-287.08, 2);
     expect(r.fuelPricing).toEqual({ petrol: 220.08, diesel: 224.95 });
     expect(r.tanks).toEqual([
       { fuelType: "petrol", opening: 458782.5, closing: 458495.42 },
@@ -89,5 +93,19 @@ Total Sales: 180
 `;
     const r = extractSalesSheetFromText(text);
     expect(r.fuelPricing).toEqual({});
+  });
+  it("keeps backward meter deltas negative and lowers confidence", () => {
+    const text = `
+27/09/2026
+65 941 844.05 - 458 782.50
+65 878 268.25 - 458 495.42
+63,575.8
+`;
+    const r = extractSalesSheetFromText(text);
+    expect(r.pumps).toHaveLength(1);
+    expect(r.pumps[0].salesAmount).toBeLessThan(0);
+    expect(r.pumps[0].salesLitres).toBeLessThan(0);
+    expect(r.pumps[0].direction).toBe("decreasing");
+    expect(r.pumps[0].confidence).toBe("low");
   });
 });

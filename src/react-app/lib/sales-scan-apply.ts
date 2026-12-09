@@ -75,8 +75,89 @@ export function mergeScannedPumps({
 
   for (const pump of pumps || []) {
     const explicitType = normalizeFuelType(pump.fuelType || "");
-    const openingKsh = Number(pump.openingReading ?? 0);
-    const openingL = Number(pump.openingLitres ?? 0);
+    const stableScannedId = normaliseId(pump.name);
+    if (continuityLocked && stableScannedId) {
+      const lockedMatches: Array<{ fuelType: string; index: number }> = [];
+      for (const fuelType of fuelTypes) {
+        if (explicitType && fuelType !== explicitType) continue;
+        (next[fuelType] || []).forEach((row, index) => {
+          if (
+            normaliseId(row.id) === stableScannedId ||
+            normaliseId(row.name) === stableScannedId
+          )
+            lockedMatches.push({ fuelType, index });
+        });
+      }
+      if (lockedMatches.length === 1) {
+        const { fuelType, index } = lockedMatches[0];
+        const row = next[fuelType][index];
+        const closingKsh = Number(pump.closingReading);
+        const closingL = Number(pump.closingLitres);
+        if (
+          pump.closingReading == null ||
+          pump.closingLitres == null ||
+          !Number.isFinite(closingKsh) ||
+          !Number.isFinite(closingL)
+        ) {
+          unmatched.push(
+            `${pump.name} (closing KSh or litre reading is missing)`,
+          );
+          continue;
+        }
+        const openingKsh = Number(row.openingKsh);
+        const openingL = Number(row.openingL);
+        if (closingKsh < openingKsh || closingL < openingL) {
+          unmatched.push(
+            `${pump.name} (backward meter counter; correct the source reading before applying)`,
+          );
+          continue;
+        }
+        next[fuelType][index] = {
+          ...row,
+          name: pump.name || row.name,
+          closingKsh,
+          closingL,
+          salesL: closingL - openingL,
+          salesKsh: closingKsh - openingKsh,
+        };
+        matched += 1;
+        continue;
+      }
+      if (lockedMatches.length > 1) {
+        unmatched.push(
+          `${pump.name} (meter ID is ambiguous in the station configuration)`,
+        );
+        continue;
+      }
+    }
+    const rawReadings = [
+      pump.openingReading,
+      pump.closingReading,
+      pump.openingLitres,
+      pump.closingLitres,
+    ];
+    const missing = rawReadings.some(
+      (value) =>
+        value === null ||
+        value === undefined ||
+        !Number.isFinite(Number(value)),
+    );
+    if (missing) {
+      unmatched.push(
+        `${pump.name || "Unlabelled pump"} (one or more of opening/closing KSh/litre readings is missing)`,
+      );
+      continue;
+    }
+    const openingKsh = Number(pump.openingReading);
+    const closingKsh = Number(pump.closingReading);
+    const openingL = Number(pump.openingLitres);
+    const closingL = Number(pump.closingLitres);
+    if (closingKsh < openingKsh || closingL < openingL) {
+      unmatched.push(
+        `${pump.name || "Unlabelled pump"} (backward meter counter; correct the source reading before applying)`,
+      );
+      continue;
+    }
 
     const candidates: Array<{
       fuelType: string;
@@ -103,7 +184,11 @@ export function mergeScannedPumps({
     for (const fuelType of fuelTypes) {
       if (explicitType && fuelType !== explicitType) continue;
       next[fuelType].forEach((row, index) => {
-        if (scannedId && normaliseId(row.id) === scannedId)
+        if (
+          scannedId &&
+          (normaliseId(row.id) === scannedId ||
+            normaliseId(row.name) === scannedId)
+        )
           idMatches.push({ fuelType, index });
       });
     }
@@ -119,9 +204,6 @@ export function mergeScannedPumps({
           : bestMatches.length === 1
             ? { fuelType: bestMatches[0].fuelType, index: bestMatches[0].index }
             : null;
-
-    const closingKsh = Number(pump.closingReading ?? openingKsh);
-    const closingL = Number(pump.closingLitres ?? openingL);
 
     if (match) {
       const row = next[match.fuelType][match.index];
@@ -151,8 +233,19 @@ export function mergeScannedPumps({
       // reading still belongs somewhere rather than throwing mid-scan.
       if (!next[explicitType]) next[explicitType] = [];
       const rows = next[explicitType];
+      const stableId = normaliseId(pump.name);
+      const stableIdAlreadyUsed = stableId
+        ? Object.values(next).some((items) =>
+            items.some((row) => normaliseId(row.id) === stableId),
+          )
+        : false;
       rows.push({
-        id: makeId(code, rows.length + 1),
+        // Keep the photographed meter label as its persistent identity when
+        // possible, so the next shift can match the same physical nozzle.
+        id:
+          stableId && !stableIdAlreadyUsed
+            ? stableId
+            : makeId(code, rows.length + 1),
         name: pump.name || undefined,
         openingKsh,
         closingKsh,

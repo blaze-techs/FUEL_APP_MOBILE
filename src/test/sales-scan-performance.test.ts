@@ -76,17 +76,12 @@ describe("sales scan parser — repeated OCR text", () => {
 });
 
 describe("on-device OCR — cost", () => {
-  /**
-   * The pipeline upscaled every photo 4x per axis (16x the pixels) before OCR
-   * and ran 4 PSM modes over 3 image variants. Measured on a 1080x2400 sheet:
-   * 22.3 s per scan, versus 0.9 s for one normalised pass, with identical text.
-   */
-  it("never inflates the image before recognition", () => {
-    expect(ocrSource).toContain("OCR_MAX_LONG_SIDE");
+  it("preserves native image dimensions instead of resizing OCR input", () => {
     expect(ocrSource).toContain("fitForOcr");
+    expect(ocrSource).toContain("return source;");
+    expect(ocrSource).not.toContain("OCR_MAX_LONG_SIDE");
     expect(ocrSource).not.toMatch(/imageToCanvas\(\s*image\s*,\s*4\s*\)/);
-    // A bare `* 4` upscale of a photo would defeat the cap.
-    expect(ocrSource).not.toMatch(/naturalWidth\s*\*\s*scale\s*\*\s*4/);
+    expect(ocrSource).not.toMatch(/naturalWidth\s*\*\s*scale/);
   });
 
   it("runs one block-segmentation pass, not a PSM x variant matrix", () => {
