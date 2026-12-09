@@ -1941,7 +1941,8 @@ export default function SalesTracking() {
       posSales: existing.posSales,
       // Preserve imported reconciliation evidence when the operational form is saved.
       reconciliationImport: existing.reconciliationImport,
-      // Store compressed source-photo thumbnails with the shift for History.
+      // Store preview-only thumbnails in history. Original photo blobs are
+      // retained separately in IndexedDB and are the only files used for OCR.
       photoThumbnails: selectedPhotos.length
         ? photoThumbnails
         : existing.photoThumbnails || photoThumbnails,
