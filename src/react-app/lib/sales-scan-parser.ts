@@ -695,7 +695,9 @@ function extractTransposedPumps(
 function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
   const headings: Array<{ index: number; number: string; fuel: string }> = [];
   for (let i = 0; i < lines.length; i++) {
-    const match = lines[i].match(/^\s*[_*#-]*\s*(\d{1,2})\s*[.)-]\s*(PETROL|PMS|DIESEL|AGO|KEROSENE|IK|LPG)\b/i);
+    const match = lines[i].match(
+      /^\s*[_*#-]*\s*(\d{1,2})\s*[.)-]\s*(PETROL|PMS|DIESEL|AGO|KEROSENE|IK|LPG)\b/i,
+    );
     if (!match) continue;
     const fuel = normalizeFuelType(match[2]) || match[2].toLowerCase();
     headings.push({ index: i, number: String(Number(match[1])), fuel });
@@ -703,7 +705,11 @@ function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
   const pumps: SalesSheetPump[] = [];
   for (let h = 0; h < headings.length; h++) {
     const current = headings[h];
-    const end = headings[h + 1]?.index ?? lines.findIndex((line, i) => i > current.index && /^\s*[_*]*\s*totals?\b/i.test(line));
+    const end =
+      headings[h + 1]?.index ??
+      lines.findIndex(
+        (line, i) => i > current.index && /^\s*[_*]*\s*totals?\b/i.test(line),
+      );
     const block = lines.slice(current.index, end < 0 ? undefined : end);
     const readPair = (label: RegExp): [number, number] | null => {
       const line = block.find((entry) => label.test(entry));
@@ -719,22 +725,44 @@ function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
     const writtenKshLine = block.find((line) => /Ksh\s*Sales/i.test(line));
     const writtenLitresLine = block.find((line) => /Litres/i.test(line));
     const writtenKsh = writtenKshLine
-      ? numericValuesIncludingZero(writtenKshLine.replace(/.*?Ksh\s*Sales\s*[-:]?/i, ""))[0]
+      ? numericValuesIncludingZero(
+          writtenKshLine.replace(/.*?Ksh\s*Sales\s*[-:]?/i, ""),
+        )[0]
       : undefined;
     const writtenLitres = writtenLitresLine
-      ? numericValuesIncludingZero(writtenLitresLine.replace(/.*?Litres\s*[-:]?/i, ""))[0]
+      ? numericValuesIncludingZero(
+          writtenLitresLine.replace(/.*?Litres\s*[-:]?/i, ""),
+        )[0]
       : undefined;
     const deltaKsh = closingKsh - openingKsh;
     const deltaLitres = closingLitres - openingLitres;
-    const noSale = block.some((line) => /no\s+sale|carried\s+forward/i.test(line));
+    const noSale = block.some((line) =>
+      /no\s+sale|carried\s+forward/i.test(line),
+    );
     // A carried-forward row is valid only when both counters really match.
-    if (noSale && (Math.abs(deltaKsh) > 0.005 || Math.abs(deltaLitres) > 0.005)) continue;
-    const kshAgrees = writtenKsh === undefined || Math.abs(deltaKsh - writtenKsh) <= 0.05;
-    const litresAgrees = writtenLitres === undefined || Math.abs(deltaLitres - writtenLitres) <= 0.05;
+    if (noSale && (Math.abs(deltaKsh) > 0.005 || Math.abs(deltaLitres) > 0.005))
+      continue;
+    const kshAgrees =
+      writtenKsh === undefined || Math.abs(deltaKsh - writtenKsh) <= 0.05;
+    const litresAgrees =
+      writtenLitres === undefined ||
+      Math.abs(deltaLitres - writtenLitres) <= 0.05;
     const confidence: SalesSheetPump["confidence"] =
-      deltaKsh < 0 || deltaLitres < 0 ? "low" : kshAgrees && litresAgrees ? "high" : "medium";
+      deltaKsh < 0 || deltaLitres < 0
+        ? "low"
+        : kshAgrees && litresAgrees
+          ? "high"
+          : "medium";
     pumps.push({
-      ...buildPump(current.number, current.fuel, openingKsh, closingKsh, openingLitres, closingLitres, confidence),
+      ...buildPump(
+        current.number,
+        current.fuel,
+        openingKsh,
+        closingKsh,
+        openingLitres,
+        closingLitres,
+        confidence,
+      ),
       salesAmount: deltaKsh,
       salesLitres: deltaLitres,
     });

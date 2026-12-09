@@ -54,7 +54,8 @@ function sameMeterIdentity(left: unknown, right: unknown): boolean {
   if (!a || !b) return false;
   if (a === b) return true;
   const plainNumber = (value: string) => value.match(/^0*(\d{1,3})$/)?.[1];
-  const suffixNumber = (value: string) => value.match(/(?:^|-)0*(\d{1,3})$/)?.[1];
+  const suffixNumber = (value: string) =>
+    value.match(/(?:^|-)0*(\d{1,3})$/)?.[1];
   const plainA = plainNumber(a);
   const plainB = plainNumber(b);
   return Boolean(

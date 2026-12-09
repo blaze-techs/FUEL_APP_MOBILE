@@ -58,17 +58,24 @@ Totals
     expect(result.shift).toBe("Day");
     expect(result.pumps).toHaveLength(7);
     expect(result.pumps.map(({ name, fuelType }) => [name, fuelType])).toEqual([
-      ["1", "petrol"], ["2", "diesel"], ["3", "diesel"],
-      ["4", "petrol"], ["5", "diesel"], ["6", "petrol"], ["7", "petrol"],
+      ["1", "petrol"],
+      ["2", "diesel"],
+      ["3", "diesel"],
+      ["4", "petrol"],
+      ["5", "diesel"],
+      ["6", "petrol"],
+      ["7", "petrol"],
     ]);
     expect(result.pumps.map((pump) => pump.salesAmount)).toEqual([
-      94021.47, 104763.33, 0, 63125.10, 0, 0, 0,
+      94021.47, 104763.33, 0, 63125.1, 0, 0, 0,
     ]);
     expect(result.pumps.map((pump) => pump.salesLitres)).toEqual([
       401.44, 447.45, 0, 269.48, 0, 0, 0,
     ]);
-    expect(result.totalSales).toBeCloseTo(261909.90, 2);
+    expect(result.totalSales).toBeCloseTo(261909.9, 2);
     expect(result.tillAmount).toBe(132497);
-    expect(result.expenses.reduce((sum, item) => sum + item.amount, 0)).toBeCloseTo(42733.20, 2);
+    expect(
+      result.expenses.reduce((sum, item) => sum + item.amount, 0),
+    ).toBeCloseTo(42733.2, 2);
   });
 });
