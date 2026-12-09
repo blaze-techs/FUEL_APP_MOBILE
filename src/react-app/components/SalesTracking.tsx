@@ -490,28 +490,27 @@ export default function SalesTracking() {
 
     const hasStructuredEvidence = Boolean(
       structured &&
-        ((structured.pumps || []).some((pump) =>
-          [
-            pump.openingReading,
-            pump.openingLitres,
-            pump.closingReading,
-            pump.closingLitres,
-            pump.writtenSalesAmount,
-            pump.writtenSalesLitres,
-          ].some((value) => value !== null && Number.isFinite(value)),
+      ((structured.pumps || []).some((pump) =>
+        [
+          pump.openingReading,
+          pump.openingLitres,
+          pump.closingReading,
+          pump.closingLitres,
+          pump.writtenSalesAmount,
+          pump.writtenSalesLitres,
+        ].some((value) => value !== null && Number.isFinite(value)),
+      ) ||
+        (structured.expenses || []).some(
+          (expense) =>
+            expense.amount !== null && Number.isFinite(expense.amount),
         ) ||
-          (structured.expenses || []).some(
-            (expense) =>
-              expense.amount !== null && Number.isFinite(expense.amount),
-          ) ||
-          (structured.tanks || []).some(
-            (tank) =>
-              tank.opening !== null || tank.closing !== null,
-          ) ||
-          (structured.tillAmounts || []).length > 0 ||
-          structured.tillAmount !== null ||
-          structured.cashAmount !== null ||
-          structured.totalSalesWritten !== null),
+        (structured.tanks || []).some(
+          (tank) => tank.opening !== null || tank.closing !== null,
+        ) ||
+        (structured.tillAmounts || []).length > 0 ||
+        structured.tillAmount !== null ||
+        structured.cashAmount !== null ||
+        structured.totalSalesWritten !== null),
     );
 
     if (!hasStructuredEvidence) {
@@ -557,12 +556,8 @@ export default function SalesTracking() {
           pump.closingLitres === null
         )
           return false;
-        const meterSales = Math.abs(
-          pump.closingReading - pump.openingReading,
-        );
-        const meterLitres = Math.abs(
-          pump.closingLitres - pump.openingLitres,
-        );
+        const meterSales = Math.abs(pump.closingReading - pump.openingReading);
+        const meterLitres = Math.abs(pump.closingLitres - pump.openingLitres);
         return (
           (pump.writtenSalesAmount !== null &&
             Math.abs(meterSales - pump.writtenSalesAmount) >
@@ -717,92 +712,89 @@ export default function SalesTracking() {
       // Prefer the structured vision rows when all four meter counters are
       // actually visible. The text parser remains the independent fallback
       // and validation path; no missing counter is filled with a guessed zero.
-      pumps:
-        structured?.pumps?.some(
-          (pump) =>
-            pump.openingReading !== null &&
-            pump.closingReading !== null &&
-            pump.openingLitres !== null &&
-            pump.closingLitres !== null,
-        )
-          ? structured.pumps
-              .filter(
-                (pump) =>
-                  pump.openingReading !== null &&
-                  pump.closingReading !== null &&
-                  pump.openingLitres !== null &&
-                  pump.closingLitres !== null,
-              )
-              .map((pump, index) => {
-                const meterSales = Math.abs(
-                  pump.closingReading! - pump.openingReading!,
-                );
-                const meterLitres = Math.abs(
-                  pump.closingLitres! - pump.openingLitres!,
-                );
-                return {
-                  name: pump.visiblePumpId || `Pump ${index + 1}`,
-                  fuelType: pump.fuelType || "",
-                  openingReading: pump.openingReading!,
-                  closingReading: pump.closingReading!,
-                  openingLitres: pump.openingLitres!,
-                  closingLitres: pump.closingLitres!,
-                  salesAmount: pump.writtenSalesAmount ?? meterSales,
-                  salesLitres: pump.writtenSalesLitres ?? meterLitres,
-                  confidence:
-                    pump.writtenSalesAmount !== null &&
-                    Math.abs(meterSales - pump.writtenSalesAmount) >
-                      Math.max(1, meterSales * 0.005)
+      pumps: structured?.pumps?.some(
+        (pump) =>
+          pump.openingReading !== null &&
+          pump.closingReading !== null &&
+          pump.openingLitres !== null &&
+          pump.closingLitres !== null,
+      )
+        ? structured.pumps
+            .filter(
+              (pump) =>
+                pump.openingReading !== null &&
+                pump.closingReading !== null &&
+                pump.openingLitres !== null &&
+                pump.closingLitres !== null,
+            )
+            .map((pump, index) => {
+              const meterSales = Math.abs(
+                pump.closingReading! - pump.openingReading!,
+              );
+              const meterLitres = Math.abs(
+                pump.closingLitres! - pump.openingLitres!,
+              );
+              return {
+                name: pump.visiblePumpId || `Pump ${index + 1}`,
+                fuelType: pump.fuelType || "",
+                openingReading: pump.openingReading!,
+                closingReading: pump.closingReading!,
+                openingLitres: pump.openingLitres!,
+                closingLitres: pump.closingLitres!,
+                salesAmount: pump.writtenSalesAmount ?? meterSales,
+                salesLitres: pump.writtenSalesLitres ?? meterLitres,
+                confidence:
+                  pump.writtenSalesAmount !== null &&
+                  Math.abs(meterSales - pump.writtenSalesAmount) >
+                    Math.max(1, meterSales * 0.005)
+                    ? "medium"
+                    : pump.writtenSalesLitres !== null &&
+                        Math.abs(meterLitres - pump.writtenSalesLitres) >
+                          Math.max(0.05, meterLitres * 0.005)
                       ? "medium"
-                      : pump.writtenSalesLitres !== null &&
-                          Math.abs(meterLitres - pump.writtenSalesLitres) >
-                            Math.max(0.05, meterLitres * 0.005)
-                        ? "medium"
-                        : pump.confidence,
-                  evidence: pump.evidence,
-                };
-              })
-          : fields.pumps.map((pump, index) => ({
-              name: pump.name,
-              fuelType: pump.fuelType,
-              openingReading: pump.openingReading,
-              closingReading: pump.closingReading,
-              openingLitres: pump.openingLitres,
-              closingLitres: pump.closingLitres,
-              salesAmount: pump.salesAmount,
-              salesLitres: pump.salesLitres,
-              ...(structured?.pumps[index]
-                ? {
-                    confidence: structured.pumps[index].confidence,
-                    evidence: structured.pumps[index].evidence,
-                  }
-                : {}),
-            })),
-      expenses:
-        structured?.expenses?.some(
-          (expense) =>
-            expense.amount !== null && Number.isFinite(expense.amount),
-        )
-          ? structured.expenses
-              .filter(
-                (expense) =>
-                  expense.amount !== null && Number.isFinite(expense.amount),
-              )
-              .map((expense) => ({
-                name: expense.name,
-                amount: expense.amount!,
-                confidence: expense.confidence,
-                evidence: expense.evidence,
-              }))
-          : fields.expenses.map((expense, index) => ({
-              ...expense,
-              ...(structured?.expenses[index]
-                ? {
-                    confidence: structured.expenses[index].confidence,
-                    evidence: structured.expenses[index].evidence,
-                  }
-                : {}),
-            })),
+                      : pump.confidence,
+                evidence: pump.evidence,
+              };
+            })
+        : fields.pumps.map((pump, index) => ({
+            name: pump.name,
+            fuelType: pump.fuelType,
+            openingReading: pump.openingReading,
+            closingReading: pump.closingReading,
+            openingLitres: pump.openingLitres,
+            closingLitres: pump.closingLitres,
+            salesAmount: pump.salesAmount,
+            salesLitres: pump.salesLitres,
+            ...(structured?.pumps[index]
+              ? {
+                  confidence: structured.pumps[index].confidence,
+                  evidence: structured.pumps[index].evidence,
+                }
+              : {}),
+          })),
+      expenses: structured?.expenses?.some(
+        (expense) => expense.amount !== null && Number.isFinite(expense.amount),
+      )
+        ? structured.expenses
+            .filter(
+              (expense) =>
+                expense.amount !== null && Number.isFinite(expense.amount),
+            )
+            .map((expense) => ({
+              name: expense.name,
+              amount: expense.amount!,
+              confidence: expense.confidence,
+              evidence: expense.evidence,
+            }))
+        : fields.expenses.map((expense, index) => ({
+            ...expense,
+            ...(structured?.expenses[index]
+              ? {
+                  confidence: structured.expenses[index].confidence,
+                  evidence: structured.expenses[index].evidence,
+                }
+              : {}),
+          })),
       totalSales: structured?.totalSalesWritten ?? fields.totalSales,
       tillAmounts: structured?.tillAmounts || [],
       tillAmount: structured?.tillAmounts?.length
