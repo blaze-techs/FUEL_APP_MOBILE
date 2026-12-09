@@ -119,6 +119,8 @@ describe("mergeScannedPumps", () => {
           fuelType: "petrol",
           openingReading: 1000,
           closingReading: 1800,
+          openingLitres: 100,
+          closingLitres: 150,
         },
       ],
       working: { petrol: [row()], diesel: [] },
@@ -139,6 +141,8 @@ describe("mergeScannedPumps", () => {
           fuelType: "petrol",
           openingReading: 999999,
           closingReading: 2000,
+          openingLitres: 999999,
+          closingLitres: 250,
         },
       ],
       working: { petrol: [row()], diesel: [] },
@@ -190,4 +194,49 @@ describe("mergeScannedPumps", () => {
     expect(result.working.kerosene).toHaveLength(1);
     expect(result.working.kerosene[0].salesKsh).toBe(30);
   });
+  it("does not apply a row with missing counter values or invent zero readings", () => {
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "PMS-2",
+          fuelType: "petrol",
+          openingReading: 1000,
+          closingReading: 1500,
+          openingLitres: null,
+          closingLitres: 125,
+        },
+      ],
+      working: { petrol: [], diesel: [] },
+      fuelTypes: ["petrol", "diesel"],
+      makeId,
+    });
+
+    expect(result.created).toBe(0);
+    expect(result.matched).toBe(0);
+    expect(result.working.petrol).toHaveLength(0);
+    expect(result.unmatched[0]).toMatch(/missing/i);
+  });
+
+  it("rejects backward meter counters instead of converting them to positive sales", () => {
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "PMS-3",
+          fuelType: "petrol",
+          openingReading: 2000,
+          closingReading: 1500,
+          openingLitres: 200,
+          closingLitres: 190,
+        },
+      ],
+      working: { petrol: [], diesel: [] },
+      fuelTypes: ["petrol", "diesel"],
+      makeId,
+    });
+
+    expect(result.created).toBe(0);
+    expect(result.unmatched[0]).toMatch(/backward/i);
+    expect(result.working.petrol).toHaveLength(0);
+  });
+
 });
