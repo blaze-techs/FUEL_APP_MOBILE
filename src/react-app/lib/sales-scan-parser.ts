@@ -789,14 +789,19 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     if (!backward) p.salesAmount = written;
     addUniquePump(pumps, p);
     i += 2;
-    if (backward)
+    if (backward) {
       notes.push(
         `A pump totalizer decreases from opening to closing (KSh ${delta.toFixed(2)}, litres ${(cl - ol).toFixed(2)}). The row is retained as invalid and cannot be auto-applied.`,
       );
-    else if (level === "medium")
+      if (magnitudeDiff > 0.05)
+        notes.push(
+          `The written sales amount also differs from the absolute meter KSh delta by ${magnitudeDiff.toFixed(2)}; verify the original readings.`,
+        );
+    } else if (level === "medium") {
       notes.push(
         `One pump sales line differs from its meter KSh delta by ${magnitudeDiff.toFixed(2)}; retained for review and not used for HIGH confidence.`,
       );
+    }
   }
 
   let tillAmount = labelledAmount(text, /(?:till|tll|m-?pesa|mobile\s*money)/i),
