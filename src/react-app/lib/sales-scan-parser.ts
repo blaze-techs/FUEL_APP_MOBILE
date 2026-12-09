@@ -747,11 +747,7 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       written = v[2],
       delta = closing - opening;
     const backward = delta < 0;
-    if (
-      v.length >= 3 &&
-      !backward &&
-      !salesMatchesDelta(delta, written)
-    )
+    if (v.length >= 3 && !backward && !salesMatchesDelta(delta, written))
       continue;
     const p = buildPump(id.id, ft, opening, closing, 0, 0, "medium");
     if (v.length >= 3 && !backward) p.salesAmount = written;
@@ -779,15 +775,7 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       : salesMatchesDelta(delta, written)
         ? "high"
         : "medium";
-    const p = buildPump(
-      `SCAN-${pumps.length + 1}`,
-      "",
-      ok,
-      ck,
-      ol,
-      cl,
-      level,
-    );
+    const p = buildPump(`SCAN-${pumps.length + 1}`, "", ok, ck, ol, cl, level);
     // Never replace a negative meter delta with a positive written amount.
     if (!backward) p.salesAmount = written;
     addUniquePump(pumps, p);
