@@ -339,7 +339,8 @@ export default function ImageCropper({
       setEnhancedImage(enhancedImg);
       setIsEnhancing(false);
     };
-    enhancedImg.src = enhanceCanvas.toDataURL("image/jpeg", 0.95);
+    // Keep the enhancement lossless; it is used as OCR input, not just a preview.
+    enhancedImg.src = enhanceCanvas.toDataURL("image/png");
   }, [image]);
 
   // Pointer events unify mouse, touch and stylus input. Coordinates are
@@ -491,18 +492,18 @@ export default function ImageCropper({
       }
     }
 
+    // Crop/rotate at native pixel dimensions and use lossless PNG output.
     outputCanvas.toBlob(
       (blob) => {
         if (!blob) return;
         onCrop(
-          new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", {
-            type: "image/jpeg",
+          new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {
+            type: "image/png",
             lastModified: Date.now(),
           }),
         );
       },
-      "image/jpeg",
-      0.96,
+      "image/png",
     );
   };
 
