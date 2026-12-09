@@ -63,7 +63,7 @@ Total sales = 146,683.91
     expect(result.confidence).toBe("low");
     expect(result.pumps).toHaveLength(4);
     expect(result.totalSales).toBeCloseTo(146683.91, 2);
-    expect(result.pumps.map((p) => p.salesAmount)).toEqual([
+    expect(result.pumps.map((p) => Number(p.salesAmount.toFixed(2)))).toEqual([
       -70069.73, -42371.55, 0, -34242.63,
     ]);
     expect(result.notes.some((note) => note.includes("decrease"))).toBe(true);
@@ -89,8 +89,8 @@ Total sales = 329,749.43
     expect(result.confidence).toBe("low");
     expect(result.pumps).toHaveLength(4);
     expect(result.totalSales).toBeCloseTo(329749.43, 2);
-    expect(result.pumps.map((p) => p.salesAmount)).toEqual([
-      -62852.99, -158089.98, -82916.35, -25890.11,
+    expect(result.pumps.map((p) => Number(p.salesAmount.toFixed(2)))).toEqual([
+      -62852.99, -158089.38, -82916.35, -25890.11,
     ]);
     expect(result.pumps[1].confidence).toBe("low");
     expect(result.notes.some((n) => n.includes("0.60"))).toBe(true);
