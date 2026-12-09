@@ -686,6 +686,62 @@ function extractTransposedPumps(
   return consumed;
 }
 
+/**
+ * Numbered shift records explicitly identify each physical nozzle and its
+ * fuel type (for example "1. PETROL", "2. DIESEL"). Read Top as the current
+ * closing counter and Bottom as the opening counter. These labels are stable
+ * meter identities across shifts; never infer fuel from row position.
+ */
+function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
+  const headings: Array<{ index: number; number: string; fuel: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^\\s*[_*#-]*\\s*(\\d{1,2})\\s*[.)-]\\s*(PETROL|PMS|DIESEL|AGO|KEROSENE|IK|LPG)\\b/i);
+    if (!match) continue;
+    const fuel = normalizeFuelType(match[2]) || match[2].toLowerCase();
+    headings.push({ index: i, number: String(Number(match[1])), fuel });
+  }
+  const pumps: SalesSheetPump[] = [];
+  for (let h = 0; h < headings.length; h++) {
+    const current = headings[h];
+    const end = headings[h + 1]?.index ?? lines.findIndex((line, i) => i > current.index && /^\\s*[_*]*\\s*totals?\\b/i.test(line));
+    const block = lines.slice(current.index, end < 0 ? undefined : end);
+    const readPair = (label: RegExp): [number, number] | null => {
+      const line = block.find((entry) => label.test(entry));
+      if (!line) return null;
+      const values = numericValuesIncludingZero(line.replace(label, " "));
+      return values.length >= 2 ? [values[0], values[1]] : null;
+    };
+    const top = readPair(/\\btop\\b\\s*[-:]?/i);
+    const bottom = readPair(/\\bbottom\\b\\s*[-:]?/i);
+    if (!top || !bottom) continue;
+    const [closingKsh, closingLitres] = top;
+    const [openingKsh, openingLitres] = bottom;
+    const writtenKshLine = block.find((line) => /Ksh\\s*Sales/i.test(line));
+    const writtenLitresLine = block.find((line) => /Litres/i.test(line));
+    const writtenKsh = writtenKshLine
+      ? numericValuesIncludingZero(writtenKshLine.replace(/.*?Ksh\\s*Sales\\s*[-:]?/i, ""))[0]
+      : undefined;
+    const writtenLitres = writtenLitresLine
+      ? numericValuesIncludingZero(writtenLitresLine.replace(/.*?Litres\\s*[-:]?/i, ""))[0]
+      : undefined;
+    const deltaKsh = closingKsh - openingKsh;
+    const deltaLitres = closingLitres - openingLitres;
+    const noSale = block.some((line) => /no\\s+sale|carried\\s+forward/i.test(line));
+    // A carried-forward row is valid only when both counters really match.
+    if (noSale && (Math.abs(deltaKsh) > 0.005 || Math.abs(deltaLitres) > 0.005)) continue;
+    const kshAgrees = writtenKsh === undefined || Math.abs(deltaKsh - writtenKsh) <= 0.05;
+    const litresAgrees = writtenLitres === undefined || Math.abs(deltaLitres - writtenLitres) <= 0.05;
+    const confidence: SalesSheetPump["confidence"] =
+      deltaKsh < 0 || deltaLitres < 0 ? "low" : kshAgrees && litresAgrees ? "high" : "medium";
+    pumps.push({
+      ...buildPump(current.number, current.fuel, openingKsh, closingKsh, openingLitres, closingLitres, confidence),
+      salesAmount: deltaKsh < 0 ? deltaKsh : (writtenKsh ?? deltaKsh),
+      salesLitres: deltaLitres < 0 ? deltaLitres : (writtenLitres ?? deltaLitres),
+    });
+  }
+  return pumps;
+}
+
 export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   const text = String(rawText || ""),
     notes: string[] = [],
@@ -700,6 +756,10 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   );
   const fuelPricing = extractFuelPricing(lines),
     tanks = extractTanks(lines);
+  // Explicit numbered sections are the authoritative identity map. They
+  // automatically create a dynamic nozzle roster (1..N) from the shift text.
+  const numberedPumps = extractNumberedPumpBlocks(lines);
+  numberedPumps.forEach((pump) => addUniquePump(pumps, pump));
   // Row-per-pump and column-per-pump tables carry the counters in columns,
   // which the id and handwritten passes cannot see. Read them first and mark
   // their lines so nothing is counted twice.
@@ -717,7 +777,11 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   // form's options are Day/Night, so "DAY" would silently not match.
   const shift = sm
     ? sm[1].toLowerCase().replace(/^./, (c) => c.toUpperCase())
-    : undefined;
+    : /\\bnight\\b/i.test(text)
+      ? "Night"
+      : /\\bday\\b/i.test(text)
+        ? "Day"
+        : undefined;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     if (consumed.has(lineIndex)) continue;
