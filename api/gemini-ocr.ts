@@ -71,8 +71,9 @@ const FUEL_SCHEMA = {
           name: { type: "string" },
           amount: { type: ["number", "null"] },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
+          evidence: { type: "string" },
         },
-        required: ["name", "amount", "confidence"],
+        required: ["name", "amount", "confidence", "evidence"],
       },
     },
     tanks: {
