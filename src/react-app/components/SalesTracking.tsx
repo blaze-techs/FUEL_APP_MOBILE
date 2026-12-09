@@ -592,17 +592,16 @@ export default function SalesTracking() {
       tillAmount: structured?.tillAmount ?? fields.tillAmount,
       cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
-      tanks:
-        structured?.tanks?.length
-          ? structured.tanks.map((tank) => ({
-              fuelType: tank.fuelType,
-              opening: tank.opening ?? undefined,
-              closing: tank.closing ?? undefined,
-              confidence: tank.confidence,
-              evidence: tank.evidence,
-              sourcePhoto: file.name,
-            }))
-          : fields.tanks,
+      tanks: structured?.tanks?.length
+        ? structured.tanks.map((tank) => ({
+            fuelType: tank.fuelType,
+            opening: tank.opening ?? undefined,
+            closing: tank.closing ?? undefined,
+            confidence: tank.confidence,
+            evidence: tank.evidence,
+            sourcePhoto: file.name,
+          }))
+        : fields.tanks,
       fieldEvidence,
       otherDetails: fields.otherDetails,
       confidence: structured?.confidence || fields.confidence,
@@ -2485,31 +2484,46 @@ export default function SalesTracking() {
                   Form" to use it. Manual edits take precedence over OCR values.
                 </p>
 
-                {editableResult.fieldEvidence && editableResult.fieldEvidence.length > 0 && (
-                  <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-                    <h4 className="mb-2 text-sm font-semibold">Extracted values and source evidence</h4>
-                    <div className="max-h-64 space-y-2 overflow-y-auto">
-                      {editableResult.fieldEvidence.map((item, index) => (
-                        <div key={`${item.sourcePhoto}-${item.field}-${index}`} className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800">
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold">{item.field}: {formatNumber(Number(item.value), 2)}</p>
-                            <p className="text-gray-500 dark:text-gray-400">Source: {item.sourcePhoto}</p>
-                            <p className="mt-0.5 text-gray-500 dark:text-gray-400">{item.evidence}</p>
+                {editableResult.fieldEvidence &&
+                  editableResult.fieldEvidence.length > 0 && (
+                    <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+                      <h4 className="mb-2 text-sm font-semibold">
+                        Extracted values and source evidence
+                      </h4>
+                      <div className="max-h-64 space-y-2 overflow-y-auto">
+                        {editableResult.fieldEvidence.map((item, index) => (
+                          <div
+                            key={`${item.sourcePhoto}-${item.field}-${index}`}
+                            className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold">
+                                {item.field}:{" "}
+                                {formatNumber(Number(item.value), 2)}
+                              </p>
+                              <p className="text-gray-500 dark:text-gray-400">
+                                Source: {item.sourcePhoto}
+                              </p>
+                              <p className="mt-0.5 text-gray-500 dark:text-gray-400">
+                                {item.evidence}
+                              </p>
+                            </div>
+                            <span
+                              className={`rounded-full px-2 py-1 font-semibold ${
+                                item.confidence === "high"
+                                  ? "bg-green-100 text-green-800"
+                                  : item.confidence === "medium"
+                                    ? "bg-yellow-100 text-yellow-800"
+                                    : "bg-red-100 text-red-800"
+                              }`}
+                            >
+                              {item.confidence} confidence
+                            </span>
                           </div>
-                          <span className={`rounded-full px-2 py-1 font-semibold ${
-                            item.confidence === "high"
-                              ? "bg-green-100 text-green-800"
-                              : item.confidence === "medium"
-                                ? "bg-yellow-100 text-yellow-800"
-                                : "bg-red-100 text-red-800"
-                          }`}>
-                            {item.confidence} confidence
-                          </span>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
                 {/* Editable fields */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
