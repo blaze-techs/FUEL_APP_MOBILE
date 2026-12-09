@@ -209,6 +209,13 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
       ].join(" | "),
     );
   }
+  for (const expense of result.expenses || []) {
+    if (expense.amount === null || !Number.isFinite(expense.amount)) continue;
+    const name = String(expense.name || "Expense")
+      .replace(/[\\r\\n|]/g, " ")
+      .trim();
+    lines.push(`${name || "Expense"}: ${expense.amount}`);
+  }
   for (const tank of result.tanks || []) {
     lines.push(
       `Tank ${tank.fuelType} deepstick opening ${tank.opening ?? ""} closing ${tank.closing ?? ""}`,
