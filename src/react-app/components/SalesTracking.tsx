@@ -310,7 +310,7 @@ export default function SalesTracking() {
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [showCropper, setShowCropper] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [showScanPanel, setShowScanPanel] = useState(false);
+  const [showScanPanel, setShowScanPanel] = useState(true);
   const [textRecord, setTextRecord] = useState("");
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [excelImport, setExcelImport] =
