@@ -130,29 +130,6 @@ async function decodeToCanvas(
   });
 }
 
-/** Bring the image into tesseract's sweet spot without ever inflating it. */
-function fitForOcr(source: HTMLCanvasElement): HTMLCanvasElement {
-  const longSide = Math.max(source.width, source.height);
-  if (!longSide) return source;
-  const scale =
-    longSide > OCR_MAX_LONG_SIDE
-      ? OCR_MAX_LONG_SIDE / longSide
-      : longSide < OCR_MIN_LONG_SIDE
-        ? OCR_MIN_LONG_SIDE / longSide
-        : 1;
-  if (scale === 1) return source;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(source.width * scale));
-  canvas.height = Math.max(1, Math.round(source.height * scale));
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return source;
-  ctx.imageSmoothingQuality = "high";
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return canvas;
-}
-
 function countDigits(text: string): number {
   return (text.match(/\d/g) || []).length;
 }
