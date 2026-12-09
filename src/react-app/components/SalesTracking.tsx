@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useMemo } from "react";
+import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { parseInputNumber } from "@/react-app/utils/inputUtils";
 import {
   KENYA_BASE_PRICES,
@@ -100,6 +100,31 @@ interface ScanResultData {
 }
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
+
+async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
+  const angle = ((degrees % 360) + 360) % 360;
+  if (angle === 0) return file;
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const swap = angle === 90 || angle === 270;
+  const canvas = document.createElement("canvas");
+  canvas.width = swap ? bitmap.height : bitmap.width;
+  canvas.height = swap ? bitmap.width : bitmap.height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Unable to prepare rotated photo for extraction.");
+  }
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate((angle * Math.PI) / 180);
+  context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, file.type === "image/png" ? "image/png" : "image/jpeg", 0.94),
+  );
+  if (!blob) throw new Error("Unable to encode rotated photo.");
+  return new File([blob], file.name, { type: blob.type, lastModified: file.lastModified });
+}
+
 
 function previousShiftHistoryKey(date: string, shift: string): string {
   if (String(shift).toLowerCase() === "night") return `${date}_Day`;
@@ -210,6 +235,15 @@ export default function SalesTracking() {
     "idle",
   );
   const [loadedRecordKey, setLoadedRecordKey] = useState<string | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
+  const [photoRotations, setPhotoRotations] = useState<number[]>([]);
+  const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
+  const [retakePhotoIndex, setRetakePhotoIndex] = useState<number | null>(null);
+  useEffect(() => {
+    const urls = selectedPhotos.map((file) => URL.createObjectURL(file));
+    setPhotoPreviewUrls(urls);
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [selectedPhotos]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
@@ -240,11 +274,23 @@ export default function SalesTracking() {
     setIsDragging(false);
 
     const files = Array.from(e.dataTransfer.files);
-    if (
-      files.length > 1 &&
-      files.every((file) => file.type.startsWith("image/"))
-    ) {
-      void handleMultipleImageFiles(files);
+    if (files.length > 0 && files.every((file) => file.type.startsWith("image/"))) {
+      setSelectedPhotos((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files]
+          : current.map((photo, index) =>
+              index === retakePhotoIndex ? files[0] : photo,
+            ),
+      );
+      setPhotoRotations((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files.map(() => 0)]
+          : current.map((rotation, index) =>
+              index === retakePhotoIndex ? 0 : rotation,
+            ),
+      );
+      setRetakePhotoIndex(null);
+      setShowScanPanel(true);
       return;
     }
     if (files.length > 0) {
@@ -259,8 +305,9 @@ export default function SalesTracking() {
         file.type === "application/pdf"
       ) {
         if (file.type.startsWith("image/")) {
-          setPendingFile(file);
-          setShowCropper(true);
+          setSelectedPhotos((current) => [...current, file]);
+          setPhotoRotations((current) => [...current, 0]);
+          setShowScanPanel(true);
         } else {
           handleScanDocument(file);
         }
@@ -620,7 +667,8 @@ export default function SalesTracking() {
 
     try {
       const pages: ScanResultData[] = [];
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        setScanSuggestion(`Reading Photo ${index + 1}/${files.length}: ${file.name}`);
         pages.push(await extractScanData(file));
       }
 
@@ -679,11 +727,23 @@ export default function SalesTracking() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    if (
-      files.length > 1 &&
-      files.every((file) => file.type.startsWith("image/"))
-    ) {
-      void handleMultipleImageFiles(files);
+    if (files.length > 0 && files.every((file) => file.type.startsWith("image/"))) {
+      setSelectedPhotos((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files]
+          : current.map((photo, index) =>
+              index === retakePhotoIndex ? files[0] : photo,
+            ),
+      );
+      setPhotoRotations((current) =>
+        retakePhotoIndex === null
+          ? [...current, ...files.map(() => 0)]
+          : current.map((rotation, index) =>
+              index === retakePhotoIndex ? 0 : rotation,
+            ),
+      );
+      setRetakePhotoIndex(null);
+      setShowScanPanel(true);
     } else {
       const file = files[0];
       if (file) {
@@ -693,15 +753,31 @@ export default function SalesTracking() {
           /spreadsheetml|ms-excel/i.test(file.type)
         ) {
           void handleExcelWorkbook(file);
-        } else if (file.type.startsWith("image/")) {
-          setPendingFile(file);
-          setShowCropper(true);
         } else {
           handleScanDocument(file);
         }
       }
     }
     e.target.value = "";
+  };
+
+  const extractSelectedPhotos = async () => {
+    if (!selectedPhotos.length) {
+      toastError("Add at least one photo before extracting data.");
+      return;
+    }
+    try {
+      const prepared = await Promise.all(
+        selectedPhotos.map((file, index) =>
+          rotatePhotoFile(file, photoRotations[index] || 0),
+        ),
+      );
+      await handleMultipleImageFiles(prepared);
+    } catch (error: any) {
+      setScanError(error?.message || "Could not prepare the selected photos.");
+      setScanStep("error");
+      setShowScanPanel(true);
+    }
   };
 
   const handleCropComplete = (croppedFile: File) => {
@@ -1488,6 +1564,64 @@ export default function SalesTracking() {
 
         {showScanPanel && (
           <div className="border-t border-gray-200 dark:border-gray-700 p-4">
+            <section aria-label="Photo extraction" className="mb-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-semibold text-gray-900 dark:text-white">Photo extraction</h4>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Add one or multiple pump, deepstick, till or expense photos. Review extracted values before applying them.
+                  </p>
+                </div>
+                <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                  {selectedPhotos.length} photo{selectedPhotos.length === 1 ? "" : "s"} selected
+                </span>
+              </div>
+              {selectedPhotos.length > 0 && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                  {selectedPhotos.map((photo, index) => (
+                    <article key={`${photo.name}-${photo.lastModified}-${index}`} className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
+                      <div className="aspect-[4/5] overflow-hidden bg-gray-100 dark:bg-gray-800">
+                        {photoPreviewUrls[index] && (
+                          <img
+                            src={photoPreviewUrls[index]}
+                            alt={`Selected sales record photo ${index + 1}`}
+                            className="h-full w-full object-contain transition-transform"
+                            style={{ transform: `rotate(${photoRotations[index] || 0}deg)` }}
+                          />
+                        )}
+                      </div>
+                      <div className="space-y-2 p-2">
+                        <p className="truncate text-xs font-medium text-gray-700 dark:text-gray-200" title={photo.name}>
+                          Photo {index + 1}: {photo.name}
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          <button type="button" onClick={() => setPhotoRotations((items) => items.map((value, itemIndex) => itemIndex === index ? (value + 90) % 360 : value))} className="rounded-md border px-2 py-1 text-xs">Rotate</button>
+                          <button type="button" onClick={() => { setRetakePhotoIndex(index); cameraInputRef.current?.click(); }} className="rounded-md border px-2 py-1 text-xs">Retake</button>
+                          <button type="button" onClick={() => { setSelectedPhotos((items) => items.filter((_, itemIndex) => itemIndex !== index)); setPhotoRotations((items) => items.filter((_, itemIndex) => itemIndex !== index)); }} className="rounded-md border border-red-200 px-2 py-1 text-xs text-red-700 dark:border-red-900 dark:text-red-300">Delete</button>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => { setRetakePhotoIndex(null); fileInputRef.current?.click(); }} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600">
+                  <Upload size={16} className="mr-2 inline" /> Add Photos
+                </button>
+                <button type="button" onClick={() => { setRetakePhotoIndex(null); cameraInputRef.current?.click(); }} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600">
+                  <Camera size={16} className="mr-2 inline" /> Take Photo
+                </button>
+                <button type="button" onClick={() => void extractSelectedPhotos()} disabled={!selectedPhotos.length || scanStep === "analyzing"} className="rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-gray-950 disabled:cursor-not-allowed disabled:opacity-50">
+                  {scanStep === "analyzing" ? <Loader2 size={16} className="mr-2 inline animate-spin" /> : <Sparkles size={16} className="mr-2 inline" />}
+                  Extract Data From Photos
+                </button>
+                {selectedPhotos.length > 0 && (
+                  <button type="button" onClick={() => { setSelectedPhotos([]); setPhotoRotations([]); }} className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-600">
+                    Clear Photos
+                  </button>
+                )}
+              </div>
+            </section>
             {/* Step indicator */}
             {scanStep !== "idle" && (
               <div className="flex items-center justify-center gap-2 mb-4">
