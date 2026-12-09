@@ -1364,7 +1364,7 @@ export default function SalesTracking() {
             .join(", ")}.`,
           ...pages.map((page) => page.additionalNotes || "").filter(Boolean),
           ...pumpConflicts,
-          "Review every merged field before applying. Expense rows are retained individually; matching pump rows with identical opening counters are collapsed.",
+          "Review every merged field before applying. Expense rows are retained individually; pump rows are merged across photos only when a stable meter label and fuel type identify the same nozzle.",
         ].join(" "),
       };
 
