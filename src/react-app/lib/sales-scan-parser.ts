@@ -698,8 +698,12 @@ function extractTransposedPumps(
 function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
   const headings: Array<{ index: number; number: string; fuel: string }> = [];
   for (let i = 0; i < lines.length; i++) {
+    // OCR and pasted WhatsApp/Markdown records may retain literal escape
+    // slashes around emphasis markers (for example "\\_1. PETROL\\_").
+    // Treat those as presentation noise while keeping the numbered fuel
+    // heading anchored to the start of a line.
     const match = lines[i].match(
-      /^\s*[_*#-]*\s*(\d{1,2})\s*[.)-]\s*(PETROL|PMS|DIESEL|AGO|KEROSENE|IK|LPG)\b/i,
+      /^\s*(?:\\\\?[_*#-])*\s*(\d{1,2})\s*[.)-]\s*(PETROL|PMS|DIESEL|AGO|KEROSENE|IK|LPG)\b/i,
     );
     if (!match) continue;
     const fuel = normalizeFuelType(match[2]) || match[2].toLowerCase();
