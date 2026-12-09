@@ -31,7 +31,10 @@ Total sales = 82,820.55
     const r = extractSalesSheetFromText(text);
     expect(r.pumps).toHaveLength(2);
     expect(r.confidence).toBe("low");
-    expect(r.pumps.map((p) => p.salesAmount.toFixed(2))).toEqual(["-63575.80", "-19244.75"]);
+    expect(r.pumps.map((p) => p.salesAmount.toFixed(2))).toEqual([
+      "-63575.80",
+      "-19244.75",
+    ]);
     expect(r.pumps.every((p) => p.confidence === "low")).toBe(true);
     expect(r.pumps[0].salesLitres).toBeCloseTo(287.08, 2);
     expect(r.fuelPricing).toEqual({ petrol: 220.08, diesel: 224.95 });
