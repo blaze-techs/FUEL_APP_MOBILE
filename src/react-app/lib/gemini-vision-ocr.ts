@@ -37,6 +37,7 @@ export interface GeminiFuelResult {
     name: string;
     amount: number | null;
     confidence: "high" | "medium" | "low";
+    evidence: string;
   }>;
   tanks: GeminiFuelTank[];
   tillAmount: number | null;
