@@ -154,12 +154,10 @@ async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
   context.rotate((angle * Math.PI) / 180);
   context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
   bitmap.close();
+  // Rotation changes orientation only. Encode losslessly at the original
+  // pixel dimensions so handwriting detail is not softened before OCR.
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(
-      resolve,
-      file.type === "image/png" ? "image/png" : "image/jpeg",
-      0.94,
-    ),
+    canvas.toBlob(resolve, "image/png"),
   );
   if (!blob) throw new Error("Unable to encode rotated photo.");
   return new File([blob], file.name, {
