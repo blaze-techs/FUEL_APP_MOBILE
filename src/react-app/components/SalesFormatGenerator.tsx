@@ -33,6 +33,7 @@ type Props = {
   fuelPrices: Record<string, number>;
   expenses: Expense[];
   till: number;
+  tillBreakdown?: number[];
   petrolDeepstickClosing: number | null;
   dieselDeepstickClosing: number | null;
   previousShiftRecord?: ShiftRecord | null;
@@ -262,6 +263,13 @@ export default function SalesFormatGenerator(props: Props) {
       0,
     );
     const cash = totalSales - Number(props.till || 0) - totalExpenses;
+    const tillLine =
+      props.tillBreakdown && props.tillBreakdown.length > 0
+        ? "Till - " +
+          props.tillBreakdown.map((amount) => money(amount)).join(" + ") +
+          " => " +
+          money(props.till)
+        : "Till - " + money(props.till);
     const allVerified = configured > 0 && verified === configured;
     const previousPetrolDip = readingValue(previous?.pmsTankClosing);
     const previousDieselDip = readingValue(previous?.agoTankClosing);
@@ -318,7 +326,7 @@ export default function SalesFormatGenerator(props: Props) {
         : "Total sales (PARTIAL — verify pump readings)") +
         " - " +
         money(totalSales),
-      "Till - " + money(props.till),
+      tillLine,
       ...props.expenses.map(
         (expense) =>
           (expense.desc || expense.name || "Unlabelled expense") +
@@ -354,7 +362,7 @@ export default function SalesFormatGenerator(props: Props) {
           " - " +
           money(Number(expense.amount || 0)),
       ),
-      "Till - " + money(props.till),
+      tillLine,
       "",
       (allVerified ? "Cash" : "Cash (PARTIAL — verify pump readings)") +
         " - " +
