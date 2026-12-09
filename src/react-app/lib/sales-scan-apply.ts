@@ -121,8 +121,8 @@ export function mergeScannedPumps({
           );
           continue;
         }
-        const openingKsh = Number(row.openingKsh);
-        const openingL = Number(row.openingL);
+        const openingKsh = Number(pump.openingReading);
+        const openingL = Number(pump.openingLitres);
         if (closingKsh < openingKsh || closingL < openingL) {
           unmatched.push(
             `${pump.name} (backward meter counter; correct the source reading before applying)`,
@@ -132,6 +132,8 @@ export function mergeScannedPumps({
         next[fuelType][index] = {
           ...row,
           name: pump.name || row.name,
+          openingKsh,
+          openingL,
           closingKsh,
           closingL,
           salesL: closingL - openingL,
