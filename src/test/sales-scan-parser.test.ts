@@ -90,4 +90,22 @@ Total Sales: 180
     const r = extractSalesSheetFromText(text);
     expect(r.fuelPricing).toEqual({});
   });
+  it("keeps backward meter deltas negative and lowers confidence", () => {
+    const text = `
+Pump PMS-1 Petrol
+Opening KSh 2,000
+Closing KSh 1,500
+Opening Litres 200
+Closing Litres 190
+`;
+    const r = extractSalesSheetFromText(text);
+    const pump = r.pumps[0];
+    expect(pump).toBeDefined();
+    if (!pump) return;
+    expect(pump.salesAmount).toBeLessThan(0);
+    expect(pump.salesLitres).toBeLessThan(0);
+    expect(pump.direction).toBe("decreasing");
+    expect(pump.confidence).toBe("low");
+  });
+
 });
