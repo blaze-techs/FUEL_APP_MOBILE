@@ -11,6 +11,8 @@
  */
 import { normalizeFuelType } from "@/react-app/config/pricing";
 
+const roundMeterDelta = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
 export interface SalesSheetPump {
   name: string;
   fuelType: string;
@@ -183,8 +185,8 @@ function buildPump(
     openingLitres,
     closingLitres,
     // Keep signed deltas: a decreasing totalizer is an error, never positive sales.
-    salesAmount: closingKsh - openingKsh,
-    salesLitres: closingLitres - openingLitres,
+    salesAmount: roundMeterDelta(closingKsh - openingKsh),
+    salesLitres: roundMeterDelta(closingLitres - openingLitres),
     direction:
       closingKsh > openingKsh
         ? "increasing"
@@ -763,8 +765,8 @@ function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
         closingLitres,
         confidence,
       ),
-      salesAmount: deltaKsh,
-      salesLitres: deltaLitres,
+      salesAmount: roundMeterDelta(deltaKsh),
+      salesLitres: roundMeterDelta(deltaLitres),
     });
   }
   return pumps;
