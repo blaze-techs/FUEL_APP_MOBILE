@@ -211,7 +211,11 @@ const SALES_PHOTO_STORE = "shift-photos";
 function openSalesPhotoDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
-      reject(new Error("This browser does not support local original-photo storage."));
+      reject(
+        new Error(
+          "This browser does not support local original-photo storage.",
+        ),
+      );
       return;
     }
     const request = indexedDB.open(SALES_PHOTO_DB, 1);
@@ -222,8 +226,12 @@ function openSalesPhotoDatabase(): Promise<IDBDatabase> {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("Could not open original-photo storage."));
-    request.onblocked = () => reject(new Error("Original-photo storage is blocked by another tab."));
+    request.onerror = () =>
+      reject(
+        request.error || new Error("Could not open original-photo storage."),
+      );
+    request.onblocked = () =>
+      reject(new Error("Original-photo storage is blocked by another tab."));
   });
 }
 
@@ -257,8 +265,15 @@ async function saveOriginalShiftPhotos(
     };
     keys.onerror = () => transaction.abort();
     transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error || new Error("Could not save original shift photos."));
-    transaction.onabort = () => reject(transaction.error || new Error("Original shift-photo save was aborted."));
+    transaction.onerror = () =>
+      reject(
+        transaction.error || new Error("Could not save original shift photos."),
+      );
+    transaction.onabort = () =>
+      reject(
+        transaction.error ||
+          new Error("Original shift-photo save was aborted."),
+      );
   }).finally(() => database.close());
 }
 
@@ -283,7 +298,10 @@ async function loadOriginalShiftPhotos(
         })),
       );
     };
-    request.onerror = () => reject(request.error || new Error("Could not load original shift photos."));
+    request.onerror = () =>
+      reject(
+        request.error || new Error("Could not load original shift photos."),
+      );
     transaction.oncomplete = () => database.close();
     transaction.onerror = () => database.close();
   });
@@ -1339,10 +1357,7 @@ export default function SalesTracking() {
             confidenceRank[existing.confidence || "low"]
               ? pump.confidence || "low"
               : existing.confidence || pump.confidence || "low";
-          mergedPump.evidence = [
-            existing.evidence,
-            pump.evidence,
-          ]
+          mergedPump.evidence = [existing.evidence, pump.evidence]
             .filter(Boolean)
             .filter((value, index, values) => values.indexOf(value) === index)
             .join(" | ");

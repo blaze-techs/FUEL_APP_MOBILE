@@ -297,5 +297,4 @@ describe("mergeScannedPumps", () => {
     expect(result.working.petrol[0].id).toBe("PMS-1-1-abcd");
     expect(result.working.petrol[0].salesKsh).toBe(1000);
   });
-
 });
