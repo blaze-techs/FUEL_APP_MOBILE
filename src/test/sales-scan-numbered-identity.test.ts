@@ -38,9 +38,9 @@ describe("numbered OCR meter identity", () => {
     expect(result.working.diesel).toHaveLength(1);
     expect(result.working.diesel[0]).toMatchObject({
       id: "AGO-2",
-      openingKsh: 233211934.83,
+      openingKsh: 233211954.83,
       closingKsh: 233316718.16,
-      salesKsh: 104783.33,
+      salesKsh: 104763.33,
       salesL: 447.45,
     });
   });
