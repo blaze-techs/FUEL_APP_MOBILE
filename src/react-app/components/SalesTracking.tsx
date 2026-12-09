@@ -706,6 +706,14 @@ export default function SalesTracking() {
       }
     }
 
+    const incompleteStructuredPumps = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading === null ||
+        pump.closingReading === null ||
+        pump.openingLitres === null ||
+        pump.closingLitres === null,
+    ).length;
+
     return {
       rawText: text,
       date: structured?.date || fields.date,
@@ -812,10 +820,12 @@ export default function SalesTracking() {
       // High confidence still requires the deterministic parser's independent
       // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
       confidence:
-        structured?.confidence === "high" &&
-        (structuredMeterMismatch || fields.confidence !== "high")
-          ? "medium"
-          : structured?.confidence || fields.confidence,
+        incompleteStructuredPumps > 0
+          ? "low"
+          : structured?.confidence === "high" &&
+              (structuredMeterMismatch || fields.confidence !== "high")
+            ? "medium"
+            : structured?.confidence || fields.confidence,
       additionalNotes: [
         method === "gemini"
           ? `Read using Gemini Vision from "${file.name}".`
@@ -824,6 +834,9 @@ export default function SalesTracking() {
             : `Read from "${file.name}".`,
         ...fields.notes,
         ...(structured?.notes || []),
+        ...(incompleteStructuredPumps
+          ? [`${incompleteStructuredPumps} detected pump/nozzle row(s) have missing meter values. They are retained for correction and will not be applied until complete.`]
+          : []),
       ].join(" "),
     };
   };
