@@ -51,6 +51,11 @@ import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import {
+  geminiExtractFuelSales,
+  fuelGeminiResultToSalesText,
+  type GeminiFuelResult,
+} from "@/react-app/lib/gemini-vision-ocr";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
 import {
   mergeScannedPumps,
@@ -63,6 +68,14 @@ import {
 } from "@/react-app/lib/shift-reconciliation-workbook";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
+interface ExtractedFieldEvidence {
+  field: string;
+  value: number | string;
+  sourcePhoto: string;
+  confidence: "high" | "medium" | "low";
+  evidence: string;
+}
+
 interface ExtractedPump {
   name: string;
   fuelType: string;
@@ -72,11 +85,15 @@ interface ExtractedPump {
   closingLitres: number;
   salesAmount: number;
   salesLitres: number;
+  confidence?: "high" | "medium" | "low";
+  evidence?: string;
 }
 
 interface ExtractedExpense {
   name: string;
   amount: number;
+  confidence?: "high" | "medium" | "low";
+  evidence?: string;
 }
 
 interface ScanResultData {
@@ -91,7 +108,15 @@ interface ScanResultData {
   tillPayment?: number;
   cashAmount?: number;
   fuelPricing?: Record<string, number>;
-  tanks?: Array<{ fuelType: string; opening?: number; closing?: number }>;
+  tanks?: Array<{
+    fuelType: string;
+    opening?: number;
+    closing?: number;
+    confidence?: "high" | "medium" | "low";
+    evidence?: string;
+    sourcePhoto?: string;
+  }>;
+  fieldEvidence?: ExtractedFieldEvidence[];
   otherDetails?: Array<{ label: string; value: number }>;
   confidence?: string;
   additionalNotes?: string;
@@ -432,25 +457,35 @@ export default function SalesTracking() {
     }
 
     let text = "";
-    let method: "ocr" | "pdf-text" | "none" = "none";
-    if (isImage) {
-      text = await ocrAnyFile(file, {
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-          ),
-      });
-      method = text.trim() ? "ocr" : "none";
-    } else {
-      const res = await extractPdfTextSmart(file, {
-        maxPages: 3,
-        onProgress: (p) =>
-          setScanProgress(
-            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-          ),
-      });
-      text = res.text;
-      method = res.method;
+    let method: "gemini" | "ocr" | "pdf-text" | "none" = "none";
+    let structured: GeminiFuelResult | null = null;
+    setScanProgress(5);
+    try {
+      structured = await geminiExtractFuelSales(file);
+      text = fuelGeminiResultToSalesText(structured);
+      method = "gemini";
+    } catch {
+      // The existing OCR service retains its authenticated Gemini retry and
+      // then falls back to on-device Tesseract when the AI proxy is unavailable.
+      if (isImage) {
+        text = await ocrAnyFile(file, {
+          onProgress: (p) =>
+            setScanProgress(
+              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+            ),
+        });
+        method = text.trim() ? "ocr" : "none";
+      } else {
+        const res = await extractPdfTextSmart(file, {
+          maxPages: 3,
+          onProgress: (p) =>
+            setScanProgress(
+              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+            ),
+        });
+        text = res.text;
+        method = res.method;
+      }
     }
 
     if (!text.trim()) {
@@ -460,33 +495,125 @@ export default function SalesTracking() {
     }
 
     const fields = extractSalesSheetFromText(text);
+    const fieldEvidence: ExtractedFieldEvidence[] = [];
+    if (structured) {
+      structured.pumps.forEach((pump, index) => {
+        const label = pump.visiblePumpId || `Pump ${index + 1}`;
+        const values: Array<[string, number | null]> = [
+          ["Opening Ksh", pump.openingReading],
+          ["Opening Litres", pump.openingLitres],
+          ["Closing Ksh", pump.closingReading],
+          ["Closing Litres", pump.closingLitres],
+          ["Sales Ksh", pump.writtenSalesAmount],
+          ["Sales Litres", pump.writtenSalesLitres],
+        ];
+        for (const [name, value] of values) {
+          if (value !== null)
+            fieldEvidence.push({
+              field: `${label} — ${name}`,
+              value,
+              sourcePhoto: file.name,
+              confidence: pump.confidence,
+              evidence: pump.evidence,
+            });
+        }
+      });
+      structured.expenses.forEach((expense) => {
+        if (expense.amount !== null)
+          fieldEvidence.push({
+            field: `Expense — ${expense.name}`,
+            value: expense.amount,
+            sourcePhoto: file.name,
+            confidence: expense.confidence,
+            evidence: expense.name,
+          });
+      });
+      for (const [field, value] of [
+        ["Total Sales", structured.totalSalesWritten],
+        ["Till", structured.tillAmount],
+        ["Cash", structured.cashAmount],
+      ] as const) {
+        if (value !== null)
+          fieldEvidence.push({
+            field,
+            value,
+            sourcePhoto: file.name,
+            confidence: structured.confidence,
+            evidence: field,
+          });
+      }
+      for (const tank of structured.tanks || []) {
+        for (const [side, value] of [
+          ["Previous / Opening", tank.opening],
+          ["Current / Closing", tank.closing],
+        ] as const) {
+          if (value !== null)
+            fieldEvidence.push({
+              field: `${tank.fuelType} Deepstick — ${side}`,
+              value,
+              sourcePhoto: file.name,
+              confidence: tank.confidence,
+              evidence: tank.evidence,
+            });
+        }
+      }
+    }
+
     return {
       rawText: text,
-      date: fields.date,
-      shift: fields.shift,
-      pumps: fields.pumps.map((p) => ({
-        name: p.name,
-        fuelType: p.fuelType,
-        openingReading: p.openingReading,
-        closingReading: p.closingReading,
-        openingLitres: p.openingLitres,
-        closingLitres: p.closingLitres,
-        salesAmount: p.salesAmount,
-        salesLitres: p.salesLitres,
+      date: structured?.date || fields.date,
+      shift: structured?.shift || fields.shift,
+      pumps: fields.pumps.map((pump, index) => ({
+        name: pump.name,
+        fuelType: pump.fuelType,
+        openingReading: pump.openingReading,
+        closingReading: pump.closingReading,
+        openingLitres: pump.openingLitres,
+        closingLitres: pump.closingLitres,
+        salesAmount: pump.salesAmount,
+        salesLitres: pump.salesLitres,
+        ...(structured?.pumps[index]
+          ? {
+              confidence: structured.pumps[index].confidence,
+              evidence: structured.pumps[index].evidence,
+            }
+          : {}),
       })),
-      expenses: fields.expenses,
-      totalSales: fields.totalSales,
-      tillAmount: fields.tillAmount,
-      cashAmount: fields.cashAmount,
+      expenses: fields.expenses.map((expense, index) => ({
+        ...expense,
+        ...(structured?.expenses[index]
+          ? {
+              confidence: structured.expenses[index].confidence,
+              evidence: structured.expenses[index].name,
+            }
+          : {}),
+      })),
+      totalSales: structured?.totalSalesWritten ?? fields.totalSales,
+      tillAmount: structured?.tillAmount ?? fields.tillAmount,
+      cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
-      tanks: fields.tanks,
+      tanks:
+        structured?.tanks?.length
+          ? structured.tanks.map((tank) => ({
+              fuelType: tank.fuelType,
+              opening: tank.opening ?? undefined,
+              closing: tank.closing ?? undefined,
+              confidence: tank.confidence,
+              evidence: tank.evidence,
+              sourcePhoto: file.name,
+            }))
+          : fields.tanks,
+      fieldEvidence,
       otherDetails: fields.otherDetails,
-      confidence: fields.confidence,
+      confidence: structured?.confidence || fields.confidence,
       additionalNotes: [
-        method === "ocr"
-          ? `Read visually (OCR) from "${file.name}".`
-          : `Read from "${file.name}".`,
+        method === "gemini"
+          ? `Read using Gemini Vision from "${file.name}".`
+          : method === "ocr"
+            ? `Read visually (OCR) from "${file.name}".`
+            : `Read from "${file.name}".`,
         ...fields.notes,
+        ...(structured?.notes || []),
       ].join(" "),
     };
   };
@@ -793,6 +920,7 @@ export default function SalesTracking() {
           ...pages.map((page) => page.fuelPricing || {}),
         ),
         tanks: pages.flatMap((page) => page.tanks || []),
+        fieldEvidence: pages.flatMap((page) => page.fieldEvidence || []),
         otherDetails: pages.flatMap((page) => page.otherDetails || []),
         confidence: pages.every((page) => page.confidence === "high")
           ? "high"
@@ -2354,8 +2482,34 @@ export default function SalesTracking() {
 
                 <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400">
                   Review and edit the extracted data below, then click "Apply to
-                  Form" to use it.
+                  Form" to use it. Manual edits take precedence over OCR values.
                 </p>
+
+                {editableResult.fieldEvidence && editableResult.fieldEvidence.length > 0 && (
+                  <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+                    <h4 className="mb-2 text-sm font-semibold">Extracted values and source evidence</h4>
+                    <div className="max-h-64 space-y-2 overflow-y-auto">
+                      {editableResult.fieldEvidence.map((item, index) => (
+                        <div key={`${item.sourcePhoto}-${item.field}-${index}`} className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold">{item.field}: {formatNumber(Number(item.value), 2)}</p>
+                            <p className="text-gray-500 dark:text-gray-400">Source: {item.sourcePhoto}</p>
+                            <p className="mt-0.5 text-gray-500 dark:text-gray-400">{item.evidence}</p>
+                          </div>
+                          <span className={`rounded-full px-2 py-1 font-semibold ${
+                            item.confidence === "high"
+                              ? "bg-green-100 text-green-800"
+                              : item.confidence === "medium"
+                                ? "bg-yellow-100 text-yellow-800"
+                                : "bg-red-100 text-red-800"
+                          }`}>
+                            {item.confidence} confidence
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Editable fields */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
