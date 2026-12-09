@@ -920,9 +920,8 @@ export default function SalesTracking() {
                 ? pump.closingLitres! - pump.openingLitres!
                 : null;
               const backward =
-                meterSales !== null &&
-                meterLitres !== null &&
-                (meterSales < 0 || meterLitres < 0);
+                (meterSales !== null && meterSales < 0) ||
+                (meterLitres !== null && meterLitres < 0);
               const mismatch =
                 backward ||
                 (meterSales !== null &&
