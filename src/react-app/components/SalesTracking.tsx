@@ -548,6 +548,31 @@ export default function SalesTracking() {
     }
 
     const fields = extractSalesSheetFromText(text);
+    const structuredMeterMismatch = Boolean(
+      structured?.pumps?.some((pump) => {
+        if (
+          pump.openingReading === null ||
+          pump.closingReading === null ||
+          pump.openingLitres === null ||
+          pump.closingLitres === null
+        )
+          return false;
+        const meterSales = Math.abs(
+          pump.closingReading - pump.openingReading,
+        );
+        const meterLitres = Math.abs(
+          pump.closingLitres - pump.openingLitres,
+        );
+        return (
+          (pump.writtenSalesAmount !== null &&
+            Math.abs(meterSales - pump.writtenSalesAmount) >
+              Math.max(1, meterSales * 0.005)) ||
+          (pump.writtenSalesLitres !== null &&
+            Math.abs(meterLitres - pump.writtenSalesLitres) >
+              Math.max(0.05, meterLitres * 0.005))
+        );
+      }),
+    );
     const fieldEvidence: ExtractedFieldEvidence[] = [];
     if (structured) {
       structured.pumps.forEach((pump, index) => {
@@ -724,7 +749,16 @@ export default function SalesTracking() {
                   closingLitres: pump.closingLitres!,
                   salesAmount: pump.writtenSalesAmount ?? meterSales,
                   salesLitres: pump.writtenSalesLitres ?? meterLitres,
-                  confidence: pump.confidence,
+                  confidence:
+                    pump.writtenSalesAmount !== null &&
+                    Math.abs(meterSales - pump.writtenSalesAmount) >
+                      Math.max(1, meterSales * 0.005)
+                      ? "medium"
+                      : pump.writtenSalesLitres !== null &&
+                          Math.abs(meterLitres - pump.writtenSalesLitres) >
+                            Math.max(0.05, meterLitres * 0.005)
+                        ? "medium"
+                        : pump.confidence,
                   evidence: pump.evidence,
                 };
               })
@@ -792,7 +826,8 @@ export default function SalesTracking() {
       // High confidence still requires the deterministic parser's independent
       // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
       confidence:
-        structured && fields.confidence !== "high" && hasStructuredEvidence
+        structuredMeterMismatch ||
+        (structured && fields.confidence !== "high" && hasStructuredEvidence)
           ? "medium"
           : structured?.confidence || fields.confidence,
       additionalNotes: [
