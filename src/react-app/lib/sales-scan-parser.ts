@@ -767,19 +767,35 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     const [ok, ol] = first,
       [ck, cl] = second,
       written = sv[0],
-      delta = Math.abs(ck - ok),
-      diff = Math.abs(delta - written);
-    if (diff > 1) continue;
-    const level: salesSheetPumpConfidence = salesMatchesDelta(delta, written)
-      ? "high"
-      : "medium";
-    const p = buildPump(`SCAN-${pumps.length + 1}`, "", ok, ck, ol, cl, level);
-    p.salesAmount = written;
+      delta = ck - ok,
+      magnitudeDiff = Math.abs(Math.abs(delta) - written),
+      backward = delta < 0 || cl < ol;
+    if (magnitudeDiff > 1 && !backward) continue;
+    const level: salesSheetPumpConfidence = backward
+      ? "low"
+      : salesMatchesDelta(delta, written)
+        ? "high"
+        : "medium";
+    const p = buildPump(
+      `SCAN-${pumps.length + 1}`,
+      "",
+      ok,
+      ck,
+      ol,
+      cl,
+      level,
+    );
+    // Never replace a negative meter delta with a positive written amount.
+    if (!backward) p.salesAmount = written;
     addUniquePump(pumps, p);
     i += 2;
-    if (level === "medium")
+    if (backward)
       notes.push(
-        `One pump sales line differs from its meter KSh delta by ${diff.toFixed(2)}; retained for review and not used for HIGH confidence.`,
+        `A pump totalizer decreases from opening to closing (KSh ${delta.toFixed(2)}, litres ${(cl - ol).toFixed(2)}). The row is retained as invalid and cannot be auto-applied.`,
+      );
+    else if (level === "medium")
+      notes.push(
+        `One pump sales line differs from its meter KSh delta by ${magnitudeDiff.toFixed(2)}; retained for review and not used for HIGH confidence.`,
       );
   }
 
@@ -884,10 +900,11 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
   )
     confidence = "high";
   else if (
-    complete.length > 0 ||
-    totalSales !== undefined ||
-    tillAmount !== undefined ||
-    cashAmount !== undefined
+    !hasBackwardCounters &&
+    (complete.length > 0 ||
+      totalSales !== undefined ||
+      tillAmount !== undefined ||
+      cashAmount !== undefined)
   )
     confidence = "medium";
   if (!complete.length)
