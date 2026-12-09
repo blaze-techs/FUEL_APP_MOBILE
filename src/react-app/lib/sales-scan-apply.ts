@@ -121,14 +121,27 @@ export function mergeScannedPumps({
           );
           continue;
         }
-        const openingKsh = Number(pump.openingReading);
-        const openingL = Number(pump.openingLitres);
-        if (closingKsh < openingKsh || closingL < openingL) {
+        // The previous shift's closing counter is the default opening only
+        // when the new shift record omits its Bottom/opening reading. If the
+        // record supplies an opening, preserve it exactly so continuity
+        // differences remain visible instead of being silently overwritten.
+        const openingKsh =
+          pump.openingReading == null ? Number(row.closingKsh) : Number(pump.openingReading);
+        const openingL =
+          pump.openingLitres == null ? Number(row.closingL) : Number(pump.openingLitres);
+        if (
+          !Number.isFinite(openingKsh) ||
+          !Number.isFinite(openingL) ||
+          closingKsh < openingKsh ||
+          closingL < openingL
+        ) {
           unmatched.push(
-            `${pump.name} (backward meter counter; correct the source reading before applying)`,
+            `${pump.name} (missing or backward meter counter; correct the source reading before applying)`,
           );
           continue;
         }
+        const salesKsh = Math.round((closingKsh - openingKsh + Number.EPSILON) * 100) / 100;
+        const salesL = Math.round((closingL - openingL + Number.EPSILON) * 100) / 100;
         next[fuelType][index] = {
           ...row,
           name: pump.name || row.name,
@@ -136,8 +149,8 @@ export function mergeScannedPumps({
           openingL,
           closingKsh,
           closingL,
-          salesL: closingL - openingL,
-          salesKsh: closingKsh - openingKsh,
+          salesL,
+          salesKsh,
         };
         matched += 1;
         continue;
@@ -227,10 +240,10 @@ export function mergeScannedPumps({
     if (match) {
       const row = next[match.fuelType][match.index];
       const appliedOpeningKsh = continuityLocked
-        ? Number(row.openingKsh || 0)
+        ? Number(row.closingKsh || 0)
         : openingKsh;
       const appliedOpeningL = continuityLocked
-        ? Number(row.openingL || 0)
+        ? Number(row.closingL || 0)
         : openingL;
       next[match.fuelType][match.index] = {
         ...row,
@@ -239,8 +252,8 @@ export function mergeScannedPumps({
         closingKsh,
         openingL: appliedOpeningL,
         closingL,
-        salesL: closingL - appliedOpeningL,
-        salesKsh: closingKsh - appliedOpeningKsh,
+        salesL: Math.round((closingL - appliedOpeningL + Number.EPSILON) * 100) / 100,
+        salesKsh: Math.round((closingKsh - appliedOpeningKsh + Number.EPSILON) * 100) / 100,
       };
       matched += 1;
       continue;
