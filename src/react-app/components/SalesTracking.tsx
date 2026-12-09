@@ -541,7 +541,7 @@ export default function SalesTracking() {
       }
     }
 
-    if (!text.trim()) {
+    if (!text.trim() && !hasStructuredEvidence) {
       return manualTemplate(
         `No readable text found in "${file.name}" — please enter pump readings manually.`,
       );
