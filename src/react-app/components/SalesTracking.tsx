@@ -1780,13 +1780,15 @@ export default function SalesTracking() {
         aria-label="Sales Record Tracking sections"
         className="sticky top-0 z-20 flex gap-1 overflow-x-auto rounded-xl border border-gray-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95"
       >
-        {([
-          ["photos", "sales-record-photos", "📷 Photos"],
-          ["sales", "sales-record-sales", "Sales"],
-          ["pump", "sales-record-pumps", "Pump Reading"],
-          ["combined", "sales-record-combined", "Combined"],
-          ["history", "sales-record-history", "History"],
-        ] as const).map(([key, target, label]) => (
+        {(
+          [
+            ["photos", "sales-record-photos", "📷 Photos"],
+            ["sales", "sales-record-sales", "Sales"],
+            ["pump", "sales-record-pumps", "Pump Reading"],
+            ["combined", "sales-record-combined", "Combined"],
+            ["history", "sales-record-history", "History"],
+          ] as const
+        ).map(([key, target, label]) => (
           <button
             key={key}
             type="button"
@@ -1820,7 +1822,10 @@ export default function SalesTracking() {
       )}
 
       {/* Scan & Upload Panel - Collapsible */}
-      <div id="sales-record-photos" className="card scroll-mt-24 overflow-hidden">
+      <div
+        id="sales-record-photos"
+        className="card scroll-mt-24 overflow-hidden"
+      >
         <button
           onClick={() => setShowScanPanel(!showScanPanel)}
           className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-white dark:bg-gray-800/50 transition-colors"
@@ -3155,21 +3160,21 @@ export default function SalesTracking() {
 
       <div id="sales-record-combined" className="scroll-mt-24">
         <SalesFormatGenerator
-        date={state.salesDate}
-        shift={state.shift}
-        pumpsByFuelType={Object.fromEntries(
-          trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
-        )}
-        fuelPrices={Object.fromEntries(
-          trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
-        )}
-        expenses={state.expenses || []}
-        till={state.tillPayment || 0}
-        petrolDeepstickClosing={state.pmsTankClosing || 0}
-        dieselDeepstickClosing={state.agoTankClosing || 0}
-        previousShiftRecord={continuitySourceRecord || null}
-        previousShiftLabel={continuitySourceKey.replace("_", " — ")}
-        currencySymbol={currencySymbol}
+          date={state.salesDate}
+          shift={state.shift}
+          pumpsByFuelType={Object.fromEntries(
+            trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
+          )}
+          fuelPrices={Object.fromEntries(
+            trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
+          )}
+          expenses={state.expenses || []}
+          till={state.tillPayment || 0}
+          petrolDeepstickClosing={state.pmsTankClosing || 0}
+          dieselDeepstickClosing={state.agoTankClosing || 0}
+          previousShiftRecord={continuitySourceRecord || null}
+          previousShiftLabel={continuitySourceKey.replace("_", " — ")}
+          currencySymbol={currencySymbol}
         />
       </div>
 
