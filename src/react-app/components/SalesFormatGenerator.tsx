@@ -66,7 +66,9 @@ const dateLabel = (iso: string) => {
   const suffix =
     dayNumber % 100 >= 11 && dayNumber % 100 <= 13
       ? "th"
-      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[dayNumber % 10] || "th";
+      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          dayNumber % 10
+        ] || "th";
   const monthName = new Date(
     Date.UTC(Number(year), Number(month) - 1, 1),
   ).toLocaleString("en", { month: "long", timeZone: "UTC" });
@@ -76,8 +78,7 @@ const dateLabel = (iso: string) => {
 const titleCase = (value: string) =>
   value.replace(/\b\w/g, (letter) => letter.toUpperCase());
 
-const signed = (amount: number) =>
-  (amount >= 0 ? "+" : "") + money(amount);
+const signed = (amount: number) => (amount >= 0 ? "+" : "") + money(amount);
 
 const previousPumpsForFuel = (
   record: ShiftRecord | null | undefined,
@@ -110,7 +111,11 @@ export default function SalesFormatGenerator(props: Props) {
       let verified = 0;
       let continuous = 0;
       const lines = [
-        "\n_" + titleCase(fuel) + " — " + currentRows.length + " configured pump/nozzle meter(s)_",
+        "\n_" +
+          titleCase(fuel) +
+          " — " +
+          currentRows.length +
+          " configured pump/nozzle meter(s)_",
       ];
 
       for (const pump of currentRows) {
@@ -200,7 +205,9 @@ export default function SalesFormatGenerator(props: Props) {
           ? rawMeterName
           : "Pump " + rawMeterName;
         const fuelLabel = titleCase(fuel);
-        const heading = meterName.toLowerCase().endsWith(fuelLabel.toLowerCase())
+        const heading = meterName
+          .toLowerCase()
+          .endsWith(fuelLabel.toLowerCase())
           ? meterName
           : meterName + " " + fuelLabel;
 
@@ -247,10 +254,7 @@ export default function SalesFormatGenerator(props: Props) {
     });
 
     const totalSales = summaries.reduce((sum, row) => sum + row.fuelKsh, 0);
-    const totalLitres = summaries.reduce(
-      (sum, row) => sum + row.fuelLitres,
-      0,
-    );
+    const totalLitres = summaries.reduce((sum, row) => sum + row.fuelLitres, 0);
     const configured = summaries.reduce((sum, row) => sum + row.configured, 0);
     const verified = summaries.reduce((sum, row) => sum + row.verified, 0);
     const totalExpenses = props.expenses.reduce(
@@ -380,9 +384,13 @@ export default function SalesFormatGenerator(props: Props) {
       "",
       "Previous - " + props.previousShiftLabel + ":",
       "- Petrol - " +
-        (previousPetrolDip === null ? "UNAVAILABLE" : number(previousPetrolDip)),
+        (previousPetrolDip === null
+          ? "UNAVAILABLE"
+          : number(previousPetrolDip)),
       "- Diesel - " +
-        (previousDieselDip === null ? "UNAVAILABLE" : number(previousDieselDip)),
+        (previousDieselDip === null
+          ? "UNAVAILABLE"
+          : number(previousDieselDip)),
       "",
       "Current - " + dateLabel(props.date) + " " + props.shift + " Closing:",
       "- Petrol - " +
@@ -435,12 +443,16 @@ export default function SalesFormatGenerator(props: Props) {
       ...(previousPetrolDip !== null &&
       currentPetrolDip !== null &&
       currentPetrolDip > previousPetrolDip
-        ? ["WARNING: Petrol current deepstick is higher than the previous closing level."]
+        ? [
+            "WARNING: Petrol current deepstick is higher than the previous closing level.",
+          ]
         : []),
       ...(previousDieselDip !== null &&
       currentDieselDip !== null &&
       currentDieselDip > previousDieselDip
-        ? ["WARNING: Diesel current deepstick is higher than the previous closing level."]
+        ? [
+            "WARNING: Diesel current deepstick is higher than the previous closing level.",
+          ]
         : []),
     ];
 
