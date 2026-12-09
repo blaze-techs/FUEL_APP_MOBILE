@@ -194,6 +194,17 @@ async function createShiftPhotoThumbnail(
   };
 }
 
+function savedThumbnailToFile(photo: SavedShiftPhotoThumbnail): File {
+  const [header, encoded] = photo.dataUrl.split(",");
+  const mime = header.match(/data:([^;]+)/)?.[1] || "image/jpeg";
+  const binary = atob(encoded || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new File([bytes], photo.name, { type: mime });
+}
+
 function previousShiftHistoryKey(date: string, shift: string): string {
   if (String(shift).toLowerCase() === "night") return `${date}_Day`;
   const d = new Date(`${date}T00:00:00`);
@@ -1914,6 +1925,22 @@ export default function SalesTracking() {
                         </p>
                       </div>
                     ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleMultipleImageFiles(
+                          photoThumbnails.map(savedThumbnailToFile),
+                        )
+                      }
+                      className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
+                    >
+                      Re-extract from saved photos
+                    </button>
+                    <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                      Uses compressed history thumbnails. Upload original photos for the best OCR accuracy.
+                    </span>
                   </div>
                 </div>
               )}
