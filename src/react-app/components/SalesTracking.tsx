@@ -2688,7 +2688,7 @@ export default function SalesTracking() {
                     </select>
                   </div>
                   <div className="form-group">
-                    <label className="text-xs">Till/M-Pesa</label>
+                    <label className="text-xs">Till/M-Pesa total</label>
                     <input
                       type="number"
                       value={editableResult.tillAmount ?? ""}
@@ -2701,6 +2701,60 @@ export default function SalesTracking() {
                       className="text-sm"
                       placeholder="0"
                     />
+                  </div>
+                  {(editableResult.tillAmounts || []).map((amount, index) => (
+                    <div className="form-group" key={`till-${index}`}>
+                      <label className="text-xs">Till {index + 1}</label>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          value={amount}
+                          onChange={(e) =>
+                            updateEditableTillAmount(
+                              index,
+                              parseInputNumber(e.target.value) ?? 0,
+                            )
+                          }
+                          className="text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tillAmounts = (editableResult.tillAmounts || []).filter(
+                              (_, itemIndex) => itemIndex !== index,
+                            );
+                            updateEditableField(
+                              "tillAmounts",
+                              tillAmounts,
+                            );
+                            updateEditableField(
+                              "tillAmount",
+                              tillAmounts.reduce((sum, value) => sum + value, 0),
+                            );
+                          }}
+                          className="rounded border px-2 text-xs text-red-600"
+                          aria-label={`Remove Till ${index + 1}`}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="col-span-full">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const tillAmounts = [...(editableResult.tillAmounts || []), 0];
+                        setEditableResult({
+                          ...editableResult,
+                          tillAmounts,
+                          tillAmount: tillAmounts.reduce((sum, value) => sum + value, 0),
+                        });
+                      }}
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                    >
+                      + Add Till Amount
+                    </button>
                   </div>
                   <div className="form-group">
                     <label className="text-xs">Cash</label>
