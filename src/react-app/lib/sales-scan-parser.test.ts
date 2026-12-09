@@ -21,25 +21,27 @@ Total sales = 82,820.55
     const result = extractSalesSheetFromText(input);
     expect(result.date).toBe("2026-09-27");
     expect(result.pumps).toHaveLength(2);
-    expect(result.confidence).toBe("high");
+    expect(result.confidence).toBe("low");
     expect(result.pumps[0].openingReading).toBeCloseTo(65941844.05, 2);
     expect(result.pumps[0].closingReading).toBeCloseTo(65878268.25, 2);
     expect(result.pumps[0].openingLitres).toBeCloseTo(458782.5, 2);
     expect(result.pumps[0].closingLitres).toBeCloseTo(458495.42, 2);
-    expect(result.pumps[0].salesAmount).toBeCloseTo(63575.8, 2);
-    expect(result.pumps[0].salesLitres).toBeCloseTo(287.08, 2);
+    expect(result.pumps[0].salesAmount).toBeCloseTo(-63575.8, 2);
+    expect(result.pumps[0].salesLitres).toBeCloseTo(-287.08, 2);
+    expect(result.pumps[0].direction).toBe("decreasing");
     expect(result.pumps[1].openingReading).toBeCloseTo(225490326.37, 2);
     expect(result.pumps[1].closingReading).toBeCloseTo(225471081.62, 2);
     expect(result.pumps[1].openingLitres).toBeCloseTo(1616974.43, 2);
     expect(result.pumps[1].closingLitres).toBeCloseTo(1616885.92, 2);
-    expect(result.pumps[1].salesAmount).toBeCloseTo(19244.75, 2);
-    expect(result.pumps[1].salesLitres).toBeCloseTo(88.51, 2);
+    expect(result.pumps[1].salesAmount).toBeCloseTo(-19244.75, 2);
+    expect(result.pumps[1].salesLitres).toBeCloseTo(-88.51, 2);
+    expect(result.pumps[1].direction).toBe("decreasing");
     expect(result.totalSales).toBeCloseTo(82820.55, 2);
     expect(result.tillAmount).toBe(55970);
     expect(result.cashAmount).toBe(24501);
   });
 
-  it("recognizes the supplied four-pump page as HIGH confidence even when the header/date is cropped", () => {
+  it("retains all four backward-counter rows as low-confidence and invalid", () => {
     const input = `
 65 021 771.32 - 458 624.82
 64 951 701.59 - 454 308.42
@@ -56,12 +58,13 @@ Total sales = 82,820.55
 Total sales = 146,683.91
 `;
     const result = extractSalesSheetFromText(input);
-    expect(result.confidence).toBe("high");
+    expect(result.confidence).toBe("low");
     expect(result.pumps).toHaveLength(4);
     expect(result.totalSales).toBeCloseTo(146683.91, 2);
     expect(result.pumps.map((p) => p.salesAmount)).toEqual([
-      70069.73, 42371.55, 0, 34242.63,
+      -70069.73, -42371.55, 0, -34242.63,
     ]);
+    expect(result.notes.some((note) => note.includes("decrease"))).toBe(true);
   });
 
   it("retains a near-matching pump instead of dropping it, but correctly prevents HIGH confidence", () => {
@@ -81,13 +84,13 @@ Total sales = 146,683.91
 Total sales = 329,749.43
 `;
     const result = extractSalesSheetFromText(input);
-    expect(result.confidence).toBe("medium");
+    expect(result.confidence).toBe("low");
     expect(result.pumps).toHaveLength(4);
     expect(result.totalSales).toBeCloseTo(329749.43, 2);
     expect(result.pumps.map((p) => p.salesAmount)).toEqual([
-      62852.99, 158089.98, 82916.35, 25890.11,
+      -62852.99, -158089.98, -82916.35, -25890.11,
     ]);
-    expect(result.pumps[1].confidence).toBe("medium");
+    expect(result.pumps[1].confidence).toBe("low");
     expect(result.notes.some((n) => n.includes("0.60"))).toBe(true);
   });
 
