@@ -922,7 +922,7 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       continue;
     }
     if (
-      /^(supplier|supplies|generator|expense|lunch|transport|electricity|water|maintenance|fuel|labou?r|salary|airtime|bank|deposit|boss|home\s+security|amref|kcb)\b/i.test(
+      /^(supplier|supplies|generator|expense|lunch|transport|electricity|water|maintenance|fuel|labou?r|salary|airtime|bank|deposit|boss|home|amref|kcb)\b/i.test(
         label,
       )
     )
