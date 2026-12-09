@@ -1883,6 +1883,14 @@ export default function SalesTracking() {
       return;
     }
     const key = `${state.salesDate}_${state.shift}`;
+    if (selectedPhotos.length) {
+      void saveOriginalShiftPhotos(key, selectedPhotos, photoRotations).catch(
+        () =>
+          toastError(
+            "Shift data was saved, but the original photos could not be stored on this device. Keep the originals and upload them again if you need to re-extract.",
+          ),
+      );
+    }
 
     // Preserve posSales from the existing entry — POS sales (PointOfSale tab)
     // are stored in the same salesHistory[key].posSales sub-object. Without
@@ -2312,7 +2320,7 @@ export default function SalesTracking() {
                       >
                         <img
                           src={photo.dataUrl}
-                          alt={`Saved source photo ${index + 1}`}
+                          alt={`Saved photo preview ${index + 1}`}
                           className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
                         />
                         <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
@@ -2324,18 +2332,40 @@ export default function SalesTracking() {
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        void handleMultipleImageFiles(
-                          photoThumbnails.map(savedThumbnailToFile),
-                        )
-                      }
+                      onClick={() => {
+                        void (async () => {
+                          try {
+                            const originals = await loadOriginalShiftPhotos(
+                              `${state.salesDate}_${state.shift}`,
+                            );
+                            if (!originals.length) {
+                              toastError(
+                                "Only preview thumbnails are available for this saved shift. Upload the original photos to re-extract at full resolution.",
+                              );
+                              return;
+                            }
+                            const prepared = await Promise.all(
+                              originals.map(({ file, rotation }) =>
+                                rotatePhotoFile(file, rotation),
+                              ),
+                            );
+                            await handleMultipleImageFiles(prepared);
+                          } catch (error) {
+                            toastError(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not load the original shift photos.",
+                            );
+                          }
+                        })();
+                      }}
                       className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
                     >
                       Re-extract from saved photos
                     </button>
                     <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Uses compressed history thumbnails. Upload original photos
-                      for the best OCR accuracy.
+                      Preview thumbnails are never used for OCR. Original files
+                      are re-used from this device when available.
                     </span>
                   </div>
                 </div>
