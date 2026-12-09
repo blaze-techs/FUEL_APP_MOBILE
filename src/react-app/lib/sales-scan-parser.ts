@@ -735,8 +735,8 @@ function extractNumberedPumpBlocks(lines: string[]): SalesSheetPump[] {
       deltaKsh < 0 || deltaLitres < 0 ? "low" : kshAgrees && litresAgrees ? "high" : "medium";
     pumps.push({
       ...buildPump(current.number, current.fuel, openingKsh, closingKsh, openingLitres, closingLitres, confidence),
-      salesAmount: deltaKsh < 0 ? deltaKsh : (writtenKsh ?? deltaKsh),
-      salesLitres: deltaLitres < 0 ? deltaLitres : (writtenLitres ?? deltaLitres),
+      salesAmount: deltaKsh,
+      salesLitres: deltaLitres,
     });
   }
   return pumps;
