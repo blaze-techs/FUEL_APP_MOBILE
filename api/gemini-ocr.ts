@@ -75,6 +75,20 @@ const FUEL_SCHEMA = {
         required: ["name", "amount", "confidence"],
       },
     },
+    tanks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          fuelType: { type: "string" },
+          opening: { type: ["number", "null"] },
+          closing: { type: ["number", "null"] },
+          confidence: { type: "string", enum: ["high", "medium", "low"] },
+          evidence: { type: "string" },
+        },
+        required: ["fuelType", "opening", "closing", "confidence", "evidence"],
+      },
+    },
     tillAmount: { type: ["number", "null"] },
     cashAmount: { type: ["number", "null"] },
     totalSalesWritten: { type: ["number", "null"] },
@@ -86,6 +100,7 @@ const FUEL_SCHEMA = {
     "confidence",
     "pumps",
     "expenses",
+    "tanks",
     "tillAmount",
     "cashAmount",
     "totalSalesWritten",
@@ -201,7 +216,7 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     };
   return {
     schema: FUEL_SCHEMA,
-    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the ENTIRE supplied handwritten or printed fuel sales sheet. Read every number from the document itself; never guess from row order, common prices or prior examples. A pump block normally contains opening KSh totalizer, opening litres, closing KSh totalizer, closing litres and possibly handwritten sales. Preserve every visible number exactly. Calculate meter deltas internally and compare with written sales. If unclear, return null instead of inventing a digit. Do not create absent pumps. Only return fuel type or pump ID when explicitly visible or uniquely supported by context. A page with any unresolved arithmetic discrepancy must not be high confidence. Missing date/shift may be medium confidence. Never silently correct handwritten values; report discrepancies in notes. Return ONLY JSON. Context: ${ctx}`,
+    text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the ENTIRE supplied handwritten or printed fuel sales sheet. Read every number from the document itself; never guess from row order, common prices or prior examples. A pump block normally contains opening KSh totalizer, opening litres, closing KSh totalizer, closing litres and possibly handwritten sales. Preserve every visible number exactly. Calculate meter deltas internally and compare with written sales. If unclear, return null instead of inventing a digit. Do not create absent pumps. Only return fuel type or pump ID when explicitly visible or uniquely supported by context. Also inspect the entire page for deepstick/tank readings: identify Petrol/Diesel (and any other explicitly labelled fuel), preserve previous/opening and current/closing levels only when the labels or layout support that meaning, and return null for an absent side. Do not treat pump litres as tank dips. For every pump, expense and tank reading include the literal visible evidence and a confidence rating. Extract till total, cash and written total sales only when visibly labelled. A page with any unresolved arithmetic discrepancy must not be high confidence. Missing date/shift may be medium confidence. Never silently correct handwritten values; report discrepancies in notes. Return ONLY JSON. Context: ${ctx}`,
   };
 }
 
