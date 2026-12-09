@@ -642,12 +642,17 @@ export default function SalesTracking() {
             expense.amount !== null && Number.isFinite(expense.amount),
         ) ||
         (structured.tanks || []).some(
-          (tank) => tank.opening !== null || tank.closing !== null,
+          (tank) =>
+            (tank.opening != null && Number.isFinite(tank.opening)) ||
+            (tank.closing != null && Number.isFinite(tank.closing)),
         ) ||
         (structured.tillAmounts || []).length > 0 ||
-        structured.tillAmount !== null ||
-        structured.cashAmount !== null ||
-        structured.totalSalesWritten !== null),
+        (structured.tillAmount != null &&
+          Number.isFinite(structured.tillAmount)) ||
+        (structured.cashAmount != null &&
+          Number.isFinite(structured.cashAmount)) ||
+        (structured.totalSalesWritten != null &&
+          Number.isFinite(structured.totalSalesWritten))),
     );
 
     const hasCompleteStructuredPump = Boolean(
@@ -744,7 +749,7 @@ export default function SalesTracking() {
           ["Sales Litres", pump.writtenSalesLitres],
         ];
         for (const [name, value] of values) {
-          if (value !== null)
+          if (value != null && Number.isFinite(value))
             fieldEvidence.push({
               field: `${label} — ${name}`,
               value,
@@ -755,7 +760,7 @@ export default function SalesTracking() {
         }
       });
       structured.expenses.forEach((expense) => {
-        if (expense.amount !== null)
+        if (expense.amount != null && Number.isFinite(expense.amount))
           fieldEvidence.push({
             field: `Expense — ${expense.name}`,
             value: expense.amount,
