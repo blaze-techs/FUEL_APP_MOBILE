@@ -39,6 +39,7 @@ describe("mergeScannedPumps", () => {
     expect(result.unmatched).toEqual([]);
     expect(result.working.petrol).toHaveLength(1);
     expect(result.working.petrol[0]).toMatchObject({
+      id: "1",
       name: "1",
       openingKsh: 1234567,
       closingKsh: 1240000,
@@ -237,6 +238,36 @@ describe("mergeScannedPumps", () => {
     expect(result.created).toBe(0);
     expect(result.unmatched[0]).toMatch(/backward/i);
     expect(result.working.petrol).toHaveLength(0);
+  });
+
+  it("sources missing opening counters from the locked prior shift by stable meter ID", () => {
+    const result = mergeScannedPumps({
+      pumps: [
+        {
+          name: "PMS-1",
+          fuelType: "petrol",
+          openingReading: null,
+          closingReading: 2000,
+          openingLitres: null,
+          closingLitres: 150,
+        },
+      ],
+      working: { petrol: [row()], diesel: [] },
+      fuelTypes: ["petrol", "diesel"],
+      continuityLocked: true,
+      makeId,
+    });
+
+    expect(result.matched).toBe(1);
+    expect(result.unmatched).toEqual([]);
+    expect(result.working.petrol[0]).toMatchObject({
+      openingKsh: 1000,
+      closingKsh: 2000,
+      openingL: 100,
+      closingL: 150,
+      salesKsh: 1000,
+      salesL: 50,
+    });
   });
 
 });
