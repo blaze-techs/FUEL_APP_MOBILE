@@ -124,13 +124,26 @@ Totals
 `;
     const result = extractSalesSheetFromText(text);
     expect(result.pumps).toHaveLength(7);
-    expect(result.pumps.map((pump) => pump.name)).toEqual(["1","2","3","4","5","6","7"]);
+    expect(result.pumps.map((pump) => pump.name)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+    ]);
     expect(result.pumps.map((pump) => pump.fuelType)).toEqual([
-      "petrol","diesel","diesel","petrol","diesel","petrol","petrol",
+      "petrol",
+      "diesel",
+      "diesel",
+      "petrol",
+      "diesel",
+      "petrol",
+      "petrol",
     ]);
     expect(result.pumps.map((pump) => pump.salesAmount)).toEqual([
-      94021.47,104763.33,0,63125.1,0,0,0,
+      94021.47, 104763.33, 0, 63125.1, 0, 0, 0,
     ]);
   });
-
 });
