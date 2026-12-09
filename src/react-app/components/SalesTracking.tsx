@@ -1394,6 +1394,16 @@ export default function SalesTracking() {
       for (const ft of trackedFuelTypes)
         setPumpsForType(ft, merged.working[ft]);
       pumpsNeedingReview = merged.unmatched.length;
+      const configuredMeterCount = trackedFuelTypes.reduce(
+        (count, fuelType) => count + (working[fuelType]?.length || 0),
+        0,
+      );
+      if (merged.matched < configuredMeterCount) {
+        const missingCount = configuredMeterCount - merged.matched;
+        toastError(
+          `Only ${merged.matched} of ${configuredMeterCount} configured pump/nozzle meters were matched. ${missingCount} meter(s) still need a reading or explicit inactive/missing review; do not treat this shift as fully verified.`,
+        );
+      }
       if (merged.unmatched.length) {
         toastError(
           `${merged.unmatched.length} scanned pump reading${merged.unmatched.length === 1 ? "" : "s"} could not be placed: assign a fuel type in Review, then apply again.`,
