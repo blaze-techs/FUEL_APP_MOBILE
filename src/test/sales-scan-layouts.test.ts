@@ -164,8 +164,8 @@ PUMP 1
 });
 
 describe("a row whose counter went backwards", () => {
-  // Usually a mis-read column or a reset meter. Accepting it would invent a
-  // sale from a subtraction, so the row is left for the operator instead.
+  // Keep the row visible for operator review, but mark it invalid so it
+  // cannot be counted as a sale or auto-applied.
   const sheet = `DATE 12/11/2026 SHIFT DAY
 PUMP   OPENING KSH   CLOSING KSH   OPENING LTR   CLOSING LTR
 1      1234567       1240000       45678         45890
@@ -173,8 +173,12 @@ PUMP   OPENING KSH   CLOSING KSH   OPENING LTR   CLOSING LTR
 
   it("is not turned into a sale", () => {
     const result = extractSalesSheetFromText(sheet);
-    expect(result.pumps).toHaveLength(1);
+    expect(result.pumps).toHaveLength(2);
     expect(result.pumps[0].openingReading).toBe(1234567);
+    expect(result.pumps[1].openingReading).toBe(2350000);
+    expect(result.pumps[1].salesAmount).toBeLessThan(0);
+    expect(result.pumps[1].salesLitres).toBeLessThan(0);
+    expect(result.pumps[1].confidence).toBe("low");
   });
 });
 
