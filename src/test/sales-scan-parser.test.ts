@@ -92,20 +92,17 @@ Total Sales: 180
   });
   it("keeps backward meter deltas negative and lowers confidence", () => {
     const text = `
-Pump PMS-1 Petrol
-Opening KSh 2,000
-Closing KSh 1,500
-Opening Litres 200
-Closing Litres 190
+27/09/2026
+65 941 844.05 - 458 782.50
+65 878 268.25 - 458 495.42
+63,575.8
 `;
     const r = extractSalesSheetFromText(text);
-    const pump = r.pumps[0];
-    expect(pump).toBeDefined();
-    if (!pump) return;
-    expect(pump.salesAmount).toBeLessThan(0);
-    expect(pump.salesLitres).toBeLessThan(0);
-    expect(pump.direction).toBe("decreasing");
-    expect(pump.confidence).toBe("low");
+    expect(r.pumps).toHaveLength(1);
+    expect(r.pumps[0].salesAmount).toBeLessThan(0);
+    expect(r.pumps[0].salesLitres).toBeLessThan(0);
+    expect(r.pumps[0].direction).toBe("decreasing");
+    expect(r.pumps[0].confidence).toBe("low");
   });
 
 });
