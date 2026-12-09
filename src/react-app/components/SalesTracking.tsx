@@ -886,13 +886,6 @@ export default function SalesTracking() {
       }
     }
 
-    const structuredCompletePumpCount = (structured?.pumps || []).filter(
-      (pump) =>
-        pump.openingReading != null &&
-        pump.closingReading != null &&
-        pump.openingLitres != null &&
-        pump.closingLitres != null,
-    ).length;
     const incompleteStructuredExpenses = (structured?.expenses || []).filter(
       (expense) => expense.amount == null || !Number.isFinite(expense.amount),
     ).length;
