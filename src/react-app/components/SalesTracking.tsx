@@ -315,7 +315,13 @@ function projectedCashFromScan(
         pump.openingReading == null ||
         pump.closingReading == null ||
         pump.openingLitres == null ||
-        pump.closingLitres == null,
+        pump.closingLitres == null ||
+        (pump.openingReading != null &&
+          pump.closingReading != null &&
+          pump.closingReading < pump.openingReading) ||
+        (pump.openingLitres != null &&
+          pump.closingLitres != null &&
+          pump.closingLitres < pump.openingLitres),
     )
   )
     return null;
