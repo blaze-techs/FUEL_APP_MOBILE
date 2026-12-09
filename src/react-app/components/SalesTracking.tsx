@@ -655,14 +655,20 @@ export default function SalesTracking() {
           Number.isFinite(structured.totalSalesWritten))),
     );
 
-    const hasCompleteStructuredPump = Boolean(
-      structured?.pumps?.some(
-        (pump) =>
-          pump.openingReading != null &&
-          pump.closingReading != null &&
-          pump.openingLitres != null &&
-          pump.closingLitres != null,
-      ),
+    const structuredCompletePumpCount = (structured?.pumps || []).filter(
+      (pump) =>
+        pump.openingReading != null &&
+        pump.closingReading != null &&
+        pump.openingLitres != null &&
+        pump.closingLitres != null,
+    ).length;
+    const hasCompleteStructuredPump = structuredCompletePumpCount > 0;
+    const hasIncompleteStructuredPumpRows = (structured?.pumps || []).some(
+      (pump) =>
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null,
     );
 
     // An expense-only Gemini response is not enough for a pump sheet. Run
@@ -670,11 +676,12 @@ export default function SalesTracking() {
     // retaining any structured expenses/till/deepstick values already read.
     const hasExpectedConfiguredPumpRowsFromGemini =
       expectedConfiguredPumpCount === 0 ||
-      (structured?.pumps?.length || 0) >= expectedConfiguredPumpCount;
+      structuredCompletePumpCount >= expectedConfiguredPumpCount;
     if (
       !hasStructuredEvidence ||
       (isImage &&
         (!hasCompleteStructuredPump ||
+          hasIncompleteStructuredPumpRows ||
           !hasExpectedConfiguredPumpRowsFromGemini))
     ) {
       if (!hasStructuredEvidence) structured = null;
