@@ -618,7 +618,7 @@ export default function SalesTracking() {
       tillAmounts: structured?.tillAmounts || [],
       tillAmount: structured?.tillAmounts?.length
         ? structured.tillAmounts.reduce((sum, amount) => sum + amount, 0)
-        : structured?.tillAmount ?? fields.tillAmount,
+        : (structured?.tillAmount ?? fields.tillAmount),
       tillReportedAmount: structured?.tillAmount ?? undefined,
       cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
@@ -2749,17 +2749,24 @@ export default function SalesTracking() {
                     editableResult.tillAmounts.length > 0 &&
                     editableResult.tillReportedAmount != null &&
                     Math.abs(
-                      editableResult.tillAmounts.reduce((sum, value) => sum + value, 0) -
-                        editableResult.tillReportedAmount,
+                      editableResult.tillAmounts.reduce(
+                        (sum, value) => sum + value,
+                        0,
+                      ) - editableResult.tillReportedAmount,
                     ) > 0.01 && (
                       <p className="col-span-full rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
-                        Till total mismatch: separate amounts add up to {formatNumber(
-                          editableResult.tillAmounts.reduce((sum, value) => sum + value, 0),
+                        Till total mismatch: separate amounts add up to{" "}
+                        {formatNumber(
+                          editableResult.tillAmounts.reduce(
+                            (sum, value) => sum + value,
+                            0,
+                          ),
                           2,
-                        )}, but the photographed total reads {formatNumber(
-                          editableResult.tillReportedAmount,
-                          2,
-                        )}. The individual amounts are used to calculate the total; verify the source.
+                        )}
+                        , but the photographed total reads{" "}
+                        {formatNumber(editableResult.tillReportedAmount, 2)}.
+                        The individual amounts are used to calculate the total;
+                        verify the source.
                       </p>
                     )}
                   <div className="col-span-full">
