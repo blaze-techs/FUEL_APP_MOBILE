@@ -78,15 +78,10 @@ export async function renderPdfPagesForOcr(
   return pages;
 }
 
-/**
- * Longest side handed to tesseract. Measured on a 1080x2400 sheet photo:
- * upscaling to 4320x9600 (41.5 MP — what this module used to do) produced the
- * SAME text as 1600 px but cost 3.4x the time and 16x the memory. That upscale,
- * run once per pass, is why a single scan took minutes on a phone.
- */
-const OCR_MAX_LONG_SIDE = 1600;
-/** Below this, small print stops being legible, so tiny crops are scaled up. */
-const OCR_MIN_LONG_SIDE = 900;
+/** Keep the uploaded photo's native pixel dimensions for handwriting OCR. */
+function fitForOcr(source: HTMLCanvasElement): HTMLCanvasElement {
+  return source;
+}
 
 /** Decode an image at its own resolution. Never resamples. */
 async function decodeToCanvas(
