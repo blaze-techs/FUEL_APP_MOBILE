@@ -305,7 +305,20 @@ function projectedCashFromScan(
   data: ScanResultData,
   fallbackTill: number,
 ): number | null {
-  if (!data.pumps?.length) return null;
+  if (
+    !data.pumps?.length ||
+    data.pumps.some(
+      (pump) =>
+        pump.salesAmount == null ||
+        !Number.isFinite(pump.salesAmount) ||
+        pump.salesAmount < 0 ||
+        pump.openingReading == null ||
+        pump.closingReading == null ||
+        pump.openingLitres == null ||
+        pump.closingLitres == null,
+    )
+  )
+    return null;
   const revenue = data.pumps.reduce(
     (s, p) => s + Number(p.salesAmount || 0),
     0,
