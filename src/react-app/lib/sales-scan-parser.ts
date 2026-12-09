@@ -524,9 +524,6 @@ function buildPumpFromColumns(
   const openingKsh = pick("openingKsh");
   const closingKsh = pick("closingKsh");
   if (openingKsh <= 0 || closingKsh <= 0) return null;
-  // A closing counter below its opening is a mis-read or a wrong column, not a
-  // sale; leave it for the operator rather than inventing a figure.
-  if (closingKsh < openingKsh) return null;
   const pump = buildPump(
     name,
     fuelType,
@@ -536,11 +533,17 @@ function buildPumpFromColumns(
     pick("closingL"),
     "medium",
   );
+  const backward =
+    closingKsh < openingKsh || pump.closingLitres < pump.openingLitres;
   const salesKsh = pick("salesKsh");
-  if (salesKsh > 0) pump.salesAmount = salesKsh;
+  if (!backward && salesKsh > 0) pump.salesAmount = salesKsh;
   const salesL = pick("salesL");
-  if (salesL > 0) pump.salesLitres = salesL;
-  if (salesMatchesDelta(Math.abs(closingKsh - openingKsh), pump.salesAmount))
+  if (!backward && salesL > 0) pump.salesLitres = salesL;
+  if (
+    !backward &&
+    salesMatchesDelta(closingKsh - openingKsh, pump.salesAmount) &&
+    pump.salesLitres >= 0
+  )
     pump.confidence = "high";
   return pump;
 }
@@ -739,10 +742,16 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     const opening = v[0],
       closing = v[1],
       written = v[2],
-      delta = Math.abs(closing - opening);
-    if (v.length >= 3 && !salesMatchesDelta(delta, written)) continue;
+      delta = closing - opening;
+    const backward = delta < 0;
+    if (
+      v.length >= 3 &&
+      !backward &&
+      !salesMatchesDelta(delta, written)
+    )
+      continue;
     const p = buildPump(id.id, ft, opening, closing, 0, 0, "medium");
-    if (v.length >= 3) p.salesAmount = written;
+    if (v.length >= 3 && !backward) p.salesAmount = written;
     addUniquePump(pumps, p);
   }
 
@@ -812,7 +821,20 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     )
       expenses.push({ name: label, amount: nums[nums.length - 1] });
   }
-  const computed = pumps.reduce((s, p) => s + p.salesAmount, 0);
+  const hasBackwardCounters = pumps.some(
+    (pump) =>
+      pump.direction === "decreasing" ||
+      pump.salesAmount < 0 ||
+      pump.salesLitres < 0,
+  );
+  const computed = pumps
+    .filter(
+      (pump) =>
+        pump.direction !== "decreasing" &&
+        pump.salesAmount >= 0 &&
+        pump.salesLitres >= 0,
+    )
+    .reduce((sum, pump) => sum + pump.salesAmount, 0);
   if (totalSales === undefined && computed > 0) {
     totalSales = computed;
     notes.push(
@@ -820,9 +842,10 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     );
   }
   const agrees =
-    totalSales === undefined ||
-    computed === 0 ||
-    Math.abs(totalSales - computed) <= Math.max(0.05, computed * 0.0005);
+    !hasBackwardCounters &&
+    (totalSales === undefined ||
+      computed === 0 ||
+      Math.abs(totalSales - computed) <= Math.max(0.05, computed * 0.0005));
   if (totalSales !== undefined && computed > 0 && !agrees)
     notes.push(
       `Written total sales differs from validated pump-meter sales by ${(totalSales - computed).toFixed(2)}; automatic application is blocked.`,
@@ -847,7 +870,10 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       p.openingLitres > 0 &&
       p.closingLitres > 0 &&
       Number.isFinite(p.salesAmount) &&
-      Number.isFinite(p.salesLitres),
+      Number.isFinite(p.salesLitres) &&
+      p.salesAmount >= 0 &&
+      p.salesLitres >= 0 &&
+      p.direction !== "decreasing",
   );
   let confidence: SalesSheetFields["confidence"] = "low";
   if (
@@ -872,9 +898,9 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     notes.push(
       "Date was not visible/recognized in this image; the existing form date is retained and should be confirmed.",
     );
-  if (pumps.some((p) => p.direction === "decreasing"))
+  if (hasBackwardCounters)
     notes.push(
-      "Some totalizers decrease from opening to closing; sales are calculated from the absolute meter delta.",
+      "One or more totalizers decrease from opening to closing. Negative deltas are retained, excluded from sales totals, and block automatic application.",
     );
   if (pumps.length)
     notes.push(
