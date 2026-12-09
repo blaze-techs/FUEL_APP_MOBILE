@@ -894,6 +894,10 @@ export default function SalesTracking() {
         pump.openingLitres != null &&
         pump.closingLitres != null,
     ).length;
+    const incompleteStructuredExpenses = (structured?.expenses || []).filter(
+      (expense) =>
+        expense.amount == null || !Number.isFinite(expense.amount),
+    ).length;
     const incompleteStructuredPumps = (structured?.pumps || []).filter(
       (pump) =>
         pump.openingReading == null ||
@@ -1016,7 +1020,7 @@ export default function SalesTracking() {
       // High confidence still requires the deterministic parser's independent
       // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
       confidence:
-        incompleteStructuredPumps > 0
+        incompleteStructuredPumps > 0 || incompleteStructuredExpenses > 0
           ? "low"
           : structured?.confidence === "high" &&
               (structuredMeterMismatch ||
@@ -1579,6 +1583,17 @@ export default function SalesTracking() {
     const data = override || editableResult || scanResult;
     if (!data) return { needsReview: false };
 
+    const incompleteExpenses = (data.expenses || []).filter(
+      (expense) =>
+        expense.amount == null || !Number.isFinite(expense.amount),
+    );
+    if (incompleteExpenses.length) {
+      toastError(
+        `${incompleteExpenses.length} expense amount(s) are unreadable. Correct them in Review before applying the shift.`,
+      );
+      return { needsReview: true };
+    }
+
     if (data.date) dispatch({ type: "SET_SALES_DATE", payload: data.date });
     if (data.shift) dispatch({ type: "SET_SHIFT", payload: data.shift });
 
@@ -1629,18 +1644,6 @@ export default function SalesTracking() {
           `${merged.unmatched.length} scanned pump reading${merged.unmatched.length === 1 ? "" : "s"} could not be placed: assign a fuel type in Review, then apply again.`,
         );
       }
-    }
-
-    // Do not silently apply an unreadable expense as a zero-value expense.
-    const incompleteExpenses = (data.expenses || []).filter(
-      (expense) =>
-        expense.amount == null || !Number.isFinite(expense.amount),
-    );
-    if (incompleteExpenses.length) {
-      toastError(
-        `${incompleteExpenses.length} expense amount(s) are unreadable. Correct them in Review before applying the shift.`,
-      );
-      return;
     }
 
     // Handle expenses (support both name and desc fields)
@@ -3519,7 +3522,7 @@ export default function SalesTracking() {
                               onChange={(e) =>
                                 updateTank(
                                   "opening",
-                                  parseInputNumber(e.target.value) ?? 0,
+                                  parseInputNumber(e.target.value),
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
