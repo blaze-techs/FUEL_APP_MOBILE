@@ -153,7 +153,8 @@ describe("mergeScannedPumps", () => {
     });
 
     expect(result.working.petrol[0].openingKsh).toBe(1000);
-    expect(result.working.petrol[0].salesKsh).toBe(1000);
+    expect(result.working.petrol[0].salesKsh).toBe(500);
+    expect(result.unmatched[0]).toMatch(/backward/i);
   });
 
   it("does not touch rows of other fuel types", () => {
@@ -253,7 +254,7 @@ describe("mergeScannedPumps", () => {
           openingReading: null,
           closingReading: 2000,
           openingLitres: null,
-          closingLitres: 150,
+          closingLitres: 250,
         },
       ],
       working: { petrol: [row()], diesel: [] },
@@ -265,12 +266,12 @@ describe("mergeScannedPumps", () => {
     expect(result.matched).toBe(1);
     expect(result.unmatched).toEqual([]);
     expect(result.working.petrol[0]).toMatchObject({
-      openingKsh: 1000,
+      openingKsh: 1500,
       closingKsh: 2000,
-      openingL: 100,
-      closingL: 150,
-      salesKsh: 1000,
-      salesL: 50,
+      openingL: 160,
+      closingL: 250,
+      salesKsh: 500,
+      salesL: 90,
     });
   });
   it("matches a legacy saved meter by its photographed name when its stored ID differs", () => {
@@ -283,7 +284,7 @@ describe("mergeScannedPumps", () => {
           openingReading: null,
           closingReading: 2000,
           openingLitres: null,
-          closingLitres: 150,
+          closingLitres: 250,
         },
       ],
       working: { petrol: [legacy], diesel: [] },
@@ -295,6 +296,6 @@ describe("mergeScannedPumps", () => {
     expect(result.matched).toBe(1);
     expect(result.unmatched).toEqual([]);
     expect(result.working.petrol[0].id).toBe("PMS-1-1-abcd");
-    expect(result.working.petrol[0].salesKsh).toBe(1000);
+    expect(result.working.petrol[0].salesKsh).toBe(500);
   });
 });

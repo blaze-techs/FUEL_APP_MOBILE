@@ -47,6 +47,23 @@ function normaliseId(value: unknown): string {
     .replace(/\s+/g, "-");
 }
 
+/** Match a plain photographed nozzle number to legacy IDs such as PMS-1. */
+function sameMeterIdentity(left: unknown, right: unknown): boolean {
+  const a = normaliseId(left);
+  const b = normaliseId(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const plainNumber = (value: string) => value.match(/^0*(\d{1,3})$/)?.[1];
+  const suffixNumber = (value: string) =>
+    value.match(/(?:^|-)0*(\d{1,3})$/)?.[1];
+  const plainA = plainNumber(a);
+  const plainB = plainNumber(b);
+  return Boolean(
+    (plainA && suffixNumber(b) === plainA) ||
+    (plainB && suffixNumber(a) === plainB),
+  );
+}
+
 /**
  * Place scanned pump readings onto the station's pump rows.
  *
@@ -82,8 +99,8 @@ export function mergeScannedPumps({
         if (explicitType && fuelType !== explicitType) continue;
         (next[fuelType] || []).forEach((row, index) => {
           if (
-            normaliseId(row.id) === stableScannedId ||
-            normaliseId(row.name) === stableScannedId
+            sameMeterIdentity(row.id, stableScannedId) ||
+            sameMeterIdentity(row.name, stableScannedId)
           )
             lockedMatches.push({ fuelType, index });
         });
@@ -104,21 +121,42 @@ export function mergeScannedPumps({
           );
           continue;
         }
-        const openingKsh = Number(row.openingKsh);
-        const openingL = Number(row.openingL);
-        if (closingKsh < openingKsh || closingL < openingL) {
+        // The previous shift's closing counter is the default opening only
+        // when the new shift record omits its Bottom/opening reading. If the
+        // record supplies an opening, preserve it exactly so continuity
+        // differences remain visible instead of being silently overwritten.
+        const openingKsh =
+          pump.openingReading == null
+            ? Number(row.closingKsh)
+            : Number(pump.openingReading);
+        const openingL =
+          pump.openingLitres == null
+            ? Number(row.closingL)
+            : Number(pump.openingLitres);
+        if (
+          !Number.isFinite(openingKsh) ||
+          !Number.isFinite(openingL) ||
+          closingKsh < openingKsh ||
+          closingL < openingL
+        ) {
           unmatched.push(
-            `${pump.name} (backward meter counter; correct the source reading before applying)`,
+            `${pump.name} (missing or backward meter counter; correct the source reading before applying)`,
           );
           continue;
         }
+        const salesKsh =
+          Math.round((closingKsh - openingKsh + Number.EPSILON) * 100) / 100;
+        const salesL =
+          Math.round((closingL - openingL + Number.EPSILON) * 100) / 100;
         next[fuelType][index] = {
           ...row,
           name: pump.name || row.name,
+          openingKsh,
+          openingL,
           closingKsh,
           closingL,
-          salesL: closingL - openingL,
-          salesKsh: closingKsh - openingKsh,
+          salesL,
+          salesKsh,
         };
         matched += 1;
         continue;
@@ -186,8 +224,8 @@ export function mergeScannedPumps({
       next[fuelType].forEach((row, index) => {
         if (
           scannedId &&
-          (normaliseId(row.id) === scannedId ||
-            normaliseId(row.name) === scannedId)
+          (sameMeterIdentity(row.id, scannedId) ||
+            sameMeterIdentity(row.name, scannedId))
         )
           idMatches.push({ fuelType, index });
       });
@@ -208,10 +246,10 @@ export function mergeScannedPumps({
     if (match) {
       const row = next[match.fuelType][match.index];
       const appliedOpeningKsh = continuityLocked
-        ? Number(row.openingKsh || 0)
+        ? Number(row.closingKsh || 0)
         : openingKsh;
       const appliedOpeningL = continuityLocked
-        ? Number(row.openingL || 0)
+        ? Number(row.closingL || 0)
         : openingL;
       next[match.fuelType][match.index] = {
         ...row,
@@ -220,8 +258,11 @@ export function mergeScannedPumps({
         closingKsh,
         openingL: appliedOpeningL,
         closingL,
-        salesL: closingL - appliedOpeningL,
-        salesKsh: closingKsh - appliedOpeningKsh,
+        salesL:
+          Math.round((closingL - appliedOpeningL + Number.EPSILON) * 100) / 100,
+        salesKsh:
+          Math.round((closingKsh - appliedOpeningKsh + Number.EPSILON) * 100) /
+          100,
       };
       matched += 1;
       continue;
