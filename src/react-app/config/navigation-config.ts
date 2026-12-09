@@ -56,7 +56,7 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
     id: "sales-payments",
     label: "Sales & Payments",
     description: "Manage customers, sales, invoices, credit and payments.",
-    modules: ["invoice", "mpesa", "credit", "customers", "fuelsalesreport"],
+    modules: ["invoice", "mpesa", "credit", "customers"],
   },
   {
     id: "people",
@@ -111,6 +111,8 @@ export const NAVIGATION_LEGACY_ALIASES: Record<string, string> = {
   "sales-invoices": "invoice",
   "integrations-settings": "integration",
   products: "inventory",
+  // Keep old saved links working after Fuel Sales Report is folded into Sales.
+  fuelsalesreport: "sales",
 };
 
 export const NAVIGATION_WORKSPACE_ORDER = NAVIGATION_WORKSPACES.map(

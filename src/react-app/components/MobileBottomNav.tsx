@@ -169,7 +169,7 @@ export default function MobileBottomNav({
       inventory: "text-orange-500",
     };
     return state.tabConfigurations
-      .filter((t) => t.visible && isTabAllowed(t.id))
+      .filter((t) => t.visible && t.id !== "fuelsalesreport" && isTabAllowed(t.id))
       .sort((a, b) => a.order - b.order)
       .map((t) => ({
         id: t.id,
