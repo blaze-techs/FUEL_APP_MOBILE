@@ -757,10 +757,7 @@ export default function SalesTracking() {
               closingLitres: pump.closingLitres,
               salesAmount: pump.writtenSalesAmount ?? meterSales,
               salesLitres: pump.writtenSalesLitres ?? meterLitres,
-              confidence:
-                !complete || mismatch
-                  ? "low"
-                  : pump.confidence,
+              confidence: !complete || mismatch ? "low" : pump.confidence,
               evidence: pump.evidence,
             };
           })
@@ -835,7 +832,9 @@ export default function SalesTracking() {
         ...fields.notes,
         ...(structured?.notes || []),
         ...(incompleteStructuredPumps
-          ? [`${incompleteStructuredPumps} detected pump/nozzle row(s) have missing meter values. They are retained for correction and will not be applied until complete.`]
+          ? [
+              `${incompleteStructuredPumps} detected pump/nozzle row(s) have missing meter values. They are retained for correction and will not be applied until complete.`,
+            ]
           : []),
       ].join(" "),
     };

@@ -104,5 +104,4 @@ Total Sales: 180
     expect(r.pumps[0].direction).toBe("decreasing");
     expect(r.pumps[0].confidence).toBe("low");
   });
-
 });

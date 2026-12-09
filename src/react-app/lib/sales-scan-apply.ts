@@ -96,13 +96,17 @@ export function mergeScannedPumps({
           !Number.isFinite(closingKsh) ||
           !Number.isFinite(closingL)
         ) {
-          unmatched.push(`${pump.name} (closing KSh or litre reading is missing)`);
+          unmatched.push(
+            `${pump.name} (closing KSh or litre reading is missing)`,
+          );
           continue;
         }
         const openingKsh = Number(row.openingKsh);
         const openingL = Number(row.openingL);
         if (closingKsh < openingKsh || closingL < openingL) {
-          unmatched.push(`${pump.name} (backward meter counter; correct the source reading before applying)`);
+          unmatched.push(
+            `${pump.name} (backward meter counter; correct the source reading before applying)`,
+          );
           continue;
         }
         next[fuelType][index] = {
@@ -117,7 +121,9 @@ export function mergeScannedPumps({
         continue;
       }
       if (lockedMatches.length > 1) {
-        unmatched.push(`${pump.name} (meter ID is ambiguous in the station configuration)`);
+        unmatched.push(
+          `${pump.name} (meter ID is ambiguous in the station configuration)`,
+        );
         continue;
       }
     }
@@ -128,7 +134,10 @@ export function mergeScannedPumps({
       pump.closingLitres,
     ];
     const missing = rawReadings.some(
-      (value) => value === null || value === undefined || !Number.isFinite(Number(value)),
+      (value) =>
+        value === null ||
+        value === undefined ||
+        !Number.isFinite(Number(value)),
     );
     if (missing) {
       unmatched.push(

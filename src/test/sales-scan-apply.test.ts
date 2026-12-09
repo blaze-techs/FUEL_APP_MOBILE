@@ -269,5 +269,4 @@ describe("mergeScannedPumps", () => {
       salesL: 50,
     });
   });
-
 });
