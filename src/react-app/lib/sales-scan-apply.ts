@@ -47,6 +47,22 @@ function normaliseId(value: unknown): string {
     .replace(/\s+/g, "-");
 }
 
+/** Match a plain photographed nozzle number to legacy IDs such as PMS-1. */
+function sameMeterIdentity(left: unknown, right: unknown): boolean {
+  const a = normaliseId(left);
+  const b = normaliseId(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const plainNumber = (value: string) => value.match(/^0*(\\d{1,3})$/)?.[1];
+  const suffixNumber = (value: string) => value.match(/(?:^|-)0*(\\d{1,3})$/)?.[1];
+  const plainA = plainNumber(a);
+  const plainB = plainNumber(b);
+  return Boolean(
+    (plainA && suffixNumber(b) === plainA) ||
+    (plainB && suffixNumber(a) === plainB),
+  );
+}
+
 /**
  * Place scanned pump readings onto the station's pump rows.
  *
@@ -82,8 +98,8 @@ export function mergeScannedPumps({
         if (explicitType && fuelType !== explicitType) continue;
         (next[fuelType] || []).forEach((row, index) => {
           if (
-            normaliseId(row.id) === stableScannedId ||
-            normaliseId(row.name) === stableScannedId
+            sameMeterIdentity(row.id, stableScannedId) ||
+            sameMeterIdentity(row.name, stableScannedId)
           )
             lockedMatches.push({ fuelType, index });
         });
@@ -186,8 +202,8 @@ export function mergeScannedPumps({
       next[fuelType].forEach((row, index) => {
         if (
           scannedId &&
-          (normaliseId(row.id) === scannedId ||
-            normaliseId(row.name) === scannedId)
+          (sameMeterIdentity(row.id, scannedId) ||
+            sameMeterIdentity(row.name, scannedId))
         )
           idMatches.push({ fuelType, index });
       });
