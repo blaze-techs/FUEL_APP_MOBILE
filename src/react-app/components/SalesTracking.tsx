@@ -1277,7 +1277,8 @@ export default function SalesTracking() {
           // Only merge across photos when a stable visible meter label and
           // fuel type identify the same physical nozzle. Unlabelled rows stay
           // separate rather than being guessed together by row position.
-          const key = label
+          const hasStableLabel = label && !/^PUMP-\\d+$/.test(label);
+          const key = hasStableLabel
             ? `${label}|${normalizeFuelType(pump.fuelType || "")}`
             : `unlabelled:${pageIndex}:${pumpIndex}`;
           const existing = pumpRows.get(key);
