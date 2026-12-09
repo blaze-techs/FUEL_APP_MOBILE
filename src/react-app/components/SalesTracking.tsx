@@ -626,13 +626,14 @@ export default function SalesTracking() {
     // An expense-only Gemini response is not enough for a pump sheet. Run
     // independent OCR whenever the image has no complete meter row, while
     // retaining any structured expenses/till/deepstick values already read.
-    const hasExpectedConfiguredPumpRows =
+    const hasExpectedConfiguredPumpRowsFromGemini =
       expectedConfiguredPumpCount === 0 ||
       (structured?.pumps?.length || 0) >= expectedConfiguredPumpCount;
     if (
       !hasStructuredEvidence ||
       (isImage &&
-        (!hasCompleteStructuredPump || !hasExpectedConfiguredPumpRows))
+        (!hasCompleteStructuredPump ||
+          !hasExpectedConfiguredPumpRowsFromGemini))
     ) {
       if (!hasStructuredEvidence) structured = null;
       text = "";
@@ -666,6 +667,10 @@ export default function SalesTracking() {
     }
 
     const fields = extractSalesSheetFromText(text);
+    const hasExpectedConfiguredPumpRows =
+      expectedConfiguredPumpCount === 0 ||
+      Math.max(structured?.pumps?.length || 0, fields.pumps.length) >=
+        expectedConfiguredPumpCount;
     const structuredMeterMismatch = Boolean(
       structured?.pumps?.some((pump) => {
         if (
@@ -962,7 +967,9 @@ export default function SalesTracking() {
         incompleteStructuredPumps > 0
           ? "low"
           : structured?.confidence === "high" &&
-              (structuredMeterMismatch || fields.confidence !== "high")
+              (structuredMeterMismatch ||
+                fields.confidence !== "high" ||
+                !hasExpectedConfiguredPumpRows)
             ? "medium"
             : structured?.confidence || fields.confidence,
       additionalNotes: [
