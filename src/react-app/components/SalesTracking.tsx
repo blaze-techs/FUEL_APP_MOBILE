@@ -146,7 +146,9 @@ async function createShiftPhotoThumbnail(
   rotation: number,
 ): Promise<SavedShiftPhotoThumbnail> {
   const oriented = await rotatePhotoFile(file, rotation);
-  const bitmap = await createImageBitmap(oriented, { imageOrientation: "from-image" });
+  const bitmap = await createImageBitmap(oriented, {
+    imageOrientation: "from-image",
+  });
   const maxSide = 480;
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
@@ -279,9 +281,13 @@ export default function SalesTracking() {
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
   const [photoRotations, setPhotoRotations] = useState<number[]>([]);
   const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
-  const [photoThumbnails, setPhotoThumbnails] = useState<SavedShiftPhotoThumbnail[]>([]);
+  const [photoThumbnails, setPhotoThumbnails] = useState<
+    SavedShiftPhotoThumbnail[]
+  >([]);
   const [photoThumbnailsPending, setPhotoThumbnailsPending] = useState(false);
-  const [photoThumbnailError, setPhotoThumbnailError] = useState<string | null>(null);
+  const [photoThumbnailError, setPhotoThumbnailError] = useState<string | null>(
+    null,
+  );
   const [retakePhotoIndex, setRetakePhotoIndex] = useState<number | null>(null);
   useEffect(() => {
     const urls = selectedPhotos.map((file) => URL.createObjectURL(file));
@@ -308,7 +314,9 @@ export default function SalesTracking() {
       .catch((error: unknown) => {
         if (active)
           setPhotoThumbnailError(
-            error instanceof Error ? error.message : "Could not prepare saved photo thumbnails.",
+            error instanceof Error
+              ? error.message
+              : "Could not prepare saved photo thumbnails.",
           );
       })
       .finally(() => {
@@ -1326,8 +1334,16 @@ export default function SalesTracking() {
     trackedFuelTypes.some((ft) => hasBackwardCounters(pumpsForType(ft)));
 
   const saveSalesData = () => {
-    if (selectedPhotos.length && (photoThumbnailsPending || photoThumbnailError || photoThumbnails.length !== selectedPhotos.length)) {
-      toastError(photoThumbnailError || "Wait for photo thumbnails to finish preparing before saving this shift.");
+    if (
+      selectedPhotos.length &&
+      (photoThumbnailsPending ||
+        photoThumbnailError ||
+        photoThumbnails.length !== selectedPhotos.length)
+    ) {
+      toastError(
+        photoThumbnailError ||
+          "Wait for photo thumbnails to finish preparing before saving this shift.",
+      );
       return;
     }
     if (hasBackwardPumpCounters()) {
@@ -1387,7 +1403,9 @@ export default function SalesTracking() {
       setSaveStatus("synced");
       setLoadedRecordKey(key);
       setPhotoThumbnails(
-        selectedPhotos.length ? photoThumbnails : existing.photoThumbnails || photoThumbnails,
+        selectedPhotos.length
+          ? photoThumbnails
+          : existing.photoThumbnails || photoThumbnails,
       );
       setTimeout(() => setSaveStatus("idle"), 3000);
     }, 600);
@@ -1442,7 +1460,9 @@ export default function SalesTracking() {
       },
     });
     setPhotoThumbnails(
-      Array.isArray((data as any).photoThumbnails) ? (data as any).photoThumbnails : [],
+      Array.isArray((data as any).photoThumbnails)
+        ? (data as any).photoThumbnails
+        : [],
     );
     setSelectedPhotos([]);
     setPhotoRotations([]);
@@ -1692,19 +1712,37 @@ export default function SalesTracking() {
                 </span>
               </div>
               {photoThumbnailsPending && (
-                <p className="text-xs text-amber-700 dark:text-amber-300">Preparing compressed shift-photo thumbnails…</p>
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Preparing compressed shift-photo thumbnails…
+                </p>
               )}
               {photoThumbnailError && (
-                <p role="alert" className="text-xs text-red-700 dark:text-red-300">{photoThumbnailError}</p>
+                <p
+                  role="alert"
+                  className="text-xs text-red-700 dark:text-red-300"
+                >
+                  {photoThumbnailError}
+                </p>
               )}
               {selectedPhotos.length === 0 && photoThumbnails.length > 0 && (
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">Saved photos for this shift</p>
+                  <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                    Saved photos for this shift
+                  </p>
                   <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                     {photoThumbnails.map((photo, index) => (
-                      <div key={`${photo.name}-${index}`} className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
-                        <img src={photo.dataUrl} alt={`Saved source photo ${index + 1}`} className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800" />
-                        <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">{photo.name}</p>
+                      <div
+                        key={`${photo.name}-${index}`}
+                        className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700"
+                      >
+                        <img
+                          src={photo.dataUrl}
+                          alt={`Saved source photo ${index + 1}`}
+                          className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
+                        />
+                        <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
+                          {photo.name}
+                        </p>
                       </div>
                     ))}
                   </div>
