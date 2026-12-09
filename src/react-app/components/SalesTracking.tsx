@@ -79,12 +79,12 @@ interface ExtractedFieldEvidence {
 interface ExtractedPump {
   name: string;
   fuelType: string;
-  openingReading: number;
-  closingReading: number;
-  openingLitres: number;
-  closingLitres: number;
-  salesAmount: number;
-  salesLitres: number;
+  openingReading: number | null;
+  closingReading: number | null;
+  openingLitres: number | null;
+  closingLitres: number | null;
+  salesAmount: number | null;
+  salesLitres: number | null;
   confidence?: "high" | "medium" | "low";
   evidence?: string;
 }
@@ -555,15 +555,17 @@ export default function SalesTracking() {
           pump.closingLitres === null
         )
           return false;
-        const meterSales = Math.abs(pump.closingReading - pump.openingReading);
-        const meterLitres = Math.abs(pump.closingLitres - pump.openingLitres);
+        const meterSales = pump.closingReading - pump.openingReading;
+        const meterLitres = pump.closingLitres - pump.openingLitres;
         return (
+          meterSales < 0 ||
+          meterLitres < 0 ||
           (pump.writtenSalesAmount !== null &&
             Math.abs(meterSales - pump.writtenSalesAmount) >
-              Math.max(1, meterSales * 0.005)) ||
+              Math.max(1, Math.abs(meterSales) * 0.005)) ||
           (pump.writtenSalesLitres !== null &&
             Math.abs(meterLitres - pump.writtenSalesLitres) >
-              Math.max(0.05, meterLitres * 0.005))
+              Math.max(0.05, Math.abs(meterLitres) * 0.005))
         );
       }),
     );
@@ -708,54 +710,53 @@ export default function SalesTracking() {
       rawText: text,
       date: structured?.date || fields.date,
       shift: structured?.shift || fields.shift,
-      // Prefer the structured vision rows when all four meter counters are
-      // actually visible. The text parser remains the independent fallback
-      // and validation path; no missing counter is filled with a guessed zero.
-      pumps: structured?.pumps?.some(
-        (pump) =>
-          pump.openingReading !== null &&
-          pump.closingReading !== null &&
-          pump.openingLitres !== null &&
-          pump.closingLitres !== null,
-      )
-        ? structured.pumps
-            .filter(
-              (pump) =>
-                pump.openingReading !== null &&
-                pump.closingReading !== null &&
-                pump.openingLitres !== null &&
-                pump.closingLitres !== null,
-            )
-            .map((pump, index) => {
-              const meterSales = Math.abs(
-                pump.closingReading! - pump.openingReading!,
-              );
-              const meterLitres = Math.abs(
-                pump.closingLitres! - pump.openingLitres!,
-              );
-              return {
-                name: pump.visiblePumpId || `Pump ${index + 1}`,
-                fuelType: pump.fuelType || "",
-                openingReading: pump.openingReading!,
-                closingReading: pump.closingReading!,
-                openingLitres: pump.openingLitres!,
-                closingLitres: pump.closingLitres!,
-                salesAmount: pump.writtenSalesAmount ?? meterSales,
-                salesLitres: pump.writtenSalesLitres ?? meterLitres,
-                confidence:
-                  pump.writtenSalesAmount !== null &&
-                  Math.abs(meterSales - pump.writtenSalesAmount) >
-                    Math.max(1, meterSales * 0.005)
-                    ? "medium"
-                    : pump.writtenSalesLitres !== null &&
-                        Math.abs(meterLitres - pump.writtenSalesLitres) >
-                          Math.max(0.05, meterLitres * 0.005)
-                      ? "medium"
-                      : pump.confidence,
-                evidence: pump.evidence,
-              };
-            })
-        : fields.pumps.map((pump, index) => ({
+      // Keep every row the vision model detected, even when one or more
+      // counters are unreadable. The review screen must show missing values;
+      // filtering partial rows would silently hide a nozzle from the operator.
+      pumps: structured?.pumps?.length
+        ? structured.pumps.map((pump, index) => {
+            const complete =
+              pump.openingReading !== null &&
+              pump.closingReading !== null &&
+              pump.openingLitres !== null &&
+              pump.closingLitres !== null;
+            const meterSales = complete
+              ? pump.closingReading! - pump.openingReading!
+              : null;
+            const meterLitres = complete
+              ? pump.closingLitres! - pump.openingLitres!
+              : null;
+            const backward =
+              meterSales !== null &&
+              meterLitres !== null &&
+              (meterSales < 0 || meterLitres < 0);
+            const mismatch =
+              backward ||
+              (meterSales !== null &&
+                pump.writtenSalesAmount !== null &&
+                Math.abs(meterSales - pump.writtenSalesAmount) >
+                  Math.max(1, Math.abs(meterSales) * 0.005)) ||
+              (meterLitres !== null &&
+                pump.writtenSalesLitres !== null &&
+                Math.abs(meterLitres - pump.writtenSalesLitres) >
+                  Math.max(0.05, Math.abs(meterLitres) * 0.005));
+            return {
+              name: pump.visiblePumpId || `Pump ${index + 1}`,
+              fuelType: pump.fuelType || "",
+              openingReading: pump.openingReading,
+              closingReading: pump.closingReading,
+              openingLitres: pump.openingLitres,
+              closingLitres: pump.closingLitres,
+              salesAmount: pump.writtenSalesAmount ?? meterSales,
+              salesLitres: pump.writtenSalesLitres ?? meterLitres,
+              confidence:
+                !complete || mismatch
+                  ? "low"
+                  : pump.confidence,
+              evidence: pump.evidence,
+            };
+          })
+        : fields.pumps.map((pump) => ({
             name: pump.name,
             fuelType: pump.fuelType,
             openingReading: pump.openingReading,
@@ -764,12 +765,6 @@ export default function SalesTracking() {
             closingLitres: pump.closingLitres,
             salesAmount: pump.salesAmount,
             salesLitres: pump.salesLitres,
-            ...(structured?.pumps[index]
-              ? {
-                  confidence: structured.pumps[index].confidence,
-                  evidence: structured.pumps[index].evidence,
-                }
-              : {}),
           })),
       expenses: structured?.expenses?.some(
         (expense) => expense.amount !== null && Number.isFinite(expense.amount),
@@ -2914,7 +2909,7 @@ export default function SalesTracking() {
                           onChange={(e) =>
                             updateEditableTillAmount(
                               index,
-                              parseInputNumber(e.target.value) ?? 0,
+                              parseInputNumber(e.target.value),
                             )
                           }
                           className="text-sm"
