@@ -50,7 +50,7 @@ import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import ImageCropper from "@/react-app/components/ImageCropper";
 import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
-import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
+import { ocrImage, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import {
   geminiExtractFuelSales,
   fuelGeminiResultToSalesText,
@@ -482,10 +482,46 @@ export default function SalesTracking() {
       text = fuelGeminiResultToSalesText(structured);
       method = "gemini";
     } catch {
-      // The existing OCR service retains its authenticated Gemini retry and
-      // then falls back to on-device Tesseract when the AI proxy is unavailable.
+      // A provider error and a successful-but-empty response both use the
+      // same visual fallback below. A 200 response with empty fields is not a
+      // successful extraction.
+      structured = null;
+    }
+
+    const hasStructuredEvidence = Boolean(
+      structured &&
+        ((structured.pumps || []).some((pump) =>
+          [
+            pump.openingReading,
+            pump.openingLitres,
+            pump.closingReading,
+            pump.closingLitres,
+            pump.writtenSalesAmount,
+            pump.writtenSalesLitres,
+          ].some((value) => value !== null && Number.isFinite(value)),
+        ) ||
+          (structured.expenses || []).some(
+            (expense) =>
+              expense.amount !== null && Number.isFinite(expense.amount),
+          ) ||
+          (structured.tanks || []).some(
+            (tank) =>
+              tank.opening !== null || tank.closing !== null,
+          ) ||
+          (structured.tillAmounts || []).length > 0 ||
+          structured.tillAmount !== null ||
+          structured.cashAmount !== null ||
+          structured.totalSalesWritten !== null),
+    );
+
+    if (!hasStructuredEvidence) {
+      structured = null;
+      text = "";
+      // Do not stop at a Gemini HTTP 200 that contains no usable readings.
+      // For photos, run the generic vision OCR and then on-device Tesseract;
+      // for PDFs, use the text layer and rendered-page OCR fallback.
       if (isImage) {
-        text = await ocrAnyFile(file, {
+        text = await ocrImage(file, {
           onProgress: (p) =>
             setScanProgress(
               p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
@@ -653,31 +689,86 @@ export default function SalesTracking() {
       rawText: text,
       date: structured?.date || fields.date,
       shift: structured?.shift || fields.shift,
-      pumps: fields.pumps.map((pump, index) => ({
-        name: pump.name,
-        fuelType: pump.fuelType,
-        openingReading: pump.openingReading,
-        closingReading: pump.closingReading,
-        openingLitres: pump.openingLitres,
-        closingLitres: pump.closingLitres,
-        salesAmount: pump.salesAmount,
-        salesLitres: pump.salesLitres,
-        ...(structured?.pumps[index]
-          ? {
-              confidence: structured.pumps[index].confidence,
-              evidence: structured.pumps[index].evidence,
-            }
-          : {}),
-      })),
-      expenses: fields.expenses.map((expense, index) => ({
-        ...expense,
-        ...(structured?.expenses[index]
-          ? {
-              confidence: structured.expenses[index].confidence,
-              evidence: structured.expenses[index].evidence,
-            }
-          : {}),
-      })),
+      // Prefer the structured vision rows when all four meter counters are
+      // actually visible. The text parser remains the independent fallback
+      // and validation path; no missing counter is filled with a guessed zero.
+      pumps:
+        structured?.pumps?.some(
+          (pump) =>
+            pump.openingReading !== null &&
+            pump.closingReading !== null &&
+            pump.openingLitres !== null &&
+            pump.closingLitres !== null,
+        )
+          ? structured.pumps
+              .filter(
+                (pump) =>
+                  pump.openingReading !== null &&
+                  pump.closingReading !== null &&
+                  pump.openingLitres !== null &&
+                  pump.closingLitres !== null,
+              )
+              .map((pump, index) => {
+                const meterSales = Math.abs(
+                  pump.closingReading! - pump.openingReading!,
+                );
+                const meterLitres = Math.abs(
+                  pump.closingLitres! - pump.openingLitres!,
+                );
+                return {
+                  name: pump.visiblePumpId || `Pump ${index + 1}`,
+                  fuelType: pump.fuelType || "",
+                  openingReading: pump.openingReading!,
+                  closingReading: pump.closingReading!,
+                  openingLitres: pump.openingLitres!,
+                  closingLitres: pump.closingLitres!,
+                  salesAmount: pump.writtenSalesAmount ?? meterSales,
+                  salesLitres: pump.writtenSalesLitres ?? meterLitres,
+                  confidence: pump.confidence,
+                  evidence: pump.evidence,
+                };
+              })
+          : fields.pumps.map((pump, index) => ({
+              name: pump.name,
+              fuelType: pump.fuelType,
+              openingReading: pump.openingReading,
+              closingReading: pump.closingReading,
+              openingLitres: pump.openingLitres,
+              closingLitres: pump.closingLitres,
+              salesAmount: pump.salesAmount,
+              salesLitres: pump.salesLitres,
+              ...(structured?.pumps[index]
+                ? {
+                    confidence: structured.pumps[index].confidence,
+                    evidence: structured.pumps[index].evidence,
+                  }
+                : {}),
+            })),
+      expenses:
+        structured?.expenses?.some(
+          (expense) =>
+            expense.amount !== null && Number.isFinite(expense.amount),
+        )
+          ? structured.expenses
+              .filter(
+                (expense) =>
+                  expense.amount !== null && Number.isFinite(expense.amount),
+              )
+              .map((expense) => ({
+                name: expense.name,
+                amount: expense.amount!,
+                confidence: expense.confidence,
+                evidence: expense.evidence,
+              }))
+          : fields.expenses.map((expense, index) => ({
+              ...expense,
+              ...(structured?.expenses[index]
+                ? {
+                    confidence: structured.expenses[index].confidence,
+                    evidence: structured.expenses[index].evidence,
+                  }
+                : {}),
+            })),
       totalSales: structured?.totalSalesWritten ?? fields.totalSales,
       tillAmounts: structured?.tillAmounts || [],
       tillAmount: structured?.tillAmounts?.length
@@ -698,7 +789,12 @@ export default function SalesTracking() {
         : fields.tanks,
       fieldEvidence,
       otherDetails: fields.otherDetails,
-      confidence: structured?.confidence || fields.confidence,
+      // High confidence still requires the deterministic parser's independent
+      // meter/total checks. Gemini-only rows remain reviewable, not auto-applied.
+      confidence:
+        structured && fields.confidence !== "high" && hasStructuredEvidence
+          ? "medium"
+          : structured?.confidence || fields.confidence,
       additionalNotes: [
         method === "gemini"
           ? `Read using Gemini Vision from "${file.name}".`
