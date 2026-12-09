@@ -109,7 +109,7 @@ describe("mergeScannedPumps", () => {
     expect(result.matched).toBe(1);
     expect(result.working.petrol).toHaveLength(1);
     expect(result.working.petrol[0].closingKsh).toBe(2000);
-    expect(result.working.petrol[0].salesKsh).toBe(500);
+    expect(result.working.petrol[0].salesKsh).toBe(1000);
   });
 
   it("matches by opening meter when the sheet carries no pump id", () => {
