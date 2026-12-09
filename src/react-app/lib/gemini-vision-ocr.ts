@@ -40,6 +40,7 @@ export interface GeminiFuelResult {
     evidence: string;
   }>;
   tanks: GeminiFuelTank[];
+  tillAmounts: number[];
   tillAmount: number | null;
   cashAmount: number | null;
   totalSalesWritten: number | null;
@@ -215,6 +216,8 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   }
   if (result.totalSalesWritten != null)
     lines.push(`Total Sales: ${result.totalSalesWritten}`);
+  if (result.tillAmounts?.length)
+    lines.push(`Till amounts: ${result.tillAmounts.join(" + ")}`);
   if (result.tillAmount != null) lines.push(`Till: ${result.tillAmount}`);
   if (result.cashAmount != null) lines.push(`Cash: ${result.cashAmount}`);
   return lines.join("\n");
