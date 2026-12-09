@@ -29,6 +29,7 @@ Total sales = 82,820.55
     expect(result.pumps[0].salesAmount).toBeCloseTo(-63575.8, 2);
     expect(result.pumps[0].salesLitres).toBeCloseTo(-287.08, 2);
     expect(result.pumps[0].direction).toBe("decreasing");
+    expect(result.pumps[0].confidence).toBe("low");
     expect(result.pumps[1].openingReading).toBeCloseTo(225490326.37, 2);
     expect(result.pumps[1].closingReading).toBeCloseTo(225471081.62, 2);
     expect(result.pumps[1].openingLitres).toBeCloseTo(1616974.43, 2);
@@ -36,6 +37,7 @@ Total sales = 82,820.55
     expect(result.pumps[1].salesAmount).toBeCloseTo(-19244.75, 2);
     expect(result.pumps[1].salesLitres).toBeCloseTo(-88.51, 2);
     expect(result.pumps[1].direction).toBe("decreasing");
+    expect(result.pumps[1].confidence).toBe("low");
     expect(result.totalSales).toBeCloseTo(82820.55, 2);
     expect(result.tillAmount).toBe(55970);
     expect(result.cashAmount).toBe(24501);
