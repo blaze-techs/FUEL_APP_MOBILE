@@ -520,12 +520,11 @@ export default function SalesTracking() {
       // For photos, run the generic vision OCR and then on-device Tesseract;
       // for PDFs, use the text layer and rendered-page OCR fallback.
       if (isImage) {
-        text = await ocrImage(file, {
-          onProgress: (p) =>
-            setScanProgress(
-              p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
-            ),
-        });
+        text = await ocrImage(file, (p) =>
+          setScanProgress(
+            p.stage === "recognizing" ? Math.round(p.progress * 100) : 5,
+          ),
+        );
         method = text.trim() ? "ocr" : "none";
       } else {
         const res = await extractPdfTextSmart(file, {
