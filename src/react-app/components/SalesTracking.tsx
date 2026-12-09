@@ -106,6 +106,7 @@ interface ScanResultData {
   totalSales?: number;
   tillAmounts?: number[];
   tillAmount?: number;
+  tillReportedAmount?: number;
   tillPayment?: number;
   cashAmount?: number;
   fuelPricing?: Record<string, number>;
@@ -615,11 +616,10 @@ export default function SalesTracking() {
       })),
       totalSales: structured?.totalSalesWritten ?? fields.totalSales,
       tillAmounts: structured?.tillAmounts || [],
-      tillAmount:
-        structured?.tillAmount ??
-        (structured?.tillAmounts?.length
-          ? structured.tillAmounts.reduce((sum, amount) => sum + amount, 0)
-          : fields.tillAmount),
+      tillAmount: structured?.tillAmounts?.length
+        ? structured.tillAmounts.reduce((sum, amount) => sum + amount, 0)
+        : structured?.tillAmount ?? fields.tillAmount,
+      tillReportedAmount: structured?.tillAmount ?? undefined,
       cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
       tanks: structured?.tanks?.length
@@ -944,11 +944,12 @@ export default function SalesTracking() {
         expenses: pages.flatMap((page) => page.expenses || []),
         totalSales: pages.find((page) => page.totalSales != null)?.totalSales,
         tillAmounts: mergedTillAmounts,
-        tillAmount:
-          pages.find((page) => page.tillAmount != null)?.tillAmount ??
-          (mergedTillAmounts.length
-            ? mergedTillAmounts.reduce((sum, amount) => sum + amount, 0)
-            : undefined),
+        tillAmount: mergedTillAmounts.length
+          ? mergedTillAmounts.reduce((sum, amount) => sum + amount, 0)
+          : pages.find((page) => page.tillAmount != null)?.tillAmount,
+        tillReportedAmount: pages.find(
+          (page) => page.tillReportedAmount != null,
+        )?.tillReportedAmount,
         cashAmount: pages.find((page) => page.cashAmount != null)?.cashAmount,
         fuelPricing: Object.assign(
           {},
@@ -2727,14 +2728,14 @@ export default function SalesTracking() {
                             const tillAmounts = (
                               editableResult.tillAmounts || []
                             ).filter((_, itemIndex) => itemIndex !== index);
-                            updateEditableField("tillAmounts", tillAmounts);
-                            updateEditableField(
-                              "tillAmount",
-                              tillAmounts.reduce(
+                            setEditableResult({
+                              ...editableResult,
+                              tillAmounts,
+                              tillAmount: tillAmounts.reduce(
                                 (sum, value) => sum + value,
                                 0,
                               ),
-                            );
+                            });
                           }}
                           className="rounded border px-2 text-xs text-red-600"
                           aria-label={`Remove Till ${index + 1}`}
@@ -2744,6 +2745,23 @@ export default function SalesTracking() {
                       </div>
                     </div>
                   ))}
+                  {editableResult.tillAmounts &&
+                    editableResult.tillAmounts.length > 0 &&
+                    editableResult.tillReportedAmount != null &&
+                    Math.abs(
+                      editableResult.tillAmounts.reduce((sum, value) => sum + value, 0) -
+                        editableResult.tillReportedAmount,
+                    ) > 0.01 && (
+                      <p className="col-span-full rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                        Till total mismatch: separate amounts add up to {formatNumber(
+                          editableResult.tillAmounts.reduce((sum, value) => sum + value, 0),
+                          2,
+                        )}, but the photographed total reads {formatNumber(
+                          editableResult.tillReportedAmount,
+                          2,
+                        )}. The individual amounts are used to calculate the total; verify the source.
+                      </p>
+                    )}
                   <div className="col-span-full">
                     <button
                       type="button"
