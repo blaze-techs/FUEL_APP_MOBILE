@@ -69,7 +69,9 @@ const dateLabel = (iso: string) => {
   const suffix =
     dayNumber % 100 >= 11 && dayNumber % 100 <= 13
       ? "th"
-      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[dayNumber % 10] || "th";
+      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          dayNumber % 10
+        ] || "th";
   const monthName = new Date(
     Date.UTC(Number(year), Number(month) - 1, 1),
   ).toLocaleString("en", { month: "long", timeZone: "UTC" });
@@ -178,7 +180,9 @@ export default function SalesFormatGenerator(props: Props) {
               ? `${money(salesKsh / salesLitres)} per L; station price ${money(price)}${Math.abs(salesKsh / salesLitres - price) > 0.01 ? " — PRICE MISMATCH" : ""}`
               : "Station price unavailable"
             : "Not available";
-        const meterName = String(pump.name || id || "(missing meter ID)").trim();
+        const meterName = String(
+          pump.name || id || "(missing meter ID)",
+        ).trim();
         const heading = /^pump\b/i.test(meterName)
           ? `${meterName} ${fuel}`
           : `Pump ${meterName} ${fuel}`;
@@ -235,9 +239,13 @@ export default function SalesFormatGenerator(props: Props) {
     const petrolSummary = summaries.find((row) => row.fuel === "petrol");
     const dieselSummary = summaries.find((row) => row.fuel === "diesel");
     const petrolVariance =
-      petrolDipSold === null || !petrolSummary ? null : petrolSummary.fuelLitres - petrolDipSold;
+      petrolDipSold === null || !petrolSummary
+        ? null
+        : petrolSummary.fuelLitres - petrolDipSold;
     const dieselVariance =
-      dieselDipSold === null || !dieselSummary ? null : dieselSummary.fuelLitres - dieselDipSold;
+      dieselDipSold === null || !dieselSummary
+        ? null
+        : dieselSummary.fuelLitres - dieselDipSold;
     const varianceStatus = (value: number | null) =>
       value === null
         ? "UNVERIFIED"
@@ -311,11 +319,19 @@ export default function SalesFormatGenerator(props: Props) {
       "",
       `- _Petrol - Pump ${number(petrolSummary?.fuelLitres || 0)} - Dipstick ${petrolDipSold === null ? "UNVERIFIED" : number(petrolDipSold)} = ${petrolVariance === null ? "UNVERIFIED" : signed(petrolVariance)} Variance ${varianceStatus(petrolVariance)}_`,
       `- _Diesel - Pump ${number(dieselSummary?.fuelLitres || 0)} - Dipstick ${dieselDipSold === null ? "UNVERIFIED" : number(dieselDipSold)} = ${dieselVariance === null ? "UNVERIFIED" : signed(dieselVariance)} Variance ${varianceStatus(dieselVariance)}_`,
-      ...(previousPetrolDip !== null && currentPetrolDip !== null && currentPetrolDip > previousPetrolDip
-        ? ["WARNING: Petrol current deepstick is higher than the previous closing level."]
+      ...(previousPetrolDip !== null &&
+      currentPetrolDip !== null &&
+      currentPetrolDip > previousPetrolDip
+        ? [
+            "WARNING: Petrol current deepstick is higher than the previous closing level.",
+          ]
         : []),
-      ...(previousDieselDip !== null && currentDieselDip !== null && currentDieselDip > previousDieselDip
-        ? ["WARNING: Diesel current deepstick is higher than the previous closing level."]
+      ...(previousDieselDip !== null &&
+      currentDieselDip !== null &&
+      currentDieselDip > previousDieselDip
+        ? [
+            "WARNING: Diesel current deepstick is higher than the previous closing level.",
+          ]
         : []),
     ];
     const salesText = salesLines.join("\n");
@@ -396,7 +412,11 @@ export default function SalesFormatGenerator(props: Props) {
         >
           <Clipboard size={15} /> Copy
         </button>
-        <button type="button" onClick={shareToWhatsApp} className="btn btn-outline">
+        <button
+          type="button"
+          onClick={shareToWhatsApp}
+          className="btn btn-outline"
+        >
           <Clipboard size={15} /> Share to WhatsApp
         </button>
         <button type="button" onClick={download} className="btn btn-primary">
