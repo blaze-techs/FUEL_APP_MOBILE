@@ -212,7 +212,7 @@ export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   for (const expense of result.expenses || []) {
     if (expense.amount === null || !Number.isFinite(expense.amount)) continue;
     const name = String(expense.name || "Expense")
-      .replace(/[\\r\\n|]/g, " ")
+      .replace(/[\r\n|]/g, " ")
       .trim();
     lines.push(`${name || "Expense"}: ${expense.amount}`);
   }
