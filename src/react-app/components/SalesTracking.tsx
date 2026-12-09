@@ -104,6 +104,7 @@ interface ScanResultData {
   agoPumps?: any[];
   expenses?: ExtractedExpense[];
   totalSales?: number;
+  tillAmounts?: number[];
   tillAmount?: number;
   tillPayment?: number;
   cashAmount?: number;
@@ -296,6 +297,7 @@ export default function SalesTracking() {
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
     "photos" | "sales" | "pump" | "combined" | "history"
   >("photos");
+  const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
   const [scanStep, setScanStep] = useState<ScanStep>("idle");
   const [scanProgress, setScanProgress] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResultData | null>(null);
@@ -542,9 +544,18 @@ export default function SalesTracking() {
             evidence: expense.evidence,
           });
       });
+      structured.tillAmounts.forEach((amount, index) => {
+        fieldEvidence.push({
+          field: "Till " + (index + 1),
+          value: amount,
+          sourcePhoto: file.name,
+          confidence: structured.confidence,
+          evidence: "Separate till amount " + (index + 1),
+        });
+      });
       for (const [field, value] of [
         ["Total Sales", structured.totalSalesWritten],
-        ["Till", structured.tillAmount],
+        ["Till Total", structured.tillAmount],
         ["Cash", structured.cashAmount],
       ] as const) {
         if (value !== null)
@@ -603,7 +614,12 @@ export default function SalesTracking() {
           : {}),
       })),
       totalSales: structured?.totalSalesWritten ?? fields.totalSales,
-      tillAmount: structured?.tillAmount ?? fields.tillAmount,
+      tillAmounts: structured?.tillAmounts || [],
+      tillAmount:
+        structured?.tillAmount ??
+        (structured?.tillAmounts?.length
+          ? structured.tillAmounts.reduce((sum, amount) => sum + amount, 0)
+          : fields.tillAmount),
       cashAmount: structured?.cashAmount ?? fields.cashAmount,
       fuelPricing: fields.fuelPricing,
       tanks: structured?.tanks?.length
@@ -920,13 +936,19 @@ export default function SalesTracking() {
         }
       }
 
+      const mergedTillAmounts = pages.flatMap((page) => page.tillAmounts || []);
       const merged: ScanResultData = {
         date: pages.find((page) => page.date)?.date,
         shift: pages.find((page) => page.shift)?.shift,
         pumps: Array.from(pumpRows.values()),
         expenses: pages.flatMap((page) => page.expenses || []),
         totalSales: pages.find((page) => page.totalSales != null)?.totalSales,
-        tillAmount: pages.find((page) => page.tillAmount != null)?.tillAmount,
+        tillAmounts: mergedTillAmounts,
+        tillAmount:
+          pages.find((page) => page.tillAmount != null)?.tillAmount ??
+          (mergedTillAmounts.length
+            ? mergedTillAmounts.reduce((sum, amount) => sum + amount, 0)
+            : undefined),
         cashAmount: pages.find((page) => page.cashAmount != null)?.cashAmount,
         fuelPricing: Object.assign(
           {},
@@ -1034,7 +1056,22 @@ export default function SalesTracking() {
   // Update editable result field
   const updateEditableField = (field: string, value: any) => {
     if (!editableResult) return;
-    setEditableResult({ ...editableResult, [field]: value });
+    setEditableResult({
+      ...editableResult,
+      [field]: value,
+      ...(field === "tillAmount" ? { tillAmounts: [] } : {}),
+    });
+  };
+
+  const updateEditableTillAmount = (index: number, value: number) => {
+    if (!editableResult) return;
+    const tillAmounts = [...(editableResult.tillAmounts || [])];
+    tillAmounts[index] = value;
+    setEditableResult({
+      ...editableResult,
+      tillAmounts,
+      tillAmount: tillAmounts.reduce((sum, amount) => sum + amount, 0),
+    });
   };
 
   // Update editable pump
@@ -1137,9 +1174,15 @@ export default function SalesTracking() {
     }
 
     // Handle till payment (support both tillAmount and tillPayment)
-    const tillValue = data.tillAmount ?? data.tillPayment;
+    const tillValue =
+      data.tillAmount ??
+      data.tillPayment ??
+      (data.tillAmounts?.length
+        ? data.tillAmounts.reduce((sum, amount) => sum + amount, 0)
+        : undefined);
     if (tillValue !== null && tillValue !== undefined) {
       dispatch({ type: "SET_TILL_PAYMENT", payload: tillValue });
+      setTillBreakdown(data.tillAmounts || []);
     }
 
     // Apply detected per-litre fuel prices only when they are plausible for
@@ -1449,6 +1492,7 @@ export default function SalesTracking() {
       }
       dispatch({ type: "SET_EXPENSES", payload: [] });
       dispatch({ type: "SET_TILL_PAYMENT", payload: 0 });
+      setTillBreakdown([]);
       // Keep the station's configured prices — do NOT reset to hardcoded
       // Kenya base prices (that would silently overwrite a user's custom
       // per-litre price on every "Clear" click and confuse cross-device
@@ -1514,6 +1558,7 @@ export default function SalesTracking() {
       fuelTankValuesByType: { ...(state.fuelTankValuesByType || {}) },
       expenses: [...state.expenses],
       tillPayment: state.tillPayment,
+      tillBreakdown: [...tillBreakdown],
       pmsPrice: state.pmsPrice,
       agoPrice: state.agoPrice,
       pmsTankOpening: state.pmsTankOpening,
@@ -1578,6 +1623,7 @@ export default function SalesTracking() {
       });
     dispatch({ type: "SET_EXPENSES", payload: data.expenses || [] });
     dispatch({ type: "SET_TILL_PAYMENT", payload: data.tillPayment || 0 });
+    setTillBreakdown(Array.isArray((data as any).tillBreakdown) ? (data as any).tillBreakdown : []);
     dispatch({
       type: "SET_PRICES",
       payload: {
@@ -3203,6 +3249,7 @@ export default function SalesTracking() {
           )}
           expenses={state.expenses || []}
           till={state.tillPayment || 0}
+          tillBreakdown={tillBreakdown}
           petrolDeepstickClosing={state.pmsTankClosing || 0}
           dieselDeepstickClosing={state.agoTankClosing || 0}
           previousShiftRecord={continuitySourceRecord || null}
@@ -3666,12 +3713,13 @@ export default function SalesTracking() {
             <input
               type="number"
               value={state.tillPayment}
-              onChange={(e) =>
+              onChange={(e) => {
+                setTillBreakdown([]);
                 dispatch({
                   type: "SET_TILL_PAYMENT",
                   payload: parseInputNumber(e.target.value) ?? 0,
-                })
-              }
+                });
+              }}
               step="0.1"
             />
           </div>
