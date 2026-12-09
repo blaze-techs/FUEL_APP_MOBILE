@@ -184,7 +184,194 @@ export default function SalesFormatGenerator(props: Props) {
           pump.name || id || "(missing meter ID)",
         ).trim();
         const heading = /^pump\b/i.test(meterName)
-          ? `${meterName} ${fuel}`
+          ? new RegExp(`\\b${fuel}\\s*import { useMemo, useState } from "react";
+import { Clipboard, Download, FileText } from "lucide-react";
+
+type Pump = {
+  id?: string;
+  name?: string;
+  openingKsh?: number;
+  closingKsh?: number;
+  openingL?: number;
+  closingL?: number;
+  salesKsh?: number;
+  salesL?: number;
+};
+
+type Expense = {
+  desc?: string;
+  name?: string;
+  amount?: number;
+};
+
+type ShiftRecord = {
+  pmsPumps?: Pump[];
+  agoPumps?: Pump[];
+  fuelPumpsByType?: Record<string, Pump[]>;
+  pmsTankClosing?: number;
+  agoTankClosing?: number;
+};
+
+type Props = {
+  date: string;
+  shift: string;
+  pumpsByFuelType: Record<string, Pump[]>;
+  fuelPrices: Record<string, number>;
+  expenses: Expense[];
+  till: number;
+  petrolDeepstickClosing: number | null;
+  dieselDeepstickClosing: number | null;
+  previousShiftRecord?: ShiftRecord | null;
+  previousShiftLabel: string;
+  currencySymbol: string;
+};
+
+const money = (amount: number) =>
+  Number(amount || 0).toLocaleString("en-KE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const number = (amount: number) => Number(amount || 0).toFixed(2);
+
+const numericValue = (input: unknown): number | null => {
+  if (input === null || input === undefined || input === "") return null;
+  const parsed = Number(input);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+// Cumulative counters and tank dips may legitimately be 0.00 (for example,
+// a newly commissioned/reset meter). Treat only absent or non-numeric values
+// as missing; negative values remain visible for backward-counter checks.
+const readingValue = (input: unknown): number | null => {
+  const parsed = numericValue(input);
+  return parsed !== null && parsed >= 0 ? parsed : null;
+};
+
+const dateLabel = (iso: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "Date not set";
+  const [year, month, day] = iso.split("-");
+  const dayNumber = Number(day);
+  const suffix =
+    dayNumber % 100 >= 11 && dayNumber % 100 <= 13
+      ? "th"
+      : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          dayNumber % 10
+        ] || "th";
+  const monthName = new Date(
+    Date.UTC(Number(year), Number(month) - 1, 1),
+  ).toLocaleString("en", { month: "long", timeZone: "UTC" });
+  return `${dayNumber}${suffix} ${monthName} ${year}`;
+};
+
+const signed = (amount: number) => `${amount >= 0 ? "+" : ""}${money(amount)}`;
+
+const previousPumpsForFuel = (
+  record: ShiftRecord | null | undefined,
+  fuel: string,
+) => {
+  if (!record) return [];
+  if (fuel === "petrol") return record.pmsPumps || [];
+  if (fuel === "diesel") return record.agoPumps || [];
+  return record.fuelPumpsByType?.[fuel] || [];
+};
+
+export default function SalesFormatGenerator(props: Props) {
+  const [format, setFormat] = useState<"sales" | "pump" | "combined">(
+    "combined",
+  );
+
+  const generated = useMemo(() => {
+    const previous = props.previousShiftRecord;
+    const fuels = Object.keys(props.pumpsByFuelType || {});
+    const summaries = fuels.map((fuel) => {
+      const currentRows = props.pumpsByFuelType[fuel] || [];
+      const previousRows = previousPumpsForFuel(previous, fuel);
+      const previousById = new Map(
+        previousRows
+          .filter((row) => row.id)
+          .map((row) => [String(row.id), row]),
+      );
+      let fuelKsh = 0,
+        fuelLitres = 0,
+        verified = 0,
+        continuous = 0;
+      const lines = [
+        `\n_${fuel.toUpperCase()} — ${currentRows.length} configured pump/nozzle meter(s)_`,
+      ];
+      for (const pump of currentRows) {
+        const id = String(pump.id || "").trim();
+        const prior = id ? previousById.get(id) : undefined;
+        const topKsh = readingValue(pump.closingKsh),
+          topLitres = readingValue(pump.closingL);
+        const bottomKsh = readingValue(pump.openingKsh),
+          bottomLitres = readingValue(pump.openingL);
+        const priorKsh = readingValue(prior?.closingKsh),
+          priorLitres = readingValue(prior?.closingL);
+        const hasCurrent =
+          topKsh !== null &&
+          topLitres !== null &&
+          bottomKsh !== null &&
+          bottomLitres !== null;
+        const hasPrevious = priorKsh !== null && priorLitres !== null;
+        const complete =
+          topKsh !== null &&
+          topLitres !== null &&
+          bottomKsh !== null &&
+          bottomLitres !== null &&
+          topKsh >= bottomKsh &&
+          topLitres >= bottomLitres;
+        if (complete) verified++;
+        const kshDiff =
+          hasPrevious && bottomKsh !== null ? bottomKsh - priorKsh : null;
+        const litreDiff =
+          hasPrevious && bottomLitres !== null
+            ? bottomLitres - priorLitres
+            : null;
+        const continuity = !id
+          ? "UNVERIFIED — meter has no stable ID"
+          : !prior
+            ? "UNVERIFIED — no matching meter ID in previous shift"
+            : !hasCurrent || !hasPrevious
+              ? "UNVERIFIED — previous/current reading missing"
+              : kshDiff === 0 && litreDiff === 0
+                ? "CONTINUOUS"
+                : `DISCONTINUITY — Ksh difference ${money(kshDiff || 0)}; litres difference ${number(litreDiff || 0)}`;
+        if (continuity === "CONTINUOUS") continuous++;
+        const salesKsh =
+          topKsh !== null && bottomKsh !== null ? topKsh - bottomKsh : null;
+        const salesLitres =
+          topLitres !== null && bottomLitres !== null
+            ? topLitres - bottomLitres
+            : null;
+        const counterCheck =
+          salesKsh === null || salesLitres === null
+            ? "UNVERIFIED — missing counter"
+            : salesKsh < 0 || salesLitres < 0
+              ? "BACKWARD COUNTER — closing is below opening"
+              : "OK";
+        if (
+          salesKsh !== null &&
+          salesLitres !== null &&
+          salesKsh >= 0 &&
+          salesLitres >= 0
+        ) {
+          fuelKsh += salesKsh;
+          fuelLitres += salesLitres;
+        }
+        const price = Number(props.fuelPrices[fuel] || 0);
+        const priceCheck =
+          salesLitres !== null && salesLitres > 0 && salesKsh !== null
+            ? price > 0
+              ? `${money(salesKsh / salesLitres)} per L; station price ${money(price)}${Math.abs(salesKsh / salesLitres - price) > 0.01 ? " — PRICE MISMATCH" : ""}`
+              : "Station price unavailable"
+            : "Not available";
+        const meterName = String(
+          pump.name || id || "(missing meter ID)",
+        ).trim();
+, "i").test(meterName)
+            ? meterName
+            : `${meterName} ${fuel}`
           : `Pump ${meterName} ${fuel}`;
         lines.push(
           `\n_${heading}_`,
