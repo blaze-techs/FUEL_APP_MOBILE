@@ -75,8 +75,31 @@ export function mergeScannedPumps({
 
   for (const pump of pumps || []) {
     const explicitType = normalizeFuelType(pump.fuelType || "");
-    const openingKsh = Number(pump.openingReading ?? 0);
-    const openingL = Number(pump.openingLitres ?? 0);
+    const rawReadings = [
+      pump.openingReading,
+      pump.closingReading,
+      pump.openingLitres,
+      pump.closingLitres,
+    ];
+    const missing = rawReadings.some(
+      (value) => value === null || value === undefined || !Number.isFinite(Number(value)),
+    );
+    if (missing) {
+      unmatched.push(
+        `${pump.name || "Unlabelled pump"} (one or more of opening/closing KSh/litre readings is missing)`,
+      );
+      continue;
+    }
+    const openingKsh = Number(pump.openingReading);
+    const closingKsh = Number(pump.closingReading);
+    const openingL = Number(pump.openingLitres);
+    const closingL = Number(pump.closingLitres);
+    if (closingKsh < openingKsh || closingL < openingL) {
+      unmatched.push(
+        `${pump.name || "Unlabelled pump"} (backward meter counter; correct the source reading before applying)`,
+      );
+      continue;
+    }
 
     const candidates: Array<{
       fuelType: string;
@@ -119,9 +142,6 @@ export function mergeScannedPumps({
           : bestMatches.length === 1
             ? { fuelType: bestMatches[0].fuelType, index: bestMatches[0].index }
             : null;
-
-    const closingKsh = Number(pump.closingReading ?? openingKsh);
-    const closingL = Number(pump.closingLitres ?? openingL);
 
     if (match) {
       const row = next[match.fuelType][match.index];
