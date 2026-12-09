@@ -940,8 +940,12 @@ export default function SalesTracking() {
                 closingReading: pump.closingReading,
                 openingLitres: pump.openingLitres,
                 closingLitres: pump.closingLitres,
-                salesAmount: pump.writtenSalesAmount ?? meterSales,
-                salesLitres: pump.writtenSalesLitres ?? meterLitres,
+                salesAmount: backward
+                  ? meterSales
+                  : (pump.writtenSalesAmount ?? meterSales),
+                salesLitres: backward
+                  ? meterLitres
+                  : (pump.writtenSalesLitres ?? meterLitres),
                 confidence: !complete || mismatch ? "low" : pump.confidence,
                 evidence: pump.evidence,
               };
@@ -964,8 +968,18 @@ export default function SalesTracking() {
                 closingReading: pump.closingReading,
                 openingLitres: pump.openingLitres,
                 closingLitres: pump.closingLitres,
-                salesAmount: pump.writtenSalesAmount,
-                salesLitres: pump.writtenSalesLitres,
+                salesAmount:
+                  pump.openingReading != null &&
+                  pump.closingReading != null &&
+                  pump.closingReading < pump.openingReading
+                    ? pump.closingReading - pump.openingReading
+                    : pump.writtenSalesAmount,
+                salesLitres:
+                  pump.openingLitres != null &&
+                  pump.closingLitres != null &&
+                  pump.closingLitres < pump.openingLitres
+                    ? pump.closingLitres - pump.openingLitres
+                    : pump.writtenSalesLitres,
                 confidence: "low" as const,
                 evidence: pump.evidence,
               })),
