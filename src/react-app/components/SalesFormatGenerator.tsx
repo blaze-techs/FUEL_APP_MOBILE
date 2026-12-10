@@ -193,9 +193,9 @@ export default function SalesFormatGenerator(props: Props) {
               ? money(salesKsh / salesLitres) +
                 " per L; station price " +
                 money(price) +
-                (Math.abs(salesKsh / salesLitres - price) > 0.01
-                  ? " — PRICE MISMATCH"
-                  : "")
+                (Math.abs(salesKsh / salesLitres - price) >= 0.2
+                  ? " — PRICE WARNING: differs from expected station price by at least KSh 0.20/L; recheck the photographed digits"
+                  : " — PRICE CHECK PASSED (within KSh 0.20/L)")
               : "Station price unavailable"
             : "Not available";
 
@@ -296,11 +296,11 @@ export default function SalesFormatGenerator(props: Props) {
     const varianceStatus = (value: number | null) =>
       value === null
         ? "UNVERIFIED"
-        : Math.abs(value) <= 20
+        : Math.abs(value) < 5
           ? "GOOD"
-          : value > 20
-            ? "HIGH"
-            : "LOW / NEGATIVE";
+          : value > 0
+            ? "WARNING — HIGH (over 5 L tolerance)"
+            : "WARNING — LOW / NEGATIVE (over 5 L tolerance)";
 
     const pumpLines = summaries.flatMap((row) => [
       "\n_" +
