@@ -19,3 +19,20 @@ export function localDateISO(d: Date = new Date()): string {
 export function todayLocalISO(): string {
   return localDateISO();
 }
+
+/**
+ * History key of the shift that immediately precedes `date`/`shift`
+ * (Day -> same date Night of the previous day; Night -> same date Day).
+ *
+ * Pure calendar arithmetic on the Y-M-D parts. The previous implementation
+ * parsed the date as LOCAL midnight and then used UTC getters/setters, which
+ * subtracted two days in any timezone ahead of UTC (e.g. Africa/Nairobi), so
+ * shift continuity looked up the wrong record.
+ */
+export function previousShiftKey(date: string, shift: string): string {
+  if (String(shift).toLowerCase() === "night") return `${date}_Day`;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date));
+  if (!m) return `${date}_Night`;
+  const prev = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1));
+  return `${prev.toISOString().slice(0, 10)}_Night`;
+}
