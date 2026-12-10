@@ -603,6 +603,7 @@ export default function SalesTracking() {
     let text = "";
     let method: "gemini" | "ocr" | "pdf-text" | "none" = "none";
     let structured: GeminiFuelResult | null = null;
+    let aiFailure: string | null = null;
     setScanProgress(5);
     try {
       structured = await geminiExtractFuelSales(file, {
@@ -618,11 +619,14 @@ export default function SalesTracking() {
       });
       text = fuelGeminiResultToSalesText(structured);
       method = "gemini";
-    } catch {
+    } catch (aiError) {
       // A provider error and a successful-but-empty response both use the
       // same visual fallback below. A 200 response with empty fields is not a
-      // successful extraction.
+      // successful extraction. Keep the reason: it used to be discarded, so a
+      // misconfigured AI service looked like "nothing could be read".
       structured = null;
+      aiFailure =
+        aiError instanceof Error ? aiError.message : String(aiError || "");
     }
 
     const hasStructuredEvidence = Boolean(
@@ -712,7 +716,7 @@ export default function SalesTracking() {
 
     if (!text.trim() && !hasStructuredEvidence) {
       return manualTemplate(
-        `No readable text found in "${file.name}" — please enter pump readings manually.`,
+        `${aiFailure ? `AI reader unavailable (${aiFailure}). ` : ""}No readable text found in "${file.name}" — please enter pump readings manually.`,
       );
     }
 
@@ -1041,6 +1045,11 @@ export default function SalesTracking() {
             ? "medium"
             : structured?.confidence || fields.confidence,
       additionalNotes: [
+        ...(aiFailure
+          ? [
+              `AI reader unavailable (${aiFailure}). The on-device fallback cannot read handwriting reliably, so enter or correct the readings manually, or retry when the AI service is back.`,
+            ]
+          : []),
         method === "gemini"
           ? `Read using Gemini Vision from "${file.name}".`
           : method === "ocr"
@@ -3707,6 +3716,15 @@ export default function SalesTracking() {
                     </span>
                   ))}
                 </div>
+
+                {editableResult.additionalNotes && (
+                  <p
+                    role="status"
+                    className="text-xs text-muted-foreground whitespace-pre-line"
+                  >
+                    {editableResult.additionalNotes}
+                  </p>
+                )}
 
                 {scanIntegrity(editableResult).warnings.length > 0 && (
                   <div

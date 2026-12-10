@@ -253,8 +253,9 @@ function isPlausibleLitrePrice(value: number): boolean {
 
 const PRICE_HINT_RE =
   /\/\s*(?:l\b|lt\b|litre|liter)|per\s*(?:l\b|lt\b|litre|liter)|\bprice\b|\brate\b|@/i;
+const DEEPSTICK_RE = /\b(?:deep\s*-?\s*stick|dip\s*-?\s*stick)\b/i;
 const TANK_RE =
-  /\btank\b|\bdip\b|\bopening\s*(?:stock|level|dip)\b|\bclosing\s*(?:stock|level|dip)\b/i;
+  /\btank\b|\bdip\b|\bdeep\s*-?\s*stick\b|\bdip\s*-?\s*stick\b|\bopening\s*(?:stock|level|dip)\b|\bclosing\s*(?:stock|level|dip)\b/i;
 const OPEN_LABEL_RE = /\bopen(?:ing)?\b/i;
 const CLOSE_LABEL_RE = /\bclos(?:ing)?\b/i;
 
@@ -312,6 +313,34 @@ function extractTanks(lines: string[]): SalesSheetTank[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!TANK_RE.test(line)) continue;
+    if (
+      DEEPSTICK_RE.test(line) &&
+      !OPEN_LABEL_RE.test(line) &&
+      !CLOSE_LABEL_RE.test(line)
+    ) {
+      // "Deepstick petrol - 5,800" followed by "Diesel - 3,250": a list of one
+      // current reading per fuel. A lone reading is the current (closing) level.
+      let j = i;
+      while (j < lines.length && j <= i + 4) {
+        const row = lines[j];
+        const rowFuel = fuelFromText(row);
+        const rowVals = numericValues(row).filter(
+          (v) => v > 0 && v < 100000000,
+        );
+        if (j > i && (!rowFuel || !rowVals.length || /\bpump\b/i.test(row)))
+          break;
+        if (rowFuel && rowVals.length) {
+          const t = ensure(rowFuel);
+          if (rowVals.length >= 2) {
+            t.opening ??= rowVals[0];
+            t.closing ??= rowVals[1];
+          } else t.closing ??= rowVals[0];
+        }
+        j++;
+      }
+      i = Math.max(i, j - 1);
+      continue;
+    }
     const fuel =
       fuelFromText(line) ||
       fuelFromText(lines[i + 1] || "") ||
@@ -880,19 +909,49 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     if (!first || !second) continue;
     const sv = numericValuesIncludingZero(lines[i + 2]);
     if (sv.length !== 1) continue;
-    const [ok, ol] = first,
-      [ck, cl] = second,
-      written = sv[0],
-      delta = ck - ok,
+    let [ok, ol] = first,
+      [ck, cl] = second;
+    const written = sv[0];
+    // Many sheets write the CLOSING line first. Totalizers only ever increase,
+    // so when the lines are reversed and the written sales equals the absolute
+    // KSh difference the order is unambiguous: swap, and say so.
+    const reversedButConfirmed =
+      ck < ok &&
+      cl < ol &&
+      Math.abs(ok - ck - written) <= Math.max(1, written * 0.001);
+    if (reversedButConfirmed) {
+      [ok, ck] = [ck, ok];
+      [ol, cl] = [cl, ol];
+      notes.push(
+        "A pump block lists the closing line first; the larger counters were treated as closing because the written sales matches the difference.",
+      );
+    }
+    const delta = ck - ok,
       magnitudeDiff = Math.abs(Math.abs(delta) - written),
       backward = delta < 0 || cl < ol;
     if (magnitudeDiff > 1 && !backward) continue;
+    // An order inferred from the written sales is never HIGH: the operator
+    // confirms it in review, so it can never auto-apply.
     const level: salesSheetPumpConfidence = backward
       ? "low"
-      : salesMatchesDelta(delta, written)
-        ? "high"
-        : "medium";
-    const p = buildPump(`SCAN-${pumps.length + 1}`, "", ok, ck, ol, cl, level);
+      : reversedButConfirmed
+        ? "medium"
+        : salesMatchesDelta(delta, written)
+          ? "high"
+          : "medium";
+    // A heading just above the block ("Pump C Petrol") names the nozzle/fuel.
+    let blockName = `SCAN-${pumps.length + 1}`,
+      blockFuel = "";
+    for (let back = 1; back <= 2 && i - back >= 0; back++) {
+      const head = lines[i - back];
+      if (/\bpump\b|\bnozzle\b/i.test(head) && !numericValues(head).length) {
+        blockFuel = fuelFromText(head);
+        const tag = head.match(/\b(?:pump|nozzle)\s*([a-z0-9]{1,3})\b/i)?.[1];
+        if (tag) blockName = `Pump ${tag.toUpperCase()}`;
+        break;
+      }
+    }
+    const p = buildPump(blockName, blockFuel, ok, ck, ol, cl, level);
     // Never replace a negative meter delta with a positive written amount.
     if (!backward) p.salesAmount = written;
     addUniquePump(pumps, p);
@@ -918,7 +977,14 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       text,
       /(?:total|fotal|tota1)\s*(?:sales|sale|revenue|amount|collection)/i,
     );
+  let inExpenseSection = false;
   for (const line of lines) {
+    if (/^expenses?\s*:?$/i.test(line)) {
+      inExpenseSection = true;
+      continue;
+    }
+    if (/^(?:total|cash|deep\s*-?\s*stick|dip\s*-?\s*stick)\b/i.test(line))
+      inExpenseSection = false;
     const n = line.match(/^[-•]?\s*([a-z][a-z &/]+?)\s*(?:[-:]\s*|\s+)(.*)$/i);
     if (!n) continue;
     const label = n[1].trim(),
@@ -944,7 +1010,8 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       continue;
     }
     if (
-      /^(supplier|supplies|generator|expense|lunch|transport|electricity|water|maintenance|fuel|labou?r|salary|airtime|bank|deposit|boss|home|amref|kcb)\b/i.test(
+      inExpenseSection ||
+      /^(supplier|supplies|supper|saloon|salon|generator|expense|lunch|transport|electricity|water|maintenance|fuel|labou?r|salary|airtime|bank|deposit|boss|home|amref|kcb)\b/i.test(
         label,
       )
     )

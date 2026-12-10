@@ -394,20 +394,37 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       },
     );
   try {
-    let model = requestedModel;
-    let upstream = await callGemini(model, {
+    // Try the configured model, then known-good fallbacks. Any model/config
+    // rejection (404 unknown model, 400 unsupported thinking/schema option, 429
+    // quota, 5xx overload) moves to the next candidate instead of failing the
+    // whole scan; only an exhausted chain returns an error.
+    const candidates: Array<[string, Record<string, unknown>]> = [];
+    const base = {
       responseMimeType: "application/json",
       responseSchema: schema,
-      thinkingConfig: { thinkingLevel: "medium" },
-    });
-    if (upstream.status === 404 && model !== "gemini-2.5-flash") {
-      model = "gemini-2.5-flash";
-      upstream = await callGemini(model, {
-        responseMimeType: "application/json",
-        responseSchema: schema,
-        thinkingConfig: { thinkingBudget: 8192 },
-      });
+    };
+    for (const m of [requestedModel, "gemini-2.5-flash", "gemini-2.0-flash"]) {
+      if (candidates.some(([name]) => name === m)) continue;
+      candidates.push([
+        m,
+        {
+          ...base,
+          thinkingConfig: m.includes("2.5")
+            ? { thinkingBudget: 8192 }
+            : { thinkingLevel: "medium" },
+        },
+      ]);
+      candidates.push([m, { ...base }]);
     }
+    let model = requestedModel;
+    let upstream: Response | undefined;
+    for (const [candidate, config] of candidates) {
+      model = candidate;
+      upstream = await callGemini(candidate, config);
+      if (upstream.ok) break;
+      if (upstream.status === 401 || upstream.status === 403) break;
+    }
+    if (!upstream) throw new Error("No Gemini model available.");
     const raw = await upstream.text();
     if (!upstream.ok)
       return json(
