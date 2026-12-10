@@ -1593,7 +1593,8 @@ export default function SalesTracking() {
 
   /** Integrity findings for a scan, computed against the current pump rows. */
   const scanIntegrity = (data: ScanResultData | null | undefined) => {
-    if (!data?.pumps?.length) return { warnings: [] as string[], unmatched: [] as string[] };
+    if (!data?.pumps?.length)
+      return { warnings: [] as string[], unmatched: [] as string[] };
     const working: Record<string, any[]> = {};
     for (const ft of trackedFuelTypes)
       working[ft] = [...(pumpsForType(ft) || [])];

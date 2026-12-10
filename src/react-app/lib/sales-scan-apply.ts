@@ -369,7 +369,10 @@ export function mergeScannedPumps({
     const missing: string[] = [];
     for (const fuelType of Object.keys(next)) {
       next[fuelType].forEach((row, index) => {
-        if (!touched.has(`${fuelType}:${index}`) && index < (working[fuelType] || []).length)
+        if (
+          !touched.has(`${fuelType}:${index}`) &&
+          index < (working[fuelType] || []).length
+        )
           missing.push(row.id);
       });
     }
