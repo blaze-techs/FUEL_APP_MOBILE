@@ -67,12 +67,50 @@ export interface GeminiMpesaResult {
   notes: string[];
 }
 
+// The AI proxy rejects bodies over ~4.5 MB (6.1 MB base64). Full-resolution
+// phone photos routinely exceed that and then fail silently. Photos under the
+// limit are sent untouched; only oversize photos are re-encoded, at high
+// quality and resolution, so handwriting detail is preserved.
+const MAX_UPLOAD_BYTES = 3_800_000;
+
+async function shrinkIfOversize(file: File): Promise<File> {
+  if (file.size <= MAX_UPLOAD_BYTES || !file.type.startsWith("image/"))
+    return file;
+  if (
+    typeof createImageBitmap !== "function" ||
+    typeof document === "undefined"
+  )
+    return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    let scale = Math.min(1, 3000 / Math.max(bitmap.width, bitmap.height));
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas
+        .getContext("2d")
+        ?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob: Blob | null = await new Promise((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.92),
+      );
+      if (blob && blob.size <= MAX_UPLOAD_BYTES)
+        return new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", {
+          type: "image/jpeg",
+        });
+      scale *= 0.8;
+    }
+  } catch {
+    /* fall through to the original bytes */
+  }
+  return file;
+}
+
 async function fileToBase64(
-  file: File,
+  original: File,
 ): Promise<{ mimeType: string; data: string }> {
-  // Send the original uploaded bytes to vision OCR. Do not resize, crop, or
-  // re-encode source photographs: faint handwritten digits depend on detail.
-  const source = file;
+  const source = await shrinkIfOversize(original);
+  const file = source;
   const bytes = new Uint8Array(await source.arrayBuffer());
   let binary = "";
   const chunk = 0x8000;
@@ -98,29 +136,76 @@ async function callGemini<T>(
 ): Promise<T> {
   const { mimeType, data } = await fileToBase64(file);
   const token = accessToken ?? authTokenFromBrowser();
-  // Without a deadline a stalled request leaves the scan spinning forever at
-  // "5%", because the on-device fallback is only reached after this settles.
-  const signal =
-    typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-      ? AbortSignal.timeout(25_000)
-      : undefined;
-  const response = await fetch("/api/gemini-ocr", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ mimeType, data, task, context }),
-    signal,
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || !payload?.success)
-    throw new Error(
-      String(
-        payload?.error || `Gemini OCR request failed (${response.status})`,
-      ),
-    );
-  return payload.extracted as T;
+  const body = JSON.stringify({ mimeType, data, task, context });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  const attempt = async (url: string): Promise<T> => {
+    const signal =
+      typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+        ? AbortSignal.timeout(45_000)
+        : undefined;
+    const response = await fetch(url, {
+      method: "POST",
+      headers,
+      body,
+      signal,
+    });
+    const raw = await response.text();
+    let payload: any = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      // A static host answering /api/* with its index.html (HTTP 200) is the
+      // classic "route not deployed here" failure; say so instead of "{}".
+      throw new AiRelayError(
+        `The AI service route is not available on this host (HTTP ${response.status}, non-JSON reply).`,
+        true,
+      );
+    }
+    if (!response.ok || !payload?.success)
+      throw new AiRelayError(
+        String(
+          payload?.error || `AI request failed (HTTP ${response.status})`,
+        ) +
+          (payload?.detail ? ` - ${String(payload.detail).slice(0, 160)}` : ""),
+        response.status >= 500 ||
+          response.status === 404 ||
+          response.status === 405,
+        response.status,
+      );
+    return payload.extracted as T;
+  };
+  try {
+    return await attempt("/api/gemini-ocr");
+  } catch (first) {
+    const retryable = !(first instanceof AiRelayError) || first.retryDirect;
+    const sameAsUpstream =
+      typeof location !== "undefined" &&
+      location.origin === new URL(DIRECT_AI_ENDPOINT).origin;
+    // Auth / size / unsupported-type errors will not change on another host.
+    if (!retryable || sameAsUpstream) throw first;
+    try {
+      return await attempt(DIRECT_AI_ENDPOINT);
+    } catch (second) {
+      throw new Error(
+        `${(first as Error).message} | direct retry: ${(second as Error).message}`,
+      );
+    }
+  }
+}
+
+const DIRECT_AI_ENDPOINT = "https://fuel-app-mobile.vercel.app/api/gemini-ocr";
+
+class AiRelayError extends Error {
+  constructor(
+    message: string,
+    public retryDirect: boolean,
+    public status?: number,
+  ) {
+    super(message);
+  }
 }
 
 export async function geminiOcrDocument(
@@ -135,16 +220,36 @@ export async function geminiOcrDocument(
     accessToken,
   );
 }
+/** Never trust the model to return every array: a missing one used to throw. */
+export function normalizeFuelResult(
+  r: Partial<GeminiFuelResult>,
+): GeminiFuelResult {
+  return {
+    date: r.date ?? null,
+    shift: r.shift ?? null,
+    confidence: r.confidence ?? "low",
+    pumps: Array.isArray(r.pumps) ? r.pumps : [],
+    expenses: Array.isArray(r.expenses) ? r.expenses : [],
+    tanks: Array.isArray(r.tanks) ? r.tanks : [],
+    tillAmounts: Array.isArray(r.tillAmounts) ? r.tillAmounts : [],
+    tillAmount: r.tillAmount ?? null,
+    cashAmount: r.cashAmount ?? null,
+    totalSalesWritten: r.totalSalesWritten ?? null,
+    notes: Array.isArray(r.notes) ? r.notes : [],
+  };
+}
 export async function geminiExtractFuelSales(
   file: File,
   context?: Record<string, unknown>,
   accessToken?: string | null,
 ): Promise<GeminiFuelResult> {
-  return callGemini<GeminiFuelResult>(
-    file,
-    "fuel_sales",
-    context || {},
-    accessToken,
+  return normalizeFuelResult(
+    await callGemini<GeminiFuelResult>(
+      file,
+      "fuel_sales",
+      context || {},
+      accessToken,
+    ),
   );
 }
 export async function geminiExtractMpesaStatement(
