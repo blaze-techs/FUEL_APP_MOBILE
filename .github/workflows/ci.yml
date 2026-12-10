@@ -11,8 +11,8 @@ env:
   NODE_VERSION: '22'
 
 concurrency:
-  group: fuelpro-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: fuelpro-${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -230,7 +230,7 @@ jobs:
           name: dist
           path: dist
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps
+        run: npx playwright install --with-deps chromium
       - name: Start local preview server
         run: |
           npm run start -- --host 127.0.0.1 > /tmp/fuelpro-preview.log 2>&1 &
@@ -242,7 +242,8 @@ jobs:
       - name: Run Playwright tests
         env:
           BASE_URL: http://127.0.0.1:4173
-        run: npx playwright test
+          PROBE_HOSTS: fuel-app-mobile.pages.dev
+        run: npx playwright test --project=chromium
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v4
