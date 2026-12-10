@@ -39,7 +39,7 @@ import {
 import { recordPriceChange } from "@/react-app/lib/price-history";
 import type { PriceSchedule } from "@/react-app/lib/forecourt-features";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, previousShiftKey } from "@/react-app/lib/dates";
 
 // Operational prices start unknown (0). They are supplied ONLY by the station's
 // own fuel_types_config (Fuel Type Manager / DeliveryTracker / SetupWizard
@@ -1118,14 +1118,7 @@ function inheritPreviousShiftContinuity(
     return { ...state, salesDate: date, shift };
   }
 
-  const isNight = String(shift).toLowerCase() === "night";
-  const previousKey = isNight
-    ? `${date}_Day`
-    : (() => {
-        const d = new Date(`${date}T00:00:00`);
-        d.setUTCDate(d.getUTCDate() - 1);
-        return `${d.toISOString().slice(0, 10)}_Night`;
-      })();
+  const previousKey = previousShiftKey(date, shift);
   const previous = state.salesHistory?.[previousKey] as any;
   if (!previous) return { ...state, salesDate: date, shift };
 

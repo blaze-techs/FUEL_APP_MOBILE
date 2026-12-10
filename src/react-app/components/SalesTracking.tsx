@@ -66,7 +66,7 @@ import {
   parseShiftReconciliationWorkbook,
   type ShiftReconciliationWorkbook,
 } from "@/react-app/lib/shift-reconciliation-workbook";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, previousShiftKey } from "@/react-app/lib/dates";
 
 interface ExtractedFieldEvidence {
   field: string;
@@ -308,10 +308,7 @@ async function loadOriginalShiftPhotos(
 }
 
 function previousShiftHistoryKey(date: string, shift: string): string {
-  if (String(shift).toLowerCase() === "night") return `${date}_Day`;
-  const d = new Date(`${date}T00:00:00`);
-  d.setUTCDate(d.getUTCDate() - 1);
-  return `${d.toISOString().slice(0, 10)}_Night`;
+  return previousShiftKey(date, shift);
 }
 
 /**
@@ -1594,6 +1591,22 @@ export default function SalesTracking() {
     setShowScanPanel(false);
   };
 
+  /** Integrity findings for a scan, computed against the current pump rows. */
+  const scanIntegrity = (data: ScanResultData | null | undefined) => {
+    if (!data?.pumps?.length)
+      return { warnings: [] as string[], unmatched: [] as string[] };
+    const working: Record<string, any[]> = {};
+    for (const ft of trackedFuelTypes)
+      working[ft] = [...(pumpsForType(ft) || [])];
+    const r = mergeScannedPumps({
+      pumps: data.pumps as any[],
+      working,
+      fuelTypes: trackedFuelTypes,
+      continuityLocked,
+    });
+    return { warnings: r.warnings, unmatched: r.unmatched };
+  };
+
   const applyScannedData = (override?: ScanResultData) => {
     const data = override || editableResult || scanResult;
     if (!data) return { needsReview: false };
@@ -1651,6 +1664,12 @@ export default function SalesTracking() {
         const missingCount = configuredMeterCount - merged.matched;
         toastError(
           `Only ${merged.matched} of ${configuredMeterCount} configured pump/nozzle meters were matched. ${missingCount} meter(s) still need a reading or explicit inactive/missing review; do not treat this shift as fully verified.`,
+        );
+      }
+      if (merged.warnings.length) {
+        toastError(
+          `Check before saving: ${merged.warnings.slice(0, 3).join(" ")}${merged.warnings.length > 3 ? ` (+${merged.warnings.length - 3} more)` : ""}`,
+          12000,
         );
       }
       if (merged.unmatched.length) {
@@ -3688,6 +3707,22 @@ export default function SalesTracking() {
                     </span>
                   ))}
                 </div>
+
+                {scanIntegrity(editableResult).warnings.length > 0 && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
+                  >
+                    <p className="font-semibold mb-1">
+                      Nozzle checks - please review
+                    </p>
+                    <ul className="list-disc pl-4 space-y-1">
+                      {scanIntegrity(editableResult).warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {(!editableResult.pumps ||
                   editableResult.pumps.length === 0) && (

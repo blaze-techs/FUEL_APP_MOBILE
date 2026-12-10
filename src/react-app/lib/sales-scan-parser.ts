@@ -227,6 +227,10 @@ function labelledAmount(text: string, labelRe: RegExp): number | undefined {
   const n = toNumber(m[1]);
   return n >= 0 ? n : undefined;
 }
+const MIN_METER_KSH = 1000;
+const EXPENSE_WORD_RE =
+  /^(?:supp|lunch|gener|salon|boss|bank|kcb|amref|water|trans|elec|airt|labo|sala|serv|till|cash|total|petr|dies)/i;
+
 function explicitPumpId(line: string): { id: string; rest: string } | null {
   const m = line.match(/^([A-Za-z]{1,8}[\s-]?\d{1,3})\b[\s:;-]*(.*)$/);
   if (!m) return null;
@@ -823,8 +827,22 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
     const line = lines[lineIndex];
     const id = explicitPumpId(line);
     if (!id) continue;
+    // An expense line ("Generator - 10 x 234.10", "A522 - 230 10x 20") is not
+    // a nozzle: multiplication, or an id that is a known expense word.
+    if (/\d\s*[x×*]\s*\d/i.test(id.rest) || EXPENSE_WORD_RE.test(id.id))
+      continue;
     const v = numericValues(id.rest);
     if (v.length < 2) continue;
+    // Ksh totalizers are large cumulative counters. Small numbers are almost
+    // always OCR noise from handwriting.
+    // A fuel name or a written sales figure that agrees with the delta (checked
+    // below) is independent evidence, so only anonymous small pairs are noise.
+    if (
+      !fuelFromText(id.rest) &&
+      v.length < 3 &&
+      (v[0] < MIN_METER_KSH || v[1] < MIN_METER_KSH)
+    )
+      continue;
     const ft = fuelFromText(id.rest);
     if (v.length >= 4) {
       // The sheet's own header decides which number is which counter; the
@@ -931,6 +949,21 @@ export function extractSalesSheetFromText(rawText: string): SalesSheetFields {
       )
     )
       expenses.push({ name: label, amount: nums[nums.length - 1] });
+  }
+  // Sanity gate. A shift total of a few hundred shillings (or cash of a few
+  // tens) is handwriting noise, not a reading; presenting it as extracted
+  // data with "medium" confidence invites the operator to apply it.
+  if (totalSales !== undefined && totalSales < 1000 && pumps.length === 0) {
+    notes.push(
+      `Ignored an implausible total sales value (${totalSales}); it is most likely a misread.`,
+    );
+    totalSales = undefined;
+  }
+  if (cashAmount !== undefined && cashAmount > 0 && cashAmount < 100) {
+    notes.push(
+      `Ignored an implausible cash value (${cashAmount}); it is most likely a misread.`,
+    );
+    cashAmount = undefined;
   }
   const hasBackwardCounters = pumps.some(
     (pump) =>

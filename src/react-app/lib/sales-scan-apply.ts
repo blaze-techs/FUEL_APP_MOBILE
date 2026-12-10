@@ -35,6 +35,12 @@ export interface MergeScannedPumpsResult {
   unmatched: string[];
   created: number;
   matched: number;
+  /**
+   * Integrity findings the operator must see (missing / duplicate nozzles,
+   * opening readings that disagree with the inherited closing, implausible
+   * implied prices, backward counters). They never silently change data.
+   */
+  warnings: string[];
 }
 
 const defaultMakeId = (code: string, index: number) =>
@@ -87,10 +93,25 @@ export function mergeScannedPumps({
   }
 
   const unmatched: string[] = [];
+  const warnings: string[] = [];
+  const touched = new Set<string>();
+  const seenScanned = new Set<string>();
   let created = 0;
   let matched = 0;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.05;
 
   for (const pump of pumps || []) {
+    // The same nozzle appearing twice (same photo uploaded twice, or a sheet
+    // photographed twice) must be counted once.
+    const dupKey = `${normaliseId(pump.name)}|${Number(pump.openingReading ?? 0)}|${Number(pump.openingLitres ?? 0)}`;
+    if (seenScanned.has(dupKey)) {
+      warnings.push(
+        `${pump.name || "A nozzle"} appears more than once in the scan (same opening readings); the duplicate was ignored.`,
+      );
+      continue;
+    }
+    seenScanned.add(dupKey);
+
     const explicitType = normalizeFuelType(pump.fuelType || "");
     const stableScannedId = normaliseId(pump.name);
     if (continuityLocked && stableScannedId) {
@@ -148,6 +169,17 @@ export function mergeScannedPumps({
           Math.round((closingKsh - openingKsh + Number.EPSILON) * 100) / 100;
         const salesL =
           Math.round((closingL - openingL + Number.EPSILON) * 100) / 100;
+        touched.add(`${fuelType}:${index}`);
+        const inheritedKsh = Number(row.closingKsh || row.openingKsh || 0);
+        if (
+          pump.openingReading != null &&
+          inheritedKsh > 0 &&
+          !near(inheritedKsh, openingKsh)
+        ) {
+          warnings.push(
+            `${row.id}: photo opening ${openingKsh.toLocaleString("en-US", { minimumFractionDigits: 2 })} differs from the previous shift closing ${inheritedKsh.toLocaleString("en-US", { minimumFractionDigits: 2 })} (photo value used). Check for a missed shift, a meter reset or a misread digit.`,
+          );
+        }
         next[fuelType][index] = {
           ...row,
           name: pump.name || row.name,
@@ -159,6 +191,7 @@ export function mergeScannedPumps({
           salesKsh,
         };
         matched += 1;
+        checkRow(next[fuelType][index], warnings);
         continue;
       }
       if (lockedMatches.length > 1) {
@@ -234,6 +267,24 @@ export function mergeScannedPumps({
     candidates.sort((a, b) => b.score - a.score);
     const bestScore = candidates[0]?.score;
     const bestMatches = candidates.filter((c) => c.score === bestScore);
+
+    // A label that names one nozzle while the opening meter belongs to a
+    // different nozzle is a misread label. Writing it would overwrite another
+    // pump's readings, so it goes to the operator instead.
+    if (idMatches.length === 1 && bestMatches.length === 1 && openingKsh > 0) {
+      const idRow = next[idMatches[0].fuelType][idMatches[0].index];
+      const best = bestMatches[0];
+      const sameRow =
+        best.fuelType === idMatches[0].fuelType &&
+        best.index === idMatches[0].index;
+      if (!sameRow && !near(Number(idRow.openingKsh || 0), openingKsh)) {
+        unmatched.push(
+          `${pump.name} (label says ${idRow.id} but its opening meter belongs to ${next[best.fuelType][best.index].id})`,
+        );
+        continue;
+      }
+    }
+
     const match =
       idMatches.length === 1
         ? { fuelType: idMatches[0].fuelType, index: idMatches[0].index }
@@ -245,6 +296,13 @@ export function mergeScannedPumps({
 
     if (match) {
       const row = next[match.fuelType][match.index];
+      touched.add(`${match.fuelType}:${match.index}`);
+      const rowOpenKsh = Number(row.openingKsh || 0);
+      if (openingKsh > 0 && rowOpenKsh > 0 && !near(rowOpenKsh, openingKsh)) {
+        warnings.push(
+          `${row.id}: photo opening ${openingKsh.toLocaleString("en-US", { minimumFractionDigits: 2 })} differs from ${continuityLocked ? "the previous shift closing" : "the current opening"} ${rowOpenKsh.toLocaleString("en-US", { minimumFractionDigits: 2 })}${continuityLocked ? " (inherited value kept)" : ""}. Check for a missed shift, a meter reset or a misread digit.`,
+        );
+      }
       const appliedOpeningKsh = continuityLocked
         ? Number(row.closingKsh || 0)
         : openingKsh;
@@ -265,6 +323,8 @@ export function mergeScannedPumps({
           100,
       };
       matched += 1;
+      const upd = next[match.fuelType][match.index];
+      checkRow(upd, warnings);
       continue;
     }
 
@@ -296,13 +356,50 @@ export function mergeScannedPumps({
         salesKsh: closingKsh - openingKsh,
       });
       created += 1;
+      checkRow(rows[rows.length - 1], warnings);
       continue;
     }
 
     unmatched.push(`${pump.name || "Unlabelled pump"} (no fuel type assigned)`);
   }
 
-  return { working: next, unmatched, created, matched };
+  // Nozzles the station has but the scan did not mention. A partial photo is
+  // legitimate (a nozzle may be unused), but it must never pass unnoticed.
+  if (matched + created > 0) {
+    const missing: string[] = [];
+    for (const fuelType of Object.keys(next)) {
+      next[fuelType].forEach((row, index) => {
+        if (
+          !touched.has(`${fuelType}:${index}`) &&
+          index < (working[fuelType] || []).length
+        )
+          missing.push(row.id);
+      });
+    }
+    if (missing.length)
+      warnings.push(
+        `Not found in the scan: ${missing.join(", ")}. ${missing.length === 1 ? "That nozzle keeps" : "Those nozzles keep"} the inherited readings - add the missing photo or confirm ${missing.length === 1 ? "it was" : "they were"} not used.`,
+      );
+  }
+
+  return { working: next, unmatched, created, matched, warnings };
+}
+
+/** Per-nozzle sanity: counters never run backwards; Ksh/L must be a real price. */
+function checkRow(row: PumpRow, warnings: string[]): void {
+  if (row.salesKsh < 0 || row.salesL < 0) {
+    warnings.push(
+      `${row.id}: a closing meter is below its opening (a totalizer cannot go backwards). Correct it before saving.`,
+    );
+    return;
+  }
+  if (row.salesKsh > 0 && row.salesL > 0) {
+    const price = row.salesKsh / row.salesL;
+    if (price < 20 || price > 1000)
+      warnings.push(
+        `${row.id}: Ksh sold / litres sold = ${price.toFixed(2)} per litre, which is not a plausible fuel price. Check the Ksh and Litres readings were not swapped or misread.`,
+      );
+  }
 }
 
 /**
@@ -311,5 +408,8 @@ export function mergeScannedPumps({
  * mergeScannedPumps works on copies, so nothing is written.
  */
 export function scannedPumpsNeedReview(args: MergeScannedPumpsArgs): boolean {
-  return mergeScannedPumps(args).unmatched.length > 0;
+  // Unplaceable pumps AND integrity warnings (missing / duplicate nozzle,
+  // opening mismatch, bad price, backward counter) both stop auto-apply.
+  const r = mergeScannedPumps(args);
+  return r.unmatched.length > 0 || r.warnings.length > 0;
 }
