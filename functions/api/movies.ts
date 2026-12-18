@@ -11,12 +11,25 @@
  *
  * Lives at functions/api/movies.ts → /api/movies
  *
+ * `source=olloflix` selects the ADDITIONAL catalogue/playback source. It is
+ * served by the SHARED module `src/server/vercel-api/_lib/olloflix.js` (Pages
+ * Functions bundle relative imports fine — the same pattern as
+ * `webgl-capability-shim.js`), so the Vercel handler and this twin cannot
+ * drift apart.
+ *
  * GET /api/movies?mode=catalog
  * GET /api/movies?mode=browse&slider=trending|latest|top10[&genre=N]
  * GET /api/movies?mode=search&q=X
  * GET /api/movies?mode=title&id=429&slug=avatar
  * GET /api/movies?mode=player&id=429[&episode=9977]
  */
+import {
+  isOlloflixSource,
+  olloflixBrowse,
+  olloflixCatalog,
+  olloflixTitle,
+  type OlloflixKind,
+} from "../../src/server/vercel-api/_lib/olloflix.js";
 
 interface Env {}
 
@@ -340,7 +353,53 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       headers: { "Content-Type": "application/json", ...corsHeaders },
     });
 
+  const ollo = isOlloflixSource(url.searchParams.get("source"));
+
   try {
+    // ---- OLLOFLIX SOURCE (additional catalogue) ---------------------------
+    // Proxied server-side: the client gets clean JSON with no Adsterra
+    // script, no ad-locker gate and no redirect to the upstream streaming
+    // host. Playback then resolves natively from the real TMDB id.
+    if (ollo) {
+      if (mode === "catalog") return json(await olloflixCatalog());
+      if (mode === "browse") {
+        return json(
+          await olloflixBrowse({
+            slider: url.searchParams.get("slider") || "popular",
+            genre: url.searchParams.get("genre"),
+            page: Number(url.searchParams.get("page")) || 1,
+          }),
+        );
+      }
+      if (mode === "search") {
+        const query = url.searchParams.get("q") || "";
+        if (!query.trim()) return json({ titles: [], count: 0 });
+        return json(
+          await olloflixBrowse({
+            query,
+            page: Number(url.searchParams.get("page")) || 1,
+          }),
+        );
+      }
+      if (mode === "title") {
+        const id = Number(url.searchParams.get("id"));
+        if (!Number.isInteger(id) || id <= 0)
+          return json({ error: "Missing id", title: null }, 400);
+        const rawType = url.searchParams.get("type");
+        const kind: OlloflixKind =
+          rawType === "tv" || rawType === "series" ? "series" : "movie";
+        const seasonNum = Number(url.searchParams.get("season"));
+        return json({
+          title: await olloflixTitle(
+            id,
+            kind,
+            Number.isInteger(seasonNum) ? seasonNum : undefined,
+          ),
+        });
+      }
+      // native/vod/streams/player are provider-agnostic (keyed by TMDB id).
+    }
+
     if (mode === "player") {
       const id = url.searchParams.get("id");
       if (!id) return json({ error: "Missing id", url: null }, 400);
@@ -467,9 +526,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     if (mode === "browse") {
       const slider = url.searchParams.get("slider") || "trending";
       const genre = url.searchParams.get("genre");
-      const pageNum = Number(url.searchParams.get("page")) > 1
-        ? Number(url.searchParams.get("page"))
-        : 1;
+      const pageNum =
+        Number(url.searchParams.get("page")) > 1
+          ? Number(url.searchParams.get("page"))
+          : 1;
       // Genres are their own upstream route keyed by NAME; `?genre=` on a
       // slider route is silently ignored (returns the unfiltered slider).
       let path = `/${SU_LOCALE}/browse/${encodeURIComponent(slider)}${pageNum > 1 ? `?page=${pageNum}` : ""}`;

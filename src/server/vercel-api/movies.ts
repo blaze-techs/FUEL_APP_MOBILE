@@ -44,6 +44,13 @@ import {
   isVodTarget,
   type VsType,
 } from "./_lib/vsembed.js";
+import {
+  isOlloflixSource,
+  olloflixBrowse,
+  olloflixCatalog,
+  olloflixTitle,
+  type OlloflixKind,
+} from "./_lib/olloflix.js";
 
 /**
  * vixcloud.co blocks Vercel/AWS serverless IPs (403) but allows Cloudflare
@@ -135,8 +142,65 @@ export default async function handler(
   }
 
   const mode = (q.mode as string) || "catalog";
+  // `source=olloflix` selects the ADDITIONAL catalogue/playback source
+  // (reverse-engineered from olloFlix). Absent/anything else keeps the
+  // existing streamingunity source, so current behaviour is untouched.
+  const ollo = isOlloflixSource(q.source);
 
   try {
+    // ---- OLLOFLIX SOURCE: catalog / browse / search / title ----------------
+    // Their catalogue APIs are proxied server-side so the client receives
+    // clean JSON: no Adsterra script, no `/verify-locker.php` ad gate, no
+    // redirect to their streaming host, and no upstream hostname.
+    if (ollo) {
+      if (mode === "catalog") {
+        const payload = await olloflixCatalog();
+        r.status(200).json(payload);
+        return;
+      }
+      if (mode === "browse") {
+        const payload = await olloflixBrowse({
+          slider: q.slider || "popular",
+          genre: q.genre ?? null,
+          page: Number(q.page) || 1,
+        });
+        r.status(200).json(payload);
+        return;
+      }
+      if (mode === "search") {
+        const query = (q.q as string) || "";
+        if (!query.trim()) {
+          r.status(200).json({ titles: [], count: 0 });
+          return;
+        }
+        const payload = await olloflixBrowse({
+          query,
+          page: Number(q.page) || 1,
+        });
+        r.status(200).json(payload);
+        return;
+      }
+      if (mode === "title") {
+        const id = Number(q.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          r.status(400).json({ error: "Missing id", title: null });
+          return;
+        }
+        const kind: OlloflixKind =
+          q.type === "tv" || q.type === "series" ? "series" : "movie";
+        const seasonNum = Number(q.season);
+        const title = await olloflixTitle(
+          id,
+          kind,
+          Number.isInteger(seasonNum) ? seasonNum : undefined,
+        );
+        r.status(200).json({ title });
+        return;
+      }
+      // Every other mode (native/vod/streams/player) is provider-agnostic and
+      // keyed by the TMDB id, which olloFlix titles carry — fall through.
+    }
+
     // ---- PLAYER: return the fresh token-bearing vixcloud iframe URL ----
     if (mode === "player") {
       const id = q.id;

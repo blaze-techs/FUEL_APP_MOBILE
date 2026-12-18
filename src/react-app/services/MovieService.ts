@@ -28,6 +28,21 @@ export interface MovieItem {
   tmdbId?: number | null;
   /** IMDb id — secondary embed fallback key (2embed). */
   imdbId?: string | null;
+  /** Which catalogue produced this item (defaults to the streamingunity one). */
+  source?: MovieSource;
+}
+
+/**
+ * Catalogue source. `"su"` is the original streamingunity.vip proxy; the
+ * `"olloflix"` source is the additional reverse-engineered olloFlix catalogue
+ * (real TMDB ids, so playback resolves through the native ad-free resolver).
+ * Ids are only meaningful WITHIN a source, which is why the source is carried
+ * on every item and echoed back on detail/play requests.
+ */
+export type MovieSource = "su" | "olloflix";
+
+function sourceParam(source?: MovieSource): string {
+  return source === "olloflix" ? "&source=olloflix" : "";
 }
 
 export interface MovieSlider {
@@ -489,8 +504,10 @@ function withTvmazeSeasons(
   };
 }
 
-export async function fetchMovieCatalog(): Promise<MovieCatalog> {
-  const path = `/api/movies?mode=catalog`;
+export async function fetchMovieCatalog(
+  source: MovieSource = "su",
+): Promise<MovieCatalog> {
+  const path = `/api/movies?mode=catalog${sourceParam(source)}`;
   const data = await getJson<MovieCatalog>(path, {
     forceFresh: true,
     isUsable: (value) =>
@@ -500,6 +517,10 @@ export async function fetchMovieCatalog(): Promise<MovieCatalog> {
       ),
   });
   if (data) return data;
+  // The olloFlix source is served by its own server-side fallback (their API,
+  // then TMDB), so the streamingunity snapshot must NEVER be substituted for
+  // it — ids are only meaningful within a source.
+  if (source === "olloflix") return { sliders: [], genres: [] };
   // Upstream (streamingunity) is datacenter-blocked for the serverless proxy,
   // so the live catalog can come back empty. Fall back to the bundled snapshot
   // of the real movies/series catalog so the Movies/Series surface ALWAYS
@@ -513,13 +534,24 @@ export async function fetchMovieCatalog(): Promise<MovieCatalog> {
 export async function fetchMovieBrowse(
   slider: string,
   genre?: number,
+  source: MovieSource = "su",
 ): Promise<{ label: string | null; titles: MovieItem[]; count: number }> {
   const g = genre ? `&genre=${genre}` : "";
   const data = await getJson<{
     label: string | null;
     titles: MovieItem[];
     count: number;
-  }>(`/api/movies?mode=browse&slider=${encodeURIComponent(slider)}${g}`);
+  }>(
+    `/api/movies?mode=browse&slider=${encodeURIComponent(slider)}${g}${sourceParam(source)}`,
+  );
+  if (source === "olloflix") {
+    // No cross-source seeding: return exactly what the olloFlix source served.
+    return {
+      label: data?.label ?? null,
+      titles: Array.isArray(data?.titles) ? data.titles : [],
+      count: Array.isArray(data?.titles) ? data.titles.length : 0,
+    };
+  }
   if (data && Array.isArray(data.titles) && data.titles.length > 0) return data;
   const seed = await loadMovieSeed();
   // Genre browse first: the harvested genre lists span the WHOLE catalogue
@@ -569,11 +601,20 @@ export async function browseGlobalTitles(
 }
 
 /** Search movies by query. */
-export async function searchMovies(q: string): Promise<MovieItem[]> {
+export async function searchMovies(
+  q: string,
+  source: MovieSource = "su",
+): Promise<MovieItem[]> {
   if (!q.trim()) return [];
   const data = await getJson<{ titles: MovieItem[]; count: number }>(
-    `/api/movies?mode=search&q=${encodeURIComponent(q)}`,
+    `/api/movies?mode=search&q=${encodeURIComponent(q)}${sourceParam(source)}`,
   );
+  // The olloFlix source is searched server-side against its own catalogue
+  // (~20k movies + series), so its results are authoritative and must not be
+  // merged with the streamingunity snapshots (ids are source-scoped).
+  if (source === "olloflix") {
+    return Array.isArray(data?.titles) ? data.titles : [];
+  }
   const needle = q.trim().toLowerCase();
   const seen = new Set<string>();
   const out: MovieItem[] = [];
@@ -607,9 +648,14 @@ export async function fetchMovieDetail(
   id: number,
   slug: string,
   season?: number,
+  source: MovieSource = "su",
 ): Promise<MovieDetail | null> {
-  const base = await fetchMovieDetailRaw(id, slug, season);
+  const base = await fetchMovieDetailRaw(id, slug, season, source);
   if (!base) return null;
+  // The olloFlix source already ships complete episode lists, and its ids do
+  // not map to IMDb in the streamingunity snapshots — so no cross-source
+  // enrichment is applied to it.
+  if (source === "olloflix") return base;
   // Series must ALWAYS expose a usable episode list. The upstream detail and
   // the bundled snapshot frequently carry seasons but no episodes, which left
   // the user able to change Season yet never pick an episode. TVMaze (keyless,
@@ -628,11 +674,19 @@ async function fetchMovieDetailRaw(
   id: number,
   slug: string,
   season?: number,
+  source: MovieSource = "su",
 ): Promise<MovieDetail | null> {
   const s = season && season >= 1 ? `&season=${season}` : "";
   const data = await getJson<{ title: MovieDetail | null }>(
-    `/api/movies?mode=title&id=${id}&slug=${encodeURIComponent(slug)}${s}`,
+    `/api/movies?mode=title&id=${id}&slug=${encodeURIComponent(slug)}${s}${sourceParam(source)}`,
   );
+  if (source === "olloflix") {
+    const title = data?.title;
+    if (!title) return null;
+    // Guarantee the player can always resolve the native stream: olloFlix ids
+    // ARE TMDB ids.
+    return { ...title, tmdbId: title.tmdbId ?? id, source: "olloflix" };
+  }
   if (data?.title) return data.title;
   // Live detail is datacenter-blocked upstream — fall back to the bundled
   // detail snapshot so playback can still resolve the tmdb/imdb ids the embed

@@ -71,6 +71,7 @@ import {
   type MovieItem,
   type MovieDetail,
   type MovieGenre,
+  type MovieSource,
   type MovieStreamInfo,
   type ClassicMovieItem,
 } from "@/react-app/services/MovieService";
@@ -80,11 +81,44 @@ const FAVORITES_KEY = "movie_favorites";
 const WATCHLIST_KEY = "movie_watchlist";
 const HISTORY_KEY = "movie_history";
 const AUTO_NEXT_KEY = "movie_auto_next";
+const SOURCE_KEY = "fuelpro_movies_source";
 const HISTORY_MAX = 24;
 const FAVORITES_MAX = 100;
 
 type ViewMode = "catalog" | "search" | "genre" | "classics" | "global";
 type TypeFilter = "all" | "movie" | "tv";
+
+/**
+ * Catalogue sources. `"su"` is the original streamingunity proxy; the
+ * `"olloflix"` source is the additional reverse-engineered olloFlix catalogue.
+ * Each has its own slider vocabulary because they are different upstreams.
+ */
+const SOURCE_LABELS: Record<MovieSource, string> = {
+  su: "Classic",
+  olloflix: "OlloFlix",
+};
+
+const SOURCE_SLIDERS: Record<MovieSource, { id: string; label: string }[]> = {
+  su: [
+    { id: "trending", label: "Trending" },
+    { id: "latest", label: "Latest" },
+    { id: "top10", label: "Top 10" },
+  ],
+  olloflix: [
+    { id: "popular", label: "Popular" },
+    { id: "newmovies", label: "New movies" },
+    { id: "newseries", label: "New series" },
+    { id: "toprated", label: "Top rated" },
+  ],
+};
+
+function readStoredSource(): MovieSource {
+  try {
+    return localStorage.getItem(SOURCE_KEY) === "olloflix" ? "olloflix" : "su";
+  } catch {
+    return "su";
+  }
+}
 
 interface Props {
   accent?: "blue" | "purple" | "amber";
@@ -979,6 +1013,16 @@ function buildEmbedCandidates(
         ? `https://vidlink.pro/tv/${tmdb}/${s}/${e}`
         : `https://vidlink.pro/movie/${tmdb}`,
     });
+    // Server 8 — vidsrc.cc v2, the provider olloFlix lists first (the extra
+    // source's own registry). Cloudflare challenges it from datacenter IPs but
+    // it serves browser IPs, so it is a real last-resort candidate rather than
+    // dead weight. Kept LAST so the verified providers still win.
+    out.push({
+      label: "Server 8",
+      url: isTv
+        ? `https://vidsrc.cc/v2/embed/tv/${tmdb}/${s}/${e}`
+        : `https://vidsrc.cc/v2/embed/movie/${tmdb}`,
+    });
   }
   if (imdb && !tmdb) {
     // IMDb-only titles (e.g. harvested Wikidata entries without a TMDB id):
@@ -1464,6 +1508,10 @@ export default function MoviesEmbed({
 
   // ── UI state ──────────────────────────────────────────────────────────────
   const [view, setView] = useState<ViewMode>("catalog");
+  // Additional catalogue source (reverse-engineered olloFlix). Persisted so the
+  // choice survives a reload; defaults to the original source.
+  const [catalogSource, setCatalogSource] =
+    useState<MovieSource>(readStoredSource);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [catalogSliders, setCatalogSliders] = useState<
@@ -1549,14 +1597,14 @@ export default function MoviesEmbed({
   const cloudLoadCompleteRef = useRef(false);
   const localModifiedRef = useRef(false);
 
-  // ── Load catalog on mount ─────────────────────────────────────────────────
+  // ── Load catalog on mount (and whenever the source changes) ───────────────
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       setError(null);
       try {
-        const cat = await fetchMovieCatalog();
+        const cat = await fetchMovieCatalog(catalogSource);
         if (cancelled) return;
         setCatalogSliders(cat.sliders);
         setGenres(cat.genres);
@@ -1570,7 +1618,29 @@ export default function MoviesEmbed({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [catalogSource]);
+
+  /** Switch catalogue source: reset the view state so nothing from the other
+   *  source's id space leaks into the new one. */
+  const changeSource = (next: MovieSource) => {
+    if (next === catalogSource) return;
+    setCatalogSource(next);
+    try {
+      localStorage.setItem(SOURCE_KEY, next);
+    } catch {
+      /* persistence is optional */
+    }
+    setView("catalog");
+    setActiveGenre(null);
+    setSearchQuery("");
+    setSearchResults([]);
+    setBrowseTitles([]);
+    setSelected(null);
+    setDetail(null);
+    setStreamInfo(null);
+    setUseEmbedFallback(false);
+    setVisibleCount(48);
+  };
 
   // ── Load classics on mount (guaranteed-playable public-domain catalog) ────
   useEffect(() => {
@@ -1641,12 +1711,16 @@ export default function MoviesEmbed({
   const loadBrowse = useCallback(
     async (slider: string, genre?: number | null) => {
       setLoading(true);
-      const data = await fetchMovieBrowse(slider, genre ?? undefined);
+      const data = await fetchMovieBrowse(
+        slider,
+        genre ?? undefined,
+        catalogSource,
+      );
       setBrowseTitles(data.titles);
       setBrowseSlider(slider);
       setLoading(false);
     },
-    [],
+    [catalogSource],
   );
 
   const handleGenre = (genreId: number | null) => {
@@ -1683,16 +1757,19 @@ export default function MoviesEmbed({
   };
 
   // ── Search ────────────────────────────────────────────────────────────────
-  const runSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
-      setView("catalog");
-      setSearchResults([]);
-      return;
-    }
-    setView("search");
-    const results = await searchMovies(q);
-    setSearchResults(results);
-  }, []);
+  const runSearch = useCallback(
+    async (q: string) => {
+      if (!q.trim()) {
+        setView("catalog");
+        setSearchResults([]);
+        return;
+      }
+      setView("search");
+      const results = await searchMovies(q, catalogSource);
+      setSearchResults(results);
+    },
+    [catalogSource],
+  );
 
   // In classics view, filter the already-loaded classics list client-side.
   const filteredClassics =
@@ -1740,23 +1817,25 @@ export default function MoviesEmbed({
     setStreamError(null);
     setUseEmbedFallback(false);
     setDetailLoading(true);
-    void fetchMovieDetail(item.id, item.slug).then((d) => {
-      setSelectedSeason(d?.loadedSeason?.number ?? null);
-      // track in continue-watching history
-      if (cloudLoadCompleteRef.current && user?.id) {
-        setHistory((prev) => {
-          const next = [item, ...prev.filter((h) => h.id !== item.id)].slice(
-            0,
-            HISTORY_MAX,
-          );
-          persist(HISTORY_KEY, next);
-          return next;
-        });
-      }
-      setDetail(d);
-      detailRef.current = d;
-      setDetailLoading(false);
-    });
+    void fetchMovieDetail(item.id, item.slug, undefined, catalogSource).then(
+      (d) => {
+        setSelectedSeason(d?.loadedSeason?.number ?? null);
+        // track in continue-watching history
+        if (cloudLoadCompleteRef.current && user?.id) {
+          setHistory((prev) => {
+            const next = [item, ...prev.filter((h) => h.id !== item.id)].slice(
+              0,
+              HISTORY_MAX,
+            );
+            persist(HISTORY_KEY, next);
+            return next;
+          });
+        }
+        setDetail(d);
+        detailRef.current = d;
+        setDetailLoading(false);
+      },
+    );
   };
 
   // ── Season switch — fetch that season's episodes (series/TV/limited) ─────
@@ -1767,7 +1846,12 @@ export default function MoviesEmbed({
     setStreamInfo(null);
     setStreamError(null);
     setSeasonLoading(true);
-    void fetchMovieDetail(selected.id, selected.slug, seasonNum).then((d) => {
+    void fetchMovieDetail(
+      selected.id,
+      selected.slug,
+      seasonNum,
+      catalogSource,
+    ).then((d) => {
       if (d) {
         setDetail(d);
         detailRef.current = d;
@@ -1795,9 +1879,12 @@ export default function MoviesEmbed({
     let d = detailRef.current;
     const resolveAndEmbed = async (): Promise<void> => {
       if (!d && selected) {
-        d = await fetchMovieDetail(selected.id, selected.slug).catch(
-          () => null,
-        );
+        d = await fetchMovieDetail(
+          selected.id,
+          selected.slug,
+          undefined,
+          catalogSource,
+        ).catch(() => null);
         if (d) {
           setDetail(d);
           detailRef.current = d;
@@ -2080,6 +2167,43 @@ export default function MoviesEmbed({
         </span>
       </div>
 
+      {/* Catalogue source switcher — the olloFlix source is an ADDITIONAL
+          catalogue (reverse-engineered), proxied server-side so no ads,
+          redirects or ad-locker gates ever reach the client. */}
+      <div
+        className="flex flex-wrap gap-1.5 items-center"
+        role="group"
+        aria-label="Catalogue source"
+      >
+        <span className="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+          Source
+        </span>
+        {(["su", "olloflix"] as MovieSource[]).map((src) => (
+          <button
+            key={src}
+            onClick={() => changeSource(src)}
+            aria-pressed={catalogSource === src}
+            title={
+              src === "olloflix"
+                ? "OlloFlix catalogue (additional source) — ads, redirects and ad-locker gates removed"
+                : "Original catalogue source"
+            }
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+              catalogSource === src
+                ? "bg-violet-500 text-white"
+                : "bg-violet-500/15 text-violet-600 dark:text-violet-400 hover:bg-violet-500/25"
+            }`}
+          >
+            {SOURCE_LABELS[src]}
+          </button>
+        ))}
+        {catalogSource === "olloflix" && (
+          <span className="text-[10px] text-gray-500 dark:text-gray-400">
+            Ad-free · no redirects
+          </span>
+        )}
+      </div>
+
       {/* Genre pills + slider browse */}
       <div className="flex flex-wrap gap-1.5 items-center">
         <button
@@ -2125,17 +2249,13 @@ export default function MoviesEmbed({
         >
           Classics
         </button>
-        {["trending", "latest", "top10"].map((s) => (
+        {SOURCE_SLIDERS[catalogSource].map((s) => (
           <button
-            key={s}
-            onClick={() => handleSliderBrowse(s)}
+            key={s.id}
+            onClick={() => handleSliderBrowse(s.id)}
             className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-blue-500/15 text-blue-600 dark:text-blue-400 hover:bg-blue-500/25"
           >
-            {s === "trending"
-              ? "Trending"
-              : s === "latest"
-                ? "Latest"
-                : "Top 10"}
+            {s.label}
           </button>
         ))}
       </div>
