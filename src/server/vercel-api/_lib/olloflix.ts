@@ -354,7 +354,15 @@ function normalizeOllo(raw: OlloRaw): OlloflixItem | null {
   };
 }
 
-function normalizeTmdb(raw: TmdbRaw): OlloflixItem | null {
+/**
+ * `kind` is required for the discover endpoints: TMDB omits `media_type` on
+ * `discover/tv`, so inferring it from the row silently labelled every series as
+ * a movie.
+ */
+function normalizeTmdb(
+  raw: TmdbRaw,
+  kind?: "movie" | "tv",
+): OlloflixItem | null {
   const id = Number(raw?.id);
   if (!Number.isInteger(id) || id <= 0) return null;
   const name = String(raw.title || raw.name || "").trim();
@@ -367,7 +375,7 @@ function normalizeTmdb(raw: TmdbRaw): OlloflixItem | null {
     id,
     slug: slugify(name),
     name,
-    type: kindOf(raw),
+    type: kind ?? kindOf(raw),
     score: rating != null ? rating.toFixed(1) : null,
     age: null,
     seasonsCount: Number(raw.number_of_seasons) || 0,
@@ -470,7 +478,7 @@ async function tmdbBrowseFallback(
     );
     return (data?.results ?? [])
       .filter((r) => r.media_type !== "person")
-      .map(normalizeTmdb)
+      .map((r) => normalizeTmdb(r))
       .filter((x): x is OlloflixItem => Boolean(x));
   }
 
@@ -482,7 +490,7 @@ async function tmdbBrowseFallback(
       }),
     );
     return (data?.results ?? [])
-      .map(normalizeTmdb)
+      .map((r) => normalizeTmdb(r, "movie"))
       .filter(Boolean) as OlloflixItem[];
   }
   if (slider === "newseries") {
@@ -490,7 +498,7 @@ async function tmdbBrowseFallback(
       tmdb("discover/tv", { ...common, sort_by: "first_air_date.desc" }),
     );
     return (data?.results ?? [])
-      .map(normalizeTmdb)
+      .map((r) => normalizeTmdb(r, "tv"))
       .filter(Boolean) as OlloflixItem[];
   }
   if (slider === "toprated") {
@@ -499,8 +507,8 @@ async function tmdbBrowseFallback(
       getJson<{ results?: TmdbRaw[] }>(tmdb("tv/top_rated", common)),
     ]);
     return [
-      ...(movies?.results ?? []).map(normalizeTmdb),
-      ...(tv?.results ?? []).map(normalizeTmdb),
+      ...(movies?.results ?? []).map((r) => normalizeTmdb(r, "movie")),
+      ...(tv?.results ?? []).map((r) => normalizeTmdb(r, "tv")),
     ].filter(Boolean) as OlloflixItem[];
   }
   const data = await getJson<{ results?: TmdbRaw[] }>(
@@ -508,7 +516,7 @@ async function tmdbBrowseFallback(
   );
   return (data?.results ?? [])
     .filter((r) => r.media_type !== "person")
-    .map(normalizeTmdb)
+    .map((r) => normalizeTmdb(r))
     .filter((x): x is OlloflixItem => Boolean(x));
 }
 
