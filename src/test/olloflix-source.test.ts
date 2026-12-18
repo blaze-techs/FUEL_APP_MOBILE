@@ -213,6 +213,18 @@ describe("olloflix source — kind (movie vs series) contract", () => {
     expect(lib).toMatch(/:\s*derived\.length\s*\?\s*derived\s*:\s*\[1\]/);
   });
 
+  it("treats an ABSENT season as absent, not as Specials", () => {
+    // `Number(null) === 0` made the Cloudflare twin read a missing ?season= as
+    // "season 0" (TMDB Specials), so the same title opened on 300 extras there
+    // and on 10 real episodes on Vercel.
+    expect(cfHandler).toContain("rawSeason.trim()");
+    expect(cfHandler).toMatch(/Number\.NaN/);
+    expect(vercelHandler).toContain("String(rawSeason).trim()");
+    expect(cfHandler).not.toMatch(
+      /Number\(url\.searchParams\.get\("season"\)\)/,
+    );
+  });
+
   it("cannot stall the catalogue on a slow upstream", () => {
     // Measured live: a cold Cloudflare isolate took 36.5s because a stalled
     // socket had no timeout. Every upstream fetch is bounded and the four

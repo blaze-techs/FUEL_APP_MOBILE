@@ -189,7 +189,13 @@ export default async function handler(
         const rawType = q.type;
         const kind: OlloflixKind =
           rawType === "tv" || rawType === "series" ? "series" : "movie";
-        const seasonNum = Number(q.season);
+        // Treat an ABSENT season as absent (see the Cloudflare twin: Number(null)
+        // is 0, i.e. "Specials", which is never what a missing param means).
+        const rawSeason = q.season;
+        const seasonNum =
+          rawSeason == null || String(rawSeason).trim() === ""
+            ? Number.NaN
+            : Number(rawSeason);
         const seasonArg = Number.isInteger(seasonNum) ? seasonNum : undefined;
         let title = await olloflixTitle(id, kind, seasonArg);
         // A caller that does not know the kind (the Movies UI knows it, but a
@@ -346,7 +352,11 @@ export default async function handler(
         r.status(400).json({ error: "Missing id", title: null });
         return;
       }
-      const seasonNum = Number(q.season);
+      const rawSuSeason = q.season;
+      const seasonNum =
+        rawSuSeason == null || String(rawSuSeason).trim() === ""
+          ? Number.NaN
+          : Number(rawSuSeason);
       const page = await fetchSuPage(
         Number.isInteger(seasonNum) && seasonNum >= 1
           ? suSeasonPath(id, slug, seasonNum)

@@ -388,7 +388,15 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         const rawType = url.searchParams.get("type");
         const kind: OlloflixKind =
           rawType === "tv" || rawType === "series" ? "series" : "movie";
-        const seasonNum = Number(url.searchParams.get("season"));
+        // `Number(null)` is 0, so an ABSENT season used to look like an explicit
+        // request for season 0 (TMDB's Specials) — the reason this host opened a
+        // series on 300 extras while the other host (Number(undefined) = NaN)
+        // behaved correctly.
+        const rawSeason = url.searchParams.get("season");
+        const seasonNum =
+          rawSeason == null || rawSeason.trim() === ""
+            ? Number.NaN
+            : Number(rawSeason);
         const seasonArg = Number.isInteger(seasonNum) ? seasonNum : undefined;
         let title = await olloflixTitle(id, kind, seasonArg);
         // Unknown kind (no explicit `type`): retry the other one, so a series
@@ -448,7 +456,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       const id = url.searchParams.get("id");
       const slug = url.searchParams.get("slug") || "";
       if (!id) return json({ error: "Missing id", title: null }, 400);
-      const seasonNum = Number(url.searchParams.get("season"));
+      const rawSuSeason = url.searchParams.get("season");
+      const seasonNum =
+        rawSuSeason == null || rawSuSeason.trim() === ""
+          ? Number.NaN
+          : Number(rawSuSeason);
       const page = await fetchSuPage(
         Number.isInteger(seasonNum) && seasonNum >= 1
           ? `/${SU_LOCALE}/titles/${id}-${encodeURIComponent(slug)}/season-${seasonNum}`
