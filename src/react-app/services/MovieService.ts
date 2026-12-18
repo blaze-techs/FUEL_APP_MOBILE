@@ -654,8 +654,9 @@ export async function fetchMovieDetail(
   slug: string,
   season?: number,
   source: MovieSource = "su",
+  type?: "movie" | "tv",
 ): Promise<MovieDetail | null> {
-  const base = await fetchMovieDetailRaw(id, slug, season, source);
+  const base = await fetchMovieDetailRaw(id, slug, season, source, type);
   if (!base) return null;
   // The olloFlix source already ships complete episode lists, and its ids do
   // not map to IMDb in the streamingunity snapshots — so no cross-source
@@ -680,10 +681,15 @@ async function fetchMovieDetailRaw(
   slug: string,
   season?: number,
   source: MovieSource = "su",
+  type?: "movie" | "tv",
 ): Promise<MovieDetail | null> {
   const s = season && season >= 1 ? `&season=${season}` : "";
+  // The catalogue already told us whether this is a film or a series. Sending
+  // it removes an ambiguity on the server (TMDB ids are per-kind, so guessing
+  // "movie" for a series id resolves nothing).
+  const t = type ? `&type=${type === "tv" ? "tv" : "movie"}` : "";
   const data = await getJson<{ title: MovieDetail | null }>(
-    `/api/movies?mode=title&id=${id}&slug=${encodeURIComponent(slug)}${s}${sourceParam(source)}`,
+    `/api/movies?mode=title&id=${id}&slug=${encodeURIComponent(slug)}${s}${t}${sourceParam(source)}`,
   );
   if (source === "olloflix") {
     const title = data?.title;

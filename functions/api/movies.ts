@@ -389,13 +389,18 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         const kind: OlloflixKind =
           rawType === "tv" || rawType === "series" ? "series" : "movie";
         const seasonNum = Number(url.searchParams.get("season"));
-        return json({
-          title: await olloflixTitle(
+        const seasonArg = Number.isInteger(seasonNum) ? seasonNum : undefined;
+        let title = await olloflixTitle(id, kind, seasonArg);
+        // Unknown kind (no explicit `type`): retry the other one, so a series
+        // id is never resolved as a movie. Mirrors the Vercel handler.
+        if (!title && !rawType) {
+          title = await olloflixTitle(
             id,
-            kind,
-            Number.isInteger(seasonNum) ? seasonNum : undefined,
-          ),
-        });
+            kind === "series" ? "movie" : "series",
+            seasonArg,
+          );
+        }
+        return json({ title });
       }
       // native/vod/streams/player are provider-agnostic (keyed by TMDB id).
     }

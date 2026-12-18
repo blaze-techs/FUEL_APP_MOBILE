@@ -9,7 +9,8 @@
  *                                     &genre=<TMDB genre name>
  *                                     &sort=popular|rating|newest
  *                                     &query=&page=&region=
- *                     GET /api/popular
+ *                     GET /api/popular  (superseded by /api/catalog?sort=popular,
+ *                     kept documented because it is their real endpoint)
  *                     GET /api/title?id=<tmdb>&type=movie|series
  *                     GET /api/season?id=<tmdb>&type=series&season=N
  *                     GET /api/platforms
@@ -734,7 +735,9 @@ export async function olloflixTitle(
       }
     >(tmdb(`${tmdbKind}/${id}`));
     if (!t) return null;
-    base = normalizeTmdb(t);
+    // The requested kind is authoritative: TMDB's /tv/{id} payload carries no
+    // media_type, so inferring it labelled every series detail as a movie.
+    base = normalizeTmdb(t, tmdbKind === "tv" ? "tv" : "movie");
     if (!base) return null;
     plot = t.overview ?? null;
     runtime = typeof t.runtime === "number" ? t.runtime : null;
@@ -780,6 +783,7 @@ export async function olloflixTitle(
 
   const detail: OlloflixDetail = {
     ...base,
+    type: kind === "series" ? "tv" : "movie",
     imdbId,
     plot,
     runtime,

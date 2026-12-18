@@ -1817,25 +1817,29 @@ export default function MoviesEmbed({
     setStreamError(null);
     setUseEmbedFallback(false);
     setDetailLoading(true);
-    void fetchMovieDetail(item.id, item.slug, undefined, catalogSource).then(
-      (d) => {
-        setSelectedSeason(d?.loadedSeason?.number ?? null);
-        // track in continue-watching history
-        if (cloudLoadCompleteRef.current && user?.id) {
-          setHistory((prev) => {
-            const next = [item, ...prev.filter((h) => h.id !== item.id)].slice(
-              0,
-              HISTORY_MAX,
-            );
-            persist(HISTORY_KEY, next);
-            return next;
-          });
-        }
-        setDetail(d);
-        detailRef.current = d;
-        setDetailLoading(false);
-      },
-    );
+    void fetchMovieDetail(
+      item.id,
+      item.slug,
+      undefined,
+      catalogSource,
+      item.type,
+    ).then((d) => {
+      setSelectedSeason(d?.loadedSeason?.number ?? null);
+      // track in continue-watching history
+      if (cloudLoadCompleteRef.current && user?.id) {
+        setHistory((prev) => {
+          const next = [item, ...prev.filter((h) => h.id !== item.id)].slice(
+            0,
+            HISTORY_MAX,
+          );
+          persist(HISTORY_KEY, next);
+          return next;
+        });
+      }
+      setDetail(d);
+      detailRef.current = d;
+      setDetailLoading(false);
+    });
   };
 
   // ── Season switch — fetch that season's episodes (series/TV/limited) ─────
@@ -1851,6 +1855,7 @@ export default function MoviesEmbed({
       selected.slug,
       seasonNum,
       catalogSource,
+      selected.type,
     ).then((d) => {
       if (d) {
         setDetail(d);
@@ -1884,6 +1889,7 @@ export default function MoviesEmbed({
           selected.slug,
           undefined,
           catalogSource,
+          selected.type,
         ).catch(() => null);
         if (d) {
           setDetail(d);

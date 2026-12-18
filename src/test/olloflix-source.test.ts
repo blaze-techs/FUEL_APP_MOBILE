@@ -169,3 +169,47 @@ describe("ads / redirects / ad-locker removed from the client", () => {
     }
   });
 });
+
+describe("olloflix source — kind (movie vs series) contract", () => {
+  it("sends the kind the catalogue already knows on the detail request", () => {
+    // TMDB ids are per-kind: looking a series id up as a movie resolves
+    // nothing, which is exactly what made the detail modal render an empty
+    // series (no seasons, no episodes) in production.
+    expect(service).toContain('&type=${type === "tv" ? "tv" : "movie"}');
+    // Every Movies call site passes the item's own type.
+    const calls = embed.match(/fetchMovieDetail\([\s\S]{0,220}?\)/g) ?? [];
+    const withType = calls.filter((c) => /(item|selected)\.type/.test(c));
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(withType.length).toBe(calls.length);
+  });
+
+  it("retries the other kind when the caller did not supply one", () => {
+    for (const handler of [vercelHandler, cfHandler]) {
+      expect(handler).toMatch(/if \(!title && !rawType\)/);
+      expect(handler).toMatch(/kind === "series" \? "movie" : "series"/);
+    }
+  });
+
+  it("labels fallback rows with the requested kind, never a guess", () => {
+    // `discover/tv` rows carry no media_type, so inferring it labelled every
+    // series as a MOVIE.
+    expect(lib).toMatch(/normalizeTmdb\(r, "tv"\)/);
+    expect(lib).toMatch(/normalizeTmdb\(r, "movie"\)/);
+    expect(lib).toMatch(
+      /normalizeTmdb\(t, tmdbKind === "tv" \? "tv" : "movie"\)/,
+    );
+    expect(lib).toContain('type: kind === "series" ? "tv" : "movie"');
+    // A bare `.map(normalizeTmdb)` would pass the array INDEX as the kind.
+    expect(lib).not.toMatch(/\.map\(normalizeTmdb\)/);
+  });
+
+  it("cannot stall the catalogue on a slow upstream", () => {
+    // Measured live: a cold Cloudflare isolate took 36.5s because a stalled
+    // socket had no timeout. Every upstream fetch is bounded and the four
+    // catalogue rows are fetched in parallel.
+    expect(lib).toContain("AbortSignal.timeout");
+    expect(lib).toMatch(
+      /const \[popular, movies, series, rated\] = await Promise\.all/,
+    );
+  });
+});

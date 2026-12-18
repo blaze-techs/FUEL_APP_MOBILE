@@ -186,14 +186,23 @@ export default async function handler(
           r.status(400).json({ error: "Missing id", title: null });
           return;
         }
+        const rawType = q.type;
         const kind: OlloflixKind =
-          q.type === "tv" || q.type === "series" ? "series" : "movie";
+          rawType === "tv" || rawType === "series" ? "series" : "movie";
         const seasonNum = Number(q.season);
-        const title = await olloflixTitle(
-          id,
-          kind,
-          Number.isInteger(seasonNum) ? seasonNum : undefined,
-        );
+        const seasonArg = Number.isInteger(seasonNum) ? seasonNum : undefined;
+        let title = await olloflixTitle(id, kind, seasonArg);
+        // A caller that does not know the kind (the Movies UI knows it, but a
+        // deep link or an older client may not) would get `null` for a series
+        // id looked up as a movie, and vice versa. Try the other kind before
+        // giving up — an explicit `type` is always honoured.
+        if (!title && !rawType) {
+          title = await olloflixTitle(
+            id,
+            kind === "series" ? "movie" : "series",
+            seasonArg,
+          );
+        }
         r.status(200).json({ title });
         return;
       }
