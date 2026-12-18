@@ -17089,6 +17089,85 @@ Vercel preview (or live), and the carry/submit flow locally.
 **Gotcha**: `gh pr merge` refuses a PR the agent created as a draft —
 `gh pr ready <n>` first.
 
+## Session 2026-12-18 — Movies: olloFlix as an additional source (main 7baa7e0a, DEPLOYED BOTH HOSTS)
+
+**Task**: reverse-engineer olloflix.com (remove ads, redirects and blocks) and
+use it as an ADDITIONAL source for Movies and Series.
+
+### What olloflix actually is (probed, not assumed)
+
+`olloflix.com` is a clean JSON catalogue in front of a hostile player:
+`/api/catalog`, `/api/title`, `/api/season` return usable JSON, but
+`/player.html` ships every source disabled, plays a studio intro, gates the
+title behind `/verify-locker.php` + `/panel-data.php` (a forced ad wait) and
+then JavaScript-redirects to `olloflix.live` — an Adsterra page
+(`highperformanceformat.com`). So "use it as a source" cannot mean iframing
+it. We read the CATALOGUE server-side and resolve playback natively from the
+TMDB id, exactly like the streamingunity path. Nothing from their player
+reaches the client, which is why the ad-request count is 0 by construction
+rather than by filtering.
+
+`src/server/vercel-api/_lib/olloflix.ts` + `source=olloflix` on
+`/api/movies`; absent param keeps streamingunity, so the default path is
+unchanged. TMDB is the fallback when their API is slow or gone — and it was
+needed: `olloflix.com` now 302s to `fypflix.com`, so their JSON is often HTML.
+
+### Two defects that only a live per-host check could find
+
+1. **A series detail resolved to `null`.** The UI fetched `mode=title` without
+   `type`, so the server assumed "movie" and looked a series id up as a film —
+   `{"title":null}`, and the modal rendered a title with no plot, no seasons
+   and no episodes. TMDB ids are per-kind. The client now sends the kind it
+   already knows, and both handlers retry the opposite kind when none is
+   given.
+
+2. **`Number(null) === 0` — the SAME title behaved differently per host.**
+   The Cloudflare twin read a MISSING `?season=` as an explicit request for
+   season 0, i.e. TMDB's **Specials**: pages.dev opened Game of Thrones on 300
+   "Histories & Lore" extras while vercel.app showed the 10 real episodes.
+   Vercel read `Number(undefined)` = NaN and looked correct by luck. Both now
+   distinguish "absent" from "0", in both the olloFlix and streamingunity
+   branches.
+
+Also fixed: season 0 is never the default for a series (real seasons win,
+then `seasonsCount`, then `[1]`), and the TMDB fallback labels a detail with
+the REQUESTED kind (its `/tv` payload carries no `media_type`, so series
+details were labelled "movie").
+
+### Latency
+
+Every upstream fetch is bounded (`AbortSignal.timeout(6s)`) and the four
+catalogue rows are fetched in **parallel**. A cold isolate took 36.5s before;
+now ~0.75s cold, ~0.1-0.25s warm, 1.05s measured in-browser on both hosts.
+
+### Verified live (both hosts, identical)
+
+- catalogue `popular/newmovies/newseries/toprated` + 17 genres
+- series: 8 seasons, `E1 · Winter Is Coming` … `E10 · Fire and Blood`,
+  player -> `vidsrc.to/embed/tv/1399/1/1`
+- movie: no season selector, runtime + plot, player ->
+  `vidsrc.to/embed/movie/603`
+- streamingunity source still renders (48 badges) — no regression
+- **0 ad requests**; search, source switch and both hosts agree
+
+`src/test/olloflix-source.test.ts` (18 tests) pins the catalogue contract,
+the kind rules, the Specials rule, the absent-season rule, the ad-free
+guarantee and the bounded/parallel fetch. Gates: `tsc -b --force` 0, vitest
+**1336 passed / 9 skipped**, eslint 0 errors, prettier clean, build OK.
+CI + Deploy + Accuracy Verifier green on `7baa7e0a`.
+
+### Gotchas
+
+- **A host can be wrong alone.** `Number(null)` vs `Number(undefined)` made
+  one deployment open a series on Specials; the other looked fine. Probe the
+  same endpoint on BOTH hosts and diff the payload, not the UI.
+- `season 0` is TMDB Specials. Never let it be the default, and never treat an
+  absent param as it.
+- Their API redirects to a different domain now, so always keep the TMDB
+  fallback and never parse HTML as JSON.
+- Keep live probes in `/tmp` and import Playwright by absolute path — a
+  `git add -A` will otherwise commit the throwaway scripts.
+
 ## Session 2026-11-29 — Release unblocked: the audit gate, and why the fix had never landed (PR #99 → #98)
 
 **Task**: PR #95/#98's release was blocked by `Production Dependency Security
