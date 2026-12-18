@@ -203,6 +203,16 @@ describe("olloflix source — kind (movie vs series) contract", () => {
     expect(lib).not.toMatch(/\.map\(normalizeTmdb\)/);
   });
 
+  it("never opens a series on the Specials bucket", () => {
+    // Some titles report seasonList [0] only (every extra/panel), which opened
+    // Game of Thrones on 300 specials instead of S1E1.
+    expect(lib).toMatch(/seasonList\.filter\(\(n\) => n >= 1\)/);
+    expect(lib).toContain("base.seasonsCount");
+    expect(lib).toMatch(/seasonNumbers\.includes\(1\)/);
+    // An unknown series still gets a usable season.
+    expect(lib).toMatch(/:\s*derived\.length\s*\?\s*derived\s*:\s*\[1\]/);
+  });
+
   it("cannot stall the catalogue on a slow upstream", () => {
     // Measured live: a cold Cloudflare isolate took 36.5s because a stalled
     // socket had no timeout. Every upstream fetch is bounded and the four

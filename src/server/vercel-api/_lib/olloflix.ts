@@ -764,9 +764,21 @@ export async function olloflixTitle(
 
   const imdbId = await tmdbImdbId(id, tmdbKind);
 
-  const seasonNumbers = seasonList.length
-    ? seasonList
-    : Array.from({ length: base.seasonsCount }, (_, i) => i + 1);
+  // Season 0 is TMDB's "Specials" bucket. Some titles report ONLY [0] — every
+  // extra, panel and featurette — which is not what a viewer means by "Season".
+  // Verified live: Game of Thrones opened on 300 specials instead of S1E1, so
+  // real seasons always win and the list is derived from seasonsCount when the
+  // upstream offers none.
+  const realSeasons = seasonList.filter((n) => n >= 1).sort((a, b) => a - b);
+  const derived = Array.from(
+    { length: Math.max(base.seasonsCount, 0) },
+    (_, i) => i + 1,
+  );
+  const seasonNumbers = realSeasons.length
+    ? realSeasons
+    : derived.length
+      ? derived
+      : [1];
   const requestedSeason =
     kind === "series"
       ? Number.isInteger(season) && (season as number) >= 0
