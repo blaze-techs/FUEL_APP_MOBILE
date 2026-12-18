@@ -238,7 +238,18 @@ function remember<T>(key: string, data: T): T {
   return data;
 }
 
-async function getJson<T>(url: string, referer?: string): Promise<T | null> {
+/**
+ * Bounded JSON fetch. The timeout is load-bearing: olloflix.com is occasionally
+ * slow from a Cloudflare/edge egress and a stalled socket used to hold the
+ * whole catalogue response open for ~36s on a cold isolate. Every caller has a
+ * fallback (TMDB direct), so giving up after a few seconds is strictly better
+ * than making the user wait.
+ */
+async function getJson<T>(
+  url: string,
+  referer?: string,
+  timeoutMs = 6000,
+): Promise<T | null> {
   try {
     const res = await fetch(url, {
       headers: {
@@ -247,6 +258,7 @@ async function getJson<T>(url: string, referer?: string): Promise<T | null> {
         ...(referer ? { referer } : {}),
       },
       redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
@@ -548,7 +560,9 @@ export async function olloflixBrowse(params: BrowseParams): Promise<{
   // directly with the discovered key so the source degrades instead of dying.
   const alt = await tmdbBrowseFallback(params);
   return remember(key, {
-    label: params.query ? `Results for “${params.query}”` : "Popular now",
+    label: params.query
+      ? `Results for “${params.query}”`
+      : (SLIDERS[sliderKey]?.label ?? "Popular now"),
     titles: alt,
     count: alt.length,
     page,
@@ -570,20 +584,19 @@ export async function olloflixCatalog(): Promise<{
   }>(key);
   if (hit) return hit;
 
-  const popular = await getJson<{ results?: OlloRaw[] }>(
-    `${OLLOFLIX_BASE}/api/popular`,
-    `${OLLOFLIX_BASE}/`,
-  );
-  const popularTitles = cleanList(popular?.results);
-
-  const [movies, series, rated] = await Promise.all([
+  // All four upstreams in PARALLEL: they are independent, so a serial pass
+  // doubles the cold-start latency for no benefit. Each one is a catalogue
+  // query rather than a bespoke endpoint, so every slider inherits the TMDB
+  // fallback — a single slow upstream can no longer drop a whole row.
+  const [popular, movies, series, rated] = await Promise.all([
+    olloflixBrowse({ slider: "popular", page: 1 }),
     olloflixBrowse({ slider: "newmovies", page: 1 }),
     olloflixBrowse({ slider: "newseries", page: 1 }),
     olloflixBrowse({ slider: "toprated", page: 1 }),
   ]);
 
   const sliders = [
-    { name: "popular", label: "Popular now", titles: popularTitles },
+    { name: "popular", label: "Popular now", titles: popular.titles },
     { name: "newmovies", label: "New movies", titles: movies.titles },
     { name: "newseries", label: "New series", titles: series.titles },
     { name: "toprated", label: "Top rated", titles: rated.titles },

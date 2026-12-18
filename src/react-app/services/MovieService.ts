@@ -509,7 +509,12 @@ export async function fetchMovieCatalog(
 ): Promise<MovieCatalog> {
   const path = `/api/movies?mode=catalog${sourceParam(source)}`;
   const data = await getJson<MovieCatalog>(path, {
-    forceFresh: true,
+    // The streamingunity catalogue is re-read on every mount (it is the
+    // primary source and must reflect upstream edits immediately). The
+    // olloFlix catalogue changes slowly and the server caches it for 10 min,
+    // so switching back to it should be instant rather than paying another
+    // round-trip.
+    forceFresh: source !== "olloflix",
     isUsable: (value) =>
       Array.isArray(value?.sliders) &&
       value.sliders.some(
