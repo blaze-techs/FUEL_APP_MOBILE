@@ -36,6 +36,7 @@ import {
 import { toastError } from "@/react-app/lib/toast";
 import { ensurePriceChangeAAL2 } from "@/react-app/lib/price-security";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { POS_REG, markPosSalesPaid } from "@/react-app/lib/delivery-ledger";
 
 /** Generate a unique row id (stable across devices/sessions). */
 function rowId(): string {
@@ -504,6 +505,29 @@ export default function DeliveryTracker() {
     dispatch({ type: "SET_DELIVERY_DATA", payload: updatedData });
   };
 
+  // Older versions entered card/bank POS sales as customer debt. Clearing them
+  // changes what customers owe, so it is the user's click, never automatic.
+  const unpaidPosRows = state.deliveryData.rows.filter(
+    (r) => r.reg === POS_REG,
+  );
+  const unpaidPosTotal = unpaidPosRows.reduce(
+    (sum, r) => sum + (Number(r.amount) || 0),
+    0,
+  );
+  const settlePosSales = () => {
+    if (
+      !confirm(
+        `Mark ${unpaidPosRows.length} POS sale(s) as paid? This removes ${currencySymbol} ${formatNumber(unpaidPosTotal, 2)} from the balance due.`,
+      )
+    )
+      return;
+    dispatch({
+      type: "SET_DELIVERY_DATA",
+      payload: markPosSalesPaid(state.deliveryData),
+    });
+    showToast("POS sales marked as paid");
+  };
+
   const [toast, setToast] = useState("");
 
   const showToast = (msg: string) => {
@@ -886,6 +910,25 @@ export default function DeliveryTracker() {
               );
             })}
         </div>
+
+        {unpaidPosRows.length > 0 && (
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-center gap-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm text-amber-900 dark:text-amber-200">
+            <p className="flex-1">
+              {unpaidPosRows.length} card or bank sale
+              {unpaidPosRows.length === 1 ? "" : "s"} from Point of Sale (
+              {currencySymbol} {formatNumber(unpaidPosTotal, 2)}){" "}
+              {unpaidPosRows.length === 1 ? "is" : "are"} listed here as debt.
+              These were paid at the time of sale.
+            </p>
+            <button
+              type="button"
+              className="btn btn-secondary shrink-0"
+              onClick={settlePosSales}
+            >
+              Mark as paid
+            </button>
+          </div>
+        )}
 
         {/* Table */}
         <div className="table-container">
