@@ -34,6 +34,7 @@ import {
   type InvoiceInput,
 } from "@/react-app/lib/customer-portal-service";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
+import { useCustomerRecords } from "@/react-app/hooks/useCustomerRecords";
 
 export interface CustomerAccountLinkPanelProps {
   account: CreditAccountInput | null | undefined;
@@ -57,8 +58,12 @@ export default function CustomerAccountLinkPanel({
   compact = false,
 }: CustomerAccountLinkPanelProps) {
   const [busy, setBusy] = useState(false);
+  const { records } = useCustomerRecords(account ?? null, stationId);
   const [token, setToken] = useState<string | null>(null);
   const [activeCount, setActiveCount] = useState(0);
+  const [links, setLinks] = useState<
+    { token: string; expiresAt: string; createdAt: string }[]
+  >([]);
   // "Has the customer actually opened it?" — the one signal a link's owner
   // cannot otherwise get. Null while unknown, so a failure shows nothing
   // rather than a wrong "0 views".
@@ -79,6 +84,7 @@ export default function CustomerAccountLinkPanel({
     const all = await listCustomerPortalLinks({ accountId, stationId });
     const live = all.filter((l) => !l.expired && !l.revoked);
     setActiveCount(live.length);
+    setLinks(live);
     // Keep the currently-shown token if it is still live; otherwise adopt the
     // newest one so "Copy link" works without forcing a re-create.
     setToken((prev) =>
@@ -121,6 +127,7 @@ export default function CustomerAccountLinkPanel({
         invoices,
         station,
         stationId,
+        records,
         currencySymbol,
       });
       if (!created) {
@@ -130,6 +137,32 @@ export default function CustomerAccountLinkPanel({
       setToken(created.token);
       await refresh();
       toastSuccess("Account link created — share it with the customer.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Put today's figures behind the link the customer already has. */
+  const update = async () => {
+    const link = links.find((l) => l.token === token);
+    if (!link) return;
+    setBusy(true);
+    try {
+      const saved = await createCustomerPortalLink({
+        account,
+        transactions,
+        invoices,
+        station,
+        stationId,
+        records,
+        currencySymbol,
+        existing: link,
+      });
+      if (!saved) {
+        toastError("Could not update the page. Try again.");
+        return;
+      }
+      toastSuccess("Customer page updated. The link stays the same.");
     } finally {
       setBusy(false);
     }
@@ -192,8 +225,9 @@ export default function CustomerAccountLinkPanel({
             Customer account page
           </p>
           <p className="text-xs text-gray-600 dark:text-gray-400">
-            A private page {accountName} can open to see their balance and
-            activity. The link is unguessable, expires, and can be revoked.
+            A private page where {accountName} can see their balance and view,
+            download or print their records. It is a snapshot: press Update page
+            after new sales or payments. The link expires and can be revoked.
           </p>
         </div>
       </div>
@@ -224,17 +258,25 @@ export default function CustomerAccountLinkPanel({
               <ExternalLink className="w-3 h-3" /> Preview
             </button>
             <button
-              onClick={create}
-              disabled={busy}
-              className="btn btn-secondary !p-2 !text-xs"
-              title="Issue a new link (use after a leak or when the old one expires)"
+              onClick={update}
+              disabled={busy || !links.some((l) => l.token === token)}
+              className="btn btn-primary !p-2 !text-xs"
+              title="Show the customer today's balance and records at the same link"
             >
               {busy ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
                 <RefreshCw className="w-3 h-3" />
               )}{" "}
-              New link
+              Update page
+            </button>
+            <button
+              onClick={create}
+              disabled={busy}
+              className="btn btn-secondary !p-2 !text-xs"
+              title="Issue a new link (use after a leak or when the old one expires)"
+            >
+              <Link2 className="w-3 h-3" /> New link
             </button>
             <button
               onClick={revoke}

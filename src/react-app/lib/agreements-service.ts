@@ -37,6 +37,35 @@ export interface Agreement {
   updatedAt: string;
 }
 
+/**
+ * An email with the agreement in it, for the owner to send. The app has no
+ * way to send it on its own, so it must never claim that it did.
+ */
+export function agreementEmailLink(
+  a: Pick<
+    Agreement,
+    "title" | "clientName" | "clientEmail" | "terms" | "startDate" | "endDate"
+  >,
+  from: string,
+): string {
+  const body = [
+    `Dear ${a.clientName},`,
+    `Please review the agreement below and reply to this email to confirm that you accept it.`,
+    a.title,
+    [
+      a.startDate && `Start date: ${a.startDate}`,
+      a.endDate && `End date: ${a.endDate}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    a.terms,
+    from,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return `mailto:${encodeURIComponent(a.clientEmail)}?subject=${encodeURIComponent(a.title)}&body=${encodeURIComponent(body)}`;
+}
+
 export function normalizeAgreements(v: unknown): Agreement[] {
   if (!Array.isArray(v)) return [];
   return v
@@ -125,7 +154,9 @@ export function useAgreements(
         AGREEMENTS_KEY,
         stationId,
       );
-      if (cached && !cancelled) setAgreements(normalizeAgreements(cached));
+      // Start from this station's own copy, never the previous station's list.
+      setAgreements(normalizeAgreements(cached));
+      setLoading(!cached);
       try {
         const cloud = await cloudStorageService.get<unknown>(
           AGREEMENTS_KEY,
@@ -135,7 +166,10 @@ export function useAgreements(
         if (cloud && !localModifiedRef.current)
           setAgreements(normalizeAgreements(cloud));
       } finally {
-        if (!cancelled) cloudLoadCompleteRef.current = true;
+        if (!cancelled) {
+          cloudLoadCompleteRef.current = true;
+          setLoading(false);
+        }
       }
     })();
     return () => {

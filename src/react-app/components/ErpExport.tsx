@@ -101,8 +101,8 @@ export default function ErpExport() {
             ERP Data Export
           </h4>
           <p className="text-xs text-gray-500">
-            Crone ERP integration — one bundle of every module, or per-module
-            CSV for your accounting/ERP system.
+            Download every module in one file, or a spreadsheet per module, for
+            your accounting system.
           </p>
         </div>
       </div>

@@ -301,7 +301,7 @@ export default function SalesInvoices() {
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => navigateToTab("invoice")}
+            onClick={() => navigateToTab("invoice", { subTab: "invoice" })}
             className="btn btn-primary flex items-center gap-2"
             title="Switch to the Invoice generator sub-tab"
           >
@@ -400,7 +400,9 @@ export default function SalesInvoices() {
                     </p>
                     {!error && (
                       <button
-                        onClick={() => navigateToTab("invoice")}
+                        onClick={() =>
+                          navigateToTab("invoice", { subTab: "invoice" })
+                        }
                         className="mt-3 text-sm text-indigo-600 hover:underline"
                       >
                         Create an invoice →

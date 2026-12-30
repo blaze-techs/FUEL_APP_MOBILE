@@ -62,7 +62,11 @@ export default function PumpControlBoard() {
       for (const n of nozzles) next[n.name] = lock ? "locked" : "idle";
       return next;
     });
-    toastSuccess(lock ? "All nozzles locked." : "All nozzles unlocked.");
+    toastSuccess(
+      lock
+        ? "All nozzles marked as locked."
+        : "All nozzles marked as unlocked.",
+    );
   };
 
   return (
@@ -72,11 +76,11 @@ export default function PumpControlBoard() {
           <Fuel className="w-5 h-5 text-amber-500" />
           <div>
             <h4 className="font-bold text-gray-900 dark:text-gray-900 dark:text-white">
-              Pump Control Board
+              Pump Status Board
             </h4>
             <p className="text-xs text-gray-500">
-              Nozzle authorize / lock control over the station's configured
-              pumps (telematicafrica service-station vector).
+              A shared status board for attendants. It does not switch the pumps
+              on or off.
             </p>
           </div>
         </div>

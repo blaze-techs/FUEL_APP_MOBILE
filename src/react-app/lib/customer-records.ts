@@ -1,0 +1,322 @@
+/**
+ * The records a credit customer may view, download and print.
+ *
+ * Only the credit ledger carries a customer id. Invoices, fuel statements, POS
+ * receipts and quotations are linked by the NAME typed at the time, so they are
+ * matched exactly (ignoring case and spacing) and withheld altogether when two
+ * accounts share a name: showing nothing is recoverable, showing a stranger's
+ * records is not.
+ *
+ * Each record is a plain table, so the page, PDF, CSV and print versions are
+ * one set of figures. Columns are chosen here, never copied from the source
+ * row: station-added columns and staff names stay internal.
+ */
+import type { DeliveryData } from "@/react-app/context/FuelContext";
+import { buildStatement, type StatementTxn } from "./credit-statement";
+import { recalculateLedger } from "./delivery-ledger";
+import {
+  posItemLitres,
+  posPaymentMethod,
+  posSaleDate,
+  recordDay,
+} from "./record-fields";
+
+export type RecordCell = string | number;
+
+export interface RecordColumn {
+  label: string;
+  kind: "text" | "number" | "money";
+}
+
+export interface CustomerRecord {
+  id: string;
+  title: string;
+  columns: RecordColumn[];
+  rows: RecordCell[][];
+  summary: { label: string; value: number; kind: "number" | "money" }[];
+  /** Older rows left out to keep the page small. */
+  omitted: number;
+}
+
+/** Newest rows kept per record; the shared document has to stay loadable. */
+export const RECORD_ROW_LIMIT = 300;
+
+export interface CustomerRecordSources {
+  accountId: string;
+  accountName: string;
+  /** Every credit account's name, to detect two customers sharing one. */
+  allAccountNames: string[];
+  creditTransactions?: StatementTxn[];
+  /** Saved Fuel Statement sheets, keyed by client name. */
+  clients?: Record<string, Partial<DeliveryData> & { deliveredTo?: string }>;
+  /** The sheet open in Fuel Statement Report, which may not be saved yet. */
+  currentSheet?: { deliveredTo?: string; data?: DeliveryData };
+  /** Keyed by invoice number: the invoice itself does not carry it. */
+  invoices?: Record<string, any>;
+  posTransactions?: any[];
+  quotations?: any[];
+  receipts?: any[];
+}
+
+const text = (label: string): RecordColumn => ({ label, kind: "text" });
+const number = (label: string): RecordColumn => ({ label, kind: "number" });
+const money = (label: string): RecordColumn => ({ label, kind: "money" });
+
+export function sameCustomer(a: unknown, b: unknown): boolean {
+  const norm = (v: unknown) =>
+    String(v ?? "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  return norm(a) !== "" && norm(a) === norm(b);
+}
+
+/** True when name-linked records cannot be attributed to one account. */
+export function isNameShared(name: string, allNames: string[]): boolean {
+  return allNames.filter((n) => sameCustomer(n, name)).length > 1;
+}
+
+const n = (v: unknown): number => {
+  const parsed = Number(v);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+const sum = (rows: RecordCell[][], column: number) =>
+  rows.reduce((s, r) => s + n(r[column]), 0);
+const byFirstColumn = (a: RecordCell[], b: RecordCell[]) =>
+  String(a[0]).localeCompare(String(b[0]));
+
+function make(
+  id: string,
+  title: string,
+  columns: RecordColumn[],
+  rows: RecordCell[][],
+  summary: CustomerRecord["summary"],
+): CustomerRecord | null {
+  if (rows.length === 0) return null;
+  const omitted = Math.max(0, rows.length - RECORD_ROW_LIMIT);
+  // Totals are taken before trimming, so they always cover the full history.
+  return { id, title, columns, rows: rows.slice(omitted), summary, omitted };
+}
+
+function accountStatement(src: CustomerRecordSources) {
+  const s = buildStatement(src.creditTransactions || [], src.accountId, "", "");
+  return make(
+    "account-statement",
+    "Account statement",
+    [
+      text("Date"),
+      text("Type"),
+      text("Description"),
+      money("Amount"),
+      money("Balance"),
+    ],
+    s.rows.map((r) => [
+      recordDay(r.date || r.createdAt),
+      r.type === "purchase" ? "Purchase" : "Payment",
+      r.description || "",
+      r.delta,
+      r.balance,
+    ]),
+    [
+      { label: "Purchases", value: s.purchases, kind: "money" },
+      { label: "Payments", value: s.payments, kind: "money" },
+      { label: "Closing balance", value: s.closing, kind: "money" },
+    ],
+  );
+}
+
+function fuelStatement(src: CustomerRecordSources) {
+  const saved = Object.entries(src.clients || {}).find(([key, sheet]) =>
+    sameCustomer(sheet?.deliveredTo || key, src.accountName),
+  )?.[1];
+  // The open sheet is this customer's latest version when it is addressed to them.
+  const open = sameCustomer(src.currentSheet?.deliveredTo, src.accountName)
+    ? src.currentSheet?.data
+    : undefined;
+  const sheet = open?.rows?.length ? open : saved;
+  if (!Array.isArray(sheet?.rows)) return null;
+  const ledger = recalculateLedger({
+    columns: [],
+    rows: sheet.rows,
+    totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
+  });
+  const rows = ledger.rows
+    .filter((r) => r.date || n(r.litres) || n(r.amount))
+    .map((r) => [
+      String(r.date || ""),
+      String(r.reg || ""),
+      String(r.fuel || ""),
+      n(r.litres),
+      n(r.amount),
+      n(r.debt),
+    ]);
+  return make(
+    "fuel-statement",
+    "Fuel statement",
+    [
+      text("Date"),
+      text("Vehicle / entry"),
+      text("Fuel"),
+      number("Litres"),
+      money("Amount"),
+      money("Balance"),
+    ],
+    rows,
+    [
+      {
+        label: "Litres supplied",
+        value: ledger.totals.totalSupplied,
+        kind: "number",
+      },
+      { label: "Payments", value: ledger.totals.totalPayments, kind: "money" },
+      { label: "Balance due", value: ledger.totals.balanceDue, kind: "money" },
+    ],
+  );
+}
+
+function invoices(src: CustomerRecordSources) {
+  const rows = Object.entries(src.invoices || {})
+    .filter(
+      ([, inv]) =>
+        inv &&
+        inv.status !== "void" &&
+        sameCustomer(inv.customer?.name || inv.customerName, src.accountName),
+    )
+    .map(([num, inv]) => [
+      recordDay(inv.date),
+      String(inv.number || num),
+      inv.status === "paid" ? "Paid" : "Unpaid",
+      n(inv.totalAmount),
+    ])
+    .sort(byFirstColumn);
+  return make(
+    "invoices",
+    "Invoices",
+    [text("Date"), text("Invoice no."), text("Status"), money("Total")],
+    rows,
+    [
+      { label: "Invoiced", value: sum(rows, 3), kind: "money" },
+      {
+        label: "Unpaid",
+        value: sum(
+          rows.filter((r) => r[2] === "Unpaid"),
+          3,
+        ),
+        kind: "money",
+      },
+    ],
+  );
+}
+
+function purchases(src: CustomerRecordSources) {
+  const rows = (src.posTransactions || [])
+    .filter((t) => sameCustomer(t?.customerName, src.accountName))
+    .map((t) => {
+      const items: any[] = Array.isArray(t.items) ? t.items : [];
+      return [
+        recordDay(posSaleDate(t)),
+        String(t.invoiceNumber || t.receiptNumber || ""),
+        items
+          .map((i) => i?.name)
+          .filter(Boolean)
+          .join(", "),
+        items.reduce((s, i) => s + posItemLitres(i), 0),
+        posPaymentMethod(t).toUpperCase(),
+        n(t.total),
+      ];
+    })
+    .sort(byFirstColumn);
+  return make(
+    "purchases",
+    "Purchase receipts",
+    [
+      text("Date"),
+      text("Receipt no."),
+      text("Items"),
+      number("Litres"),
+      text("Paid by"),
+      money("Total"),
+    ],
+    rows,
+    [
+      { label: "Litres", value: sum(rows, 3), kind: "number" },
+      { label: "Total paid", value: sum(rows, 5), kind: "money" },
+    ],
+  );
+}
+
+function quotations(src: CustomerRecordSources) {
+  const rows = (src.quotations || [])
+    .filter(
+      // A draft is the station's working copy, not something it has offered.
+      (q) =>
+        q &&
+        q.status !== "draft" &&
+        sameCustomer(q.customerName, src.accountName),
+    )
+    .map((q) => [
+      recordDay(q.date),
+      String(q.quoteNumber || ""),
+      recordDay(q.validUntil),
+      String(q.status || ""),
+      n(q.totalAmount),
+    ])
+    .sort(byFirstColumn);
+  return make(
+    "quotations",
+    "Quotations",
+    [
+      text("Date"),
+      text("Quote no."),
+      text("Valid until"),
+      text("Status"),
+      money("Total"),
+    ],
+    rows,
+    [],
+  );
+}
+
+function receipts(src: CustomerRecordSources) {
+  const rows = (src.receipts || [])
+    .filter((r) => sameCustomer(r?.customerName, src.accountName))
+    .map((r) => {
+      const lines: any[] = Array.isArray(r.items) ? r.items : [];
+      const subtotal = lines.reduce((s, i) => s + n(i.quantity) * n(i.rate), 0);
+      const total =
+        n(r.totalAmount) ||
+        subtotal * (r.taxEnabled ? 1 + n(r.taxRate) / 100 : 1);
+      return [
+        recordDay(r.receiptDate),
+        String(r.receiptNumber || ""),
+        String(r.invoiceReference || ""),
+        String(r.paymentMethod || ""),
+        total,
+      ];
+    })
+    .sort(byFirstColumn);
+  return make(
+    "receipts",
+    "Official receipts",
+    [
+      text("Date"),
+      text("Receipt no."),
+      text("For invoice"),
+      text("Paid by"),
+      money("Amount"),
+    ],
+    rows,
+    [{ label: "Received", value: sum(rows, 4), kind: "money" }],
+  );
+}
+
+export function buildCustomerRecords(
+  src: CustomerRecordSources,
+): CustomerRecord[] {
+  const nameLinked = isNameShared(src.accountName, src.allAccountNames)
+    ? []
+    : [fuelStatement, invoices, purchases, receipts, quotations];
+  return [accountStatement, ...nameLinked]
+    .map((build) => build(src))
+    .filter((r): r is CustomerRecord => r !== null);
+}

@@ -120,8 +120,7 @@ export default function FarmFuelEquipment() {
               Farm Equipment Fuel (agri)
             </h3>
             <p className="text-xs text-gray-500">
-              Tractors / harvesters / sprayers fuel usage by season (fama.co.ke
-              reverse-engineer). Cloud KV `farm_equipment`.
+              Tractors / harvesters / sprayers fuel usage by season.
             </p>
           </div>
         </div>

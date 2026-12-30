@@ -34,6 +34,7 @@ import { isWindowVisible } from "@/react-app/lib/visibility";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import MiniSiteLink from "@/react-app/components/MiniSiteLink";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import SubTabBar from "@/react-app/components/SubTabBar";
 
 interface Contact {
   id: string;
@@ -1232,74 +1233,35 @@ export default function Communication() {
       data-ux-surface="communication"
     >
       {/* Tab Navigation */}
-      <div className="flex border-b border-gray-200 dark:border-gray-700">
-        <button
-          onClick={() => setActiveTab("contacts")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "contacts"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <Users size={20} className="inline mr-2" />
-          Contacts ({contacts.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("messages")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "messages"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <MessageSquare size={20} className="inline mr-2" />
-          Messages ({messages.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("templates")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "templates"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <Archive size={20} className="inline mr-2" />
-          Templates ({templates.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("calls")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "calls"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <Headphones size={20} className="inline mr-2" />
-          Call Center
-        </button>
-        <button
-          onClick={() => setActiveTab("complaints")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "complaints"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <MessageSquareWarning size={20} className="inline mr-2" />
-          Complaints ({openComplaints.filter((c) => !c.resolved).length})
-        </button>
-        <button
-          onClick={() => setActiveTab("settings")}
-          className={`px-6 py-3 font-medium ${
-            activeTab === "settings"
-              ? "border-b-2 border-blue-600 text-blue-600"
-              : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-          }`}
-        >
-          <SettingsIcon size={20} className="inline mr-2" />
-          Settings
-        </button>
-      </div>
+      <SubTabBar
+        host="communication"
+        tabs={[
+          {
+            id: "contacts",
+            label: `Contacts (${contacts.length})`,
+            icon: Users,
+          },
+          {
+            id: "messages",
+            label: `Messages (${messages.length})`,
+            icon: MessageSquare,
+          },
+          { id: "calls", label: "Call Center", icon: Headphones },
+          {
+            id: "complaints",
+            label: `Complaints (${openComplaints.filter((c) => !c.resolved).length})`,
+            icon: MessageSquareWarning,
+          },
+          {
+            id: "templates",
+            label: `Templates (${templates.length})`,
+            icon: Archive,
+          },
+          { id: "settings", label: "Settings", icon: SettingsIcon },
+        ]}
+        active={activeTab}
+        onChange={(id) => setActiveTab(id as typeof activeTab)}
+      />
 
       {/* Quick Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">

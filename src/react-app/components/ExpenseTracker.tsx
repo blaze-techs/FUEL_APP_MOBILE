@@ -47,6 +47,7 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { isSpentExpense } from "@/react-app/lib/record-fields";
+import SubTabBar from "@/react-app/components/SubTabBar";
 
 interface Expense {
   id: string;
@@ -530,20 +531,14 @@ export default function ExpenseTracker() {
             Track operational expenses and approvals
           </p>
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setActiveView("list")}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "list" ? "bg-amber-500 text-gray-900 dark:text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}
-          >
-            Records
-          </button>
-          <button
-            onClick={() => setActiveView("analytics")}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "analytics" ? "bg-amber-500 text-gray-900 dark:text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}
-          >
-            Analytics
-          </button>
-        </div>
+        <SubTabBar
+          tabs={[
+            { id: "list", label: "Records" },
+            { id: "analytics", label: "Analytics" },
+          ]}
+          active={activeView}
+          onChange={(id) => setActiveView(id as typeof activeView)}
+        />
       </div>
 
       {/* KPI Cards */}
@@ -815,7 +810,7 @@ export default function ExpenseTracker() {
             )}
           </div>
         </>
-      ) : (
+      ) : activeView === "analytics" ? (
         /* Analytics View */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Monthly Budget Setter */}
@@ -964,7 +959,7 @@ export default function ExpenseTracker() {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Form Modal */}
       {showForm && (

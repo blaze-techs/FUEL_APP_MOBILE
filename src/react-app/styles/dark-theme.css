@@ -2082,3 +2082,9 @@ html.dark .via-indigo-950 {
     animation: none !important;
   }
 }
+
+/* The selected workspace keeps its strong blue in dark mode, so the dark text
+   used on pastel buttons is unreadable there. */
+html.dark .fp-tab-nav [role="tab"][aria-selected="true"] {
+  color: #fff !important;
+}

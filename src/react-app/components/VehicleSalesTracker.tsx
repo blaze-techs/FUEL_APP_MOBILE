@@ -125,8 +125,8 @@ export default function VehicleSalesTracker() {
               Vehicle-wise Sales
             </h4>
             <p className="text-xs text-gray-500">
-              Fuel sales grouped by vehicle plate (Codelab vehicle-wise sales
-              report). Ranks fleet vehicles by spend.
+              Fuel sales grouped by vehicle plate. Ranks fleet vehicles by
+              spend.
             </p>
           </div>
         </div>

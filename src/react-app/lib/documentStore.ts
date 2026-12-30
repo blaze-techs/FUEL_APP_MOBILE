@@ -11,6 +11,7 @@ import {
   isCompressedPath,
   decompressBlob,
 } from "@/react-app/lib/compression";
+import cloudStorageService from "./cloud-storage-service";
 
 const BUCKET = "fuelpro-files";
 
@@ -374,6 +375,37 @@ export async function listFolders(opts?: {
     if (d.folder_path) set.add(d.folder_path);
   });
   return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+const FOLDERS_KEY = "document_folders";
+
+/**
+ * Folders the user made. Files carry their own folder name, so without this
+ * list a folder with no files yet disappeared on the next load.
+ */
+export async function getSavedFolders(
+  stationId?: string | null,
+): Promise<string[]> {
+  const saved = await cloudStorageService.get<unknown>(
+    FOLDERS_KEY,
+    stationId || undefined,
+  );
+  return Array.isArray(saved)
+    ? saved.filter((f): f is string => typeof f === "string" && f !== "")
+    : [];
+}
+
+/** Add, rename or remove saved folder names. */
+export async function updateSavedFolders(
+  change: (folders: string[]) => string[],
+  stationId?: string | null,
+): Promise<void> {
+  const next = [...new Set(change(await getSavedFolders(stationId)))].sort(
+    (a, b) => a.localeCompare(b),
+  );
+  await cloudStorageService.set(FOLDERS_KEY, next, stationId || undefined, {
+    throwOnFailure: true,
+  });
 }
 
 /** Move a single document to a different folder. */

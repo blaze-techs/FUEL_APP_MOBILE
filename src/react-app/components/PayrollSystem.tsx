@@ -117,6 +117,7 @@ import {
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import SubTabBar from "@/react-app/components/SubTabBar";
 
 interface Employee {
   id?: number;
@@ -377,6 +378,14 @@ const defaultSettings: PayrollSettings = {
   shaPercentage: isKenya ? 2.75 : 0,
   nssfAmount: isKenya ? 480 : 0,
 };
+
+const PAYROLL_TABS = [
+  { id: "employees", label: "Employees", icon: Users },
+  { id: "payslip", label: "Payslips", icon: FileText },
+  { id: "commissions", label: "Commissions", icon: Coins },
+  { id: "advances", label: "Advances" },
+  { id: "settings", label: "Settings", icon: Settings },
+];
 
 export default function PayrollSystem() {
   // Get auth context
@@ -3931,7 +3940,7 @@ export default function PayrollSystem() {
             <Download size={12} className="md:w-4 md:h-4" />
             <span className="ml-1">
               <span className="hidden sm:inline">Template</span>
-              <span className="sm:hidden">Tpl</span>
+              <span className="sm:hidden">Template</span>
             </span>
           </button>
 
@@ -3940,7 +3949,7 @@ export default function PayrollSystem() {
             disabled={employees.length === 0}
             title="Clear all employees (requires 2FA verification)"
             aria-label="Clear all employees"
-            className="btn btn-secondary px-2 md:px-4 py-1 md:py-2 text-xs md:text-base text-red-600 dark:text-red-400 border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-900/20"
+            className="btn btn-outline px-2 md:px-4 py-1 md:py-2 text-xs md:text-base text-red-600 dark:text-red-400 border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-900/20"
           >
             <Trash2 size={12} className="md:w-4 md:h-4" />
             <span className="ml-1">
@@ -5617,67 +5626,13 @@ export default function PayrollSystem() {
     <div className="p-2 md:p-6 space-y-2 md:space-y-6">
       {/* Tabs */}
       <div className="card">
-        <div className="flex overflow-x-auto border-b border-gray-200 dark:border-gray-700 mb-2 md:mb-6">
-          <button
-            onClick={() => setActiveTab("employees")}
-            className={`px-2 md:px-6 py-1 md:py-3 font-medium text-xs md:text-base flex-shrink-0 ${
-              activeTab === "employees"
-                ? "border-b-2 border-blue-600 text-blue-600"
-                : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-            }`}
-          >
-            <Users size={12} className="inline mr-1 md:mr-2 md:w-4 md:h-4" />
-            <span className="hidden sm:inline">Employees</span>
-            <span className="sm:hidden">Emp</span>
-          </button>
-          <button
-            onClick={() => setActiveTab("payslip")}
-            className={`px-2 md:px-6 py-1 md:py-3 font-medium text-xs md:text-base flex-shrink-0 ${
-              activeTab === "payslip"
-                ? "border-b-2 border-blue-600 text-blue-600"
-                : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-            }`}
-          >
-            <FileText size={12} className="inline mr-1 md:mr-2 md:w-4 md:h-4" />
-            <span className="hidden sm:inline">Payslips</span>
-            <span className="sm:hidden">Pay</span>
-          </button>
-          <button
-            onClick={() => setActiveTab("commissions")}
-            className={`px-2 md:px-6 py-1 md:py-3 font-medium text-xs md:text-base flex-shrink-0 ${
-              activeTab === "commissions"
-                ? "border-b-2 border-blue-600 text-blue-600"
-                : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-            }`}
-          >
-            <Coins size={12} className="inline mr-1 md:mr-2 md:w-4 md:h-4" />
-            <span className="hidden sm:inline">Commissions</span>
-            <span className="sm:hidden">Com</span>
-          </button>
-          <button
-            onClick={() => setActiveTab("advances")}
-            className={`px-2 md:px-6 py-1 md:py-3 font-medium text-xs md:text-base flex-shrink-0 ${
-              activeTab === "advances"
-                ? "border-b-2 border-blue-600 text-blue-600"
-                : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-            }`}
-          >
-            <span className="hidden sm:inline">Advances</span>
-            <span className="sm:hidden">Adv</span>
-          </button>
-          <button
-            onClick={() => setActiveTab("settings")}
-            className={`px-2 md:px-6 py-1 md:py-3 font-medium text-xs md:text-base flex-shrink-0 ${
-              activeTab === "settings"
-                ? "border-b-2 border-blue-600 text-blue-600"
-                : "text-gray-600 dark:text-gray-500 dark:text-gray-400"
-            }`}
-          >
-            <Settings size={12} className="inline mr-1 md:mr-2 md:w-4 md:h-4" />
-            <span className="hidden sm:inline">Settings</span>
-            <span className="sm:hidden">Set</span>
-          </button>
-        </div>
+        <SubTabBar
+          host="payroll"
+          className="mb-2 md:mb-6"
+          tabs={PAYROLL_TABS}
+          active={activeTab}
+          onChange={(id) => setActiveTab(id as typeof activeTab)}
+        />
 
         {/* Tab Content */}
         {activeTab === "employees" && renderEmployeesTab()}

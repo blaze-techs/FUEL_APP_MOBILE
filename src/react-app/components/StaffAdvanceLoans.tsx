@@ -154,8 +154,7 @@ export default function StaffAdvanceLoans() {
             Staff Advances &amp; Loans
           </h4>
           <p className="text-xs text-gray-500">
-            Salary advances per employee with repayment tracking (Codelab HR
-            charges). Outstanding:{" "}
+            Salary advances per employee with repayment tracking. Outstanding:{" "}
             <span className="font-semibold text-amber-600">
               {fmt(totals.outstanding)}
             </span>

@@ -31,6 +31,8 @@ import cloudStorageService from "./cloud-storage-service";
 import { grantApiBase } from "./company-grant-service";
 import { getMpesaConfig, getKopokopoConfig } from "./mpesa-integration-service";
 import { randomBase62, isCapabilityCode } from "./random-code";
+import type { CustomerRecord } from "./customer-records";
+import { joinStoredKey, parseBackupKey } from "./stored-key";
 
 /**
  * A 2-letter country for the analytics counter, or "" when undetectable.
@@ -151,6 +153,8 @@ export interface CustomerPortalDocument {
   paymentMethods: PortalPaymentMethod[];
   /** Totals over the transactions shown, or null when there are none. */
   statement: PortalStatement | null;
+  /** Full records the customer can view, download and print. */
+  records?: CustomerRecord[];
   expiresAt: string;
 }
 
@@ -275,6 +279,8 @@ interface BuildPortalDocInput {
   /** Payment channels the station configured (Paybill/Till/bank). */
   paymentMethods?: PortalPaymentMethod[];
   station?: StationInput;
+  /** Already limited to this customer by `buildCustomerRecords`. */
+  records?: CustomerRecord[];
   currencySymbol: string;
   expiresAt: string;
   now?: number;
@@ -370,7 +376,10 @@ export function buildCustomerPortalDoc(
   // This customer's invoices, newest first. The match is by name because that
   // is the only join the invoice record offers (see `invoiceBelongsTo`).
   const invoices = (input.invoices || [])
-    .filter((inv) => inv && invoiceBelongsTo(inv, matchName))
+    // A voided invoice is not owed; it used to be listed as "Unpaid".
+    .filter(
+      (inv) => inv && inv.status !== "void" && invoiceBelongsTo(inv, matchName),
+    )
     .map<PortalInvoice>((inv) => ({
       number: String(inv.number || ""),
       date: String(inv.date || ""),
@@ -438,6 +447,7 @@ export function buildCustomerPortalDoc(
     invoices,
     paymentMethods,
     statement,
+    records: input.records || [],
     expiresAt: input.expiresAt,
   };
 }
@@ -502,16 +512,19 @@ export async function createCustomerPortalLink(opts: {
   paymentMethods?: PortalPaymentMethod[];
   station?: StationInput;
   stationId?: string;
+  records?: CustomerRecord[];
   currencySymbol: string;
   expiryDays?: number;
+  /** Re-publish the figures behind an existing link, keeping its address. */
+  existing?: { token: string; expiresAt: string; createdAt?: string };
 }): Promise<{ token: string; url: string; expiresAt: string } | null> {
   const config = normalizePortalConfig({
     expiryDays: opts.expiryDays ?? PORTAL_DEFAULT_EXPIRY_DAYS,
   });
-  const token = randomBase62(12);
-  const expiresAt = new Date(
-    Date.now() + config.expiryDays * 86400000,
-  ).toISOString();
+  const token = opts.existing?.token ?? randomBase62(12);
+  const expiresAt =
+    opts.existing?.expiresAt ??
+    new Date(Date.now() + config.expiryDays * 86400000).toISOString();
 
   // Default to the station's OWN configured channels. Reading them here (not
   // at each call site) keeps every link consistent, and they are published as
@@ -538,6 +551,7 @@ export async function createCustomerPortalLink(opts: {
     invoices: opts.invoices,
     paymentMethods,
     station: opts.station,
+    records: opts.records,
     currencySymbol: opts.currencySymbol,
     expiresAt,
   });
@@ -547,7 +561,7 @@ export async function createCustomerPortalLink(opts: {
     accountId: doc.accountId,
     stationId: opts.stationId,
     stationName: doc.stationName,
-    createdAt: new Date().toISOString(),
+    createdAt: opts.existing?.createdAt || new Date().toISOString(),
     expiresAt,
   };
 
@@ -589,17 +603,20 @@ export async function listCustomerPortalLinks(options?: {
   Array<CustomerPortalLinkRecord & { token: string; expired: boolean }>
 > {
   try {
-    const all = await cloudStorageService.getAll();
+    const all = await cloudStorageService.getAll(LINK_PREFIX);
     const out: Array<
       CustomerPortalLinkRecord & { token: string; expired: boolean }
     > = [];
     const now = Date.now();
     for (const [key, value] of Object.entries(all || {})) {
-      if (!key.startsWith(LINK_PREFIX) || key.endsWith("_meta")) continue;
-      const token = key.slice(LINK_PREFIX.length);
+      if (!key.startsWith(LINK_PREFIX)) continue;
+      // Links are station rows, so the listed name also carries the station.
+      const stored = parseBackupKey(key);
+      const token = stored.key.slice(LINK_PREFIX.length);
       if (!isCapabilityCode(token)) continue;
-      const meta = all[LINK_PREFIX + token + "_meta"] as unknown as
-        CustomerPortalLinkRecord | undefined;
+      const meta = all[
+        joinStoredKey({ ...stored, key: `${stored.key}_meta` })
+      ] as unknown as CustomerPortalLinkRecord | undefined;
       const docLike = value as unknown as
         Partial<CustomerPortalDocument> | undefined;
       // Fall back to the document when the meta row is missing, so a
@@ -620,7 +637,7 @@ export async function listCustomerPortalLinks(options?: {
         token,
         customerName,
         accountId,
-        stationId: meta?.stationId,
+        stationId: meta?.stationId || stored.stationId,
         stationName: meta?.stationName,
         createdAt: String(meta?.createdAt || ""),
         expiresAt,
@@ -685,6 +702,7 @@ export async function fetchCustomerPortalDoc(
       invoices: data.document.invoices || [],
       paymentMethods: data.document.paymentMethods || [],
       statement: data.document.statement ?? null,
+      records: data.document.records || [],
     };
   } catch (err) {
     console.warn("[customer-portal] fetch failed:", err);

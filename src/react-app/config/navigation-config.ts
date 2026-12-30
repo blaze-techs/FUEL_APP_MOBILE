@@ -35,28 +35,30 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
   {
     id: "forecourt",
     label: "Forecourt",
-    description: "Run pumps, sales, shifts and live station operations.",
-    modules: ["pos", "sales", "livetransaction", "pumpmapping"],
+    description: "Run pumps, sales, terminal sessions, fuel types and prices.",
+    modules: [
+      "pos",
+      "sales",
+      "livetransaction",
+      "terminal",
+      "pumpmapping",
+      "fueltypes",
+      "price-finder",
+    ],
   },
   {
     id: "stock-supply",
     label: "Stock & Supply",
     description:
-      "Manage fuel, tanks, deliveries, suppliers, prices and equipment.",
-    modules: [
-      "offloading",
-      "delivery",
-      "inventory",
-      "suppliers",
-      "price-finder",
-      "maintenance",
-    ],
+      "Receive fuel and manage tanks, shop stock, suppliers and equipment.",
+    modules: ["offloading", "inventory", "suppliers", "maintenance"],
   },
   {
     id: "sales-payments",
     label: "Sales & Payments",
-    description: "Manage customers, sales, invoices, credit and payments.",
-    modules: ["invoice", "mpesa", "credit", "customers"],
+    description:
+      "Invoice customers, collect payments and manage customer credit.",
+    modules: ["invoice", "mpesa", "credit", "delivery", "customers"],
   },
   {
     id: "people",
@@ -74,27 +76,21 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
   {
     id: "business",
     label: "Documents & Business",
-    description: "Manage documents, agreements, web content and news.",
-    modules: ["documents", "agreements", "webstudio", "news"],
-  },
-  {
-    id: "connected",
-    label: "Connected Systems",
-    description: "Connect external services, automation and station devices.",
-    modules: ["integration", "automation", "terminal"],
+    description: "Manage documents, agreements and your station website.",
+    modules: ["documents", "agreements", "webstudio"],
   },
   {
     id: "administration",
     label: "Administration",
     description:
-      "Configure the station, data, subscription and system preferences.",
-    modules: ["fueltypes", "data", "subscription", "settings"],
+      "Configure the station, backups, connections, automation and subscription.",
+    modules: ["settings", "data", "integration", "automation", "subscription"],
   },
   {
     id: "utilities",
-    label: "Utilities",
-    description: "Optional entertainment and secondary tools.",
-    modules: ["videogames"],
+    label: "News & Leisure",
+    description: "News, media and games. Not needed to run the station.",
+    modules: ["news", "videogames"],
   },
 ];
 

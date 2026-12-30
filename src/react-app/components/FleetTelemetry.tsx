@@ -163,8 +163,7 @@ export default function FleetTelemetry() {
               Driver-Vehicle Telemetry (Fuel theft & driving alerts)
             </h3>
             <p className="text-xs text-gray-500">
-              Reverse-engineered telematics risk vector (telematica/trackntrace/
-              karooooo/sicuro). Persisted as cloud KV `fleet_telemetry`.
+              Record fuel theft and driving alerts for each vehicle and driver.
             </p>
           </div>
         </div>

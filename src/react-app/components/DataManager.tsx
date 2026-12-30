@@ -29,6 +29,13 @@ import ErpExport from "@/react-app/components/ErpExport";
 import CloudDiagnosticsPanel from "@/react-app/components/CloudDiagnosticsPanel";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import {
+  createCloudBackup,
+  eraseCloudData,
+  readCloudBackup,
+  restoreCloudBackup,
+} from "@/react-app/lib/cloud-backup";
+import { triggerSoftReload } from "@/react-app/lib/app-reloader";
 
 export default function DataManager() {
   const {
@@ -161,20 +168,14 @@ export default function DataManager() {
   const exportAllCloudData = async () => {
     setExportingCloud(true);
     try {
-      const allData = await cloudStorageService.getAll();
-      const keysCount = Object.keys(allData).length;
+      const payload = await createCloudBackup();
+      const keysCount = payload.keyCount;
       if (keysCount === 0) {
         import("@/react-app/lib/toast").then(({ toastInfo }) =>
           toastInfo("No cloud data found to export."),
         );
         return;
       }
-      const payload = {
-        version: "fuelpro-cloud-backup-1.0",
-        exportedAt: new Date().toISOString(),
-        keyCount: keysCount,
-        data: allData,
-      };
       const dataStr = JSON.stringify(payload, null, 2);
       const blob = new Blob([dataStr], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -210,10 +211,28 @@ export default function DataManager() {
     setImportStatus("Reading backup file...");
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       try {
         const content = e.target?.result as string;
         const backupData = JSON.parse(content);
+
+        // A cloud backup holds every dataset by name. It used to be loaded as
+        // if it were the app's in-memory state, which restored nothing while
+        // reporting success.
+        const cloudRecords = readCloudBackup(backupData);
+        if (cloudRecords) {
+          setImportStatus("Restoring data...");
+          const { restored, failed } = await restoreCloudBackup(cloudRecords);
+          if (failed.length > 0) {
+            setImportStatus(
+              `${restored} records restored, ${failed.length} failed: ${failed.slice(0, 5).join(", ")}. Check your connection and restore again.`,
+            );
+            return;
+          }
+          setImportStatus(`${restored} records restored. Reloading...`);
+          triggerSoftReload(1500);
+          return;
+        }
 
         if (!backupData.appData && !backupData.data) {
           throw new Error("Invalid backup file format");
@@ -248,44 +267,37 @@ export default function DataManager() {
   };
 
   const FUELPRO_PREFIX = "fuelpro_";
-  const clearData = () => {
-    const confirmed = confirm(
-      "Are you sure you want to clear ALL FuelPro data? This will remove local data AND your cross-device cloud data for this account. This action cannot be undone!",
-    );
-    if (confirmed) {
-      const confirmedCloud = confirm(
-        "This will permanently delete your data from the cloud so it does NOT reappear on other devices. Continue?",
-      );
-      // Only remove FuelPro keys — never clear all localStorage (destructive to other apps)
-      const keysToRemove: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
+  const clearData = async () => {
+    if (
+      !confirm(
+        "Clear ALL FuelPro data for this account, on this device and in the cloud? Download a backup first. This cannot be undone.",
+      ) ||
+      !confirm(
+        "Last check: this permanently deletes your data from every device. Continue?",
+      )
+    )
+      return;
+    try {
+      // Cloud first: clearing this device and then failing would leave data
+      // that quietly returns on the next sign-in.
+      const removed = await eraseCloudData();
+      // Only remove FuelPro keys — never clear all localStorage, and keep the
+      // sign-in so the reload does not log the user out.
+      for (const key of Object.keys(localStorage)) {
+        if (key === "fuelpro_auth_identity" || key === "fuelpro_token")
+          continue;
         if (
-          key &&
-          (key.startsWith(FUELPRO_PREFIX) ||
-            key === "fuelData" ||
-            key === "clients" ||
-            key === "invoices" ||
-            key === "salesHistory")
-        ) {
-          keysToRemove.push(key);
-        }
+          key.startsWith(FUELPRO_PREFIX) ||
+          /^user_.*_compact$/.test(key) ||
+          ["fuelData", "clients", "invoices", "salesHistory"].includes(key)
+        )
+          localStorage.removeItem(key);
       }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
-
-      // Also wipe cross-device cloud data so it doesn't re-hydrate on reload/other devices
-      if (confirmedCloud) {
-        cloudStorageService
-          .getAll()
-          .then((all) => {
-            Object.keys(all || {}).forEach((k) => {
-              cloudStorageService.delete(k).catch(() => {});
-            });
-          })
-          .catch(() => {});
-      }
-      import("@/react-app/lib/app-reloader").then(({ broadcastReload }) =>
-        broadcastReload(),
+      toastSuccess(`${removed} records deleted. Reloading...`);
+      triggerSoftReload(1000);
+    } catch (error) {
+      toastError(
+        error instanceof Error ? error.message : "Could not clear the data.",
       );
     }
   };

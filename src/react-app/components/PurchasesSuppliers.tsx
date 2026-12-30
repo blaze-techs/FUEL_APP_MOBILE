@@ -28,6 +28,7 @@ import {
   fetchSuppliers,
   fetchProducts,
 } from "@/react-app/lib/pos-service";
+import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat(getLocaleForCountry(), {
@@ -36,11 +37,18 @@ const formatMoney = (amount: number) =>
     minimumFractionDigits: 0,
   }).format(amount);
 
+const REGISTERED = "registered:";
+const nameKey = (name: unknown) =>
+  String(name ?? "")
+    .trim()
+    .toLowerCase();
+
 export default function PurchasesSuppliers() {
   const { currentStation } = useStations();
   const [activeTab, setActiveTab] = useState<"orders" | "suppliers">("orders");
   const [orders, setOrders] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
+  const [registeredSuppliers, setRegisteredSuppliers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [showSupplierModal, setShowSupplierModal] = useState(false);
@@ -50,12 +58,31 @@ export default function PurchasesSuppliers() {
     if (!currentStation?.id) return;
     setLoading(true);
     try {
-      const [ordersData, suppliersData] = await Promise.all([
+      // Loaded separately: an order list that fails must not empty the
+      // supplier list as well.
+      const [ordersData, suppliersData, registered] = await Promise.allSettled([
         fetchPurchaseOrders(currentStation.id),
         fetchSuppliers(currentStation.id),
+        cloudStorageService.get<any[]>("suppliers_data", currentStation.id),
       ]);
-      setOrders(ordersData);
-      setSuppliers(suppliersData);
+      if (ordersData.status === "fulfilled") setOrders(ordersData.value);
+      if (suppliersData.status === "fulfilled") {
+        const own = suppliersData.value;
+        setSuppliers(own);
+        // Suppliers added on the Suppliers tab live in a different store.
+        const known = new Set(own.map((s) => nameKey(s.name)));
+        const others =
+          registered.status === "fulfilled" && Array.isArray(registered.value)
+            ? registered.value
+            : [];
+        setRegisteredSuppliers(
+          others.filter((s) => s?.name && !known.has(nameKey(s.name))),
+        );
+      }
+      const failed = [ordersData, suppliersData].find(
+        (r) => r.status === "rejected",
+      );
+      if (failed) throw (failed as PromiseRejectedResult).reason;
     } catch (error) {
       console.error("Failed to load:", error);
     } finally {
@@ -280,6 +307,7 @@ export default function PurchasesSuppliers() {
       {showOrderModal && (
         <OrderModal
           suppliers={suppliers}
+          registeredSuppliers={registeredSuppliers}
           onClose={() => setShowOrderModal(false)}
           onCreated={() => {
             setShowOrderModal(false);
@@ -393,10 +421,12 @@ function SupplierModal({
 
 function OrderModal({
   suppliers,
+  registeredSuppliers,
   onClose,
   onCreated,
 }: {
   suppliers: any[];
+  registeredSuppliers: any[];
   onClose: () => void;
   onCreated: () => void;
 }) {
@@ -454,9 +484,33 @@ function OrderModal({
     if (!currentStation?.id || !form.supplierId || items.length === 0) return;
     setLoading(true);
     try {
+      let supplierId = form.supplierId;
+      if (supplierId.startsWith(REGISTERED)) {
+        const s = registeredSuppliers.find(
+          (x) => REGISTERED + x.id === supplierId,
+        );
+        const { data: userData } = await supabase.auth.getUser();
+        const { data, error } = await supabase
+          .from("suppliers")
+          .insert({
+            name: s.name,
+            email: s.email || null,
+            phone: s.phone || null,
+            address: s.address || null,
+            contact_person: s.contactPerson || null,
+            station_id: currentStation.id,
+            owner_id: userData?.user?.id,
+          })
+          .select("id")
+          .single();
+        if (error) throw error;
+        supplierId = data.id;
+        // A retry after a failed order must not add the supplier twice.
+        setForm((f) => ({ ...f, supplierId }));
+      }
       const result = await createPurchaseOrder(
         currentStation.id,
-        form.supplierId,
+        supplierId,
         items,
         form.expectedDate || null,
       );
@@ -505,6 +559,11 @@ function OrderModal({
               <option value="">Select supplier</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+              {registeredSuppliers.map((s) => (
+                <option key={s.id} value={REGISTERED + s.id}>
                   {s.name}
                 </option>
               ))}

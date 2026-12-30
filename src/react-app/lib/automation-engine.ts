@@ -206,7 +206,8 @@ export async function saveAutomationPrefs(
 ): Promise<void> {
   cachedPrefs = prefs;
   await cloudStorageService.set(PREFS_KEY, prefs);
-  emit({ type: "station:switched", stationId: "" }); // nudge listeners to re-evaluate
+  // The reactions hold the preferences they were registered with.
+  if (builtInReactions.length > 0) await initAutomationEngine(null);
 }
 
 // ─── Event Log (cloud-backed) ─────────────────────────────────────────────
@@ -283,6 +284,9 @@ export async function clearAutomationLog(): Promise<void> {
 
 // ─── Built-in Automation Reactions ────────────────────────────────────────
 
+/** Unsubscribers of the reactions registered by initAutomationEngine(). */
+const builtInReactions: Array<() => void> = [];
+
 /**
  * Register the default automation reactions. Called once at app boot.
  * Each reaction checks the user's preferences before acting.
@@ -292,10 +296,16 @@ export async function initAutomationEngine(
 ): Promise<void> {
   const prefs = await getAutomationPrefs();
 
+  // This runs again whenever the session refreshes. Drop the previous set
+  // first, or every stock change and reorder is recorded once per run.
+  builtInReactions.splice(0).forEach((off) => off());
+  const react = (pattern: string, handler: EventHandler) =>
+    builtInReactions.push(on(pattern, handler));
+
   // ── Reaction 1: When a product is created/updated with stock, auto-record
   //    an inventory_transaction if the user enabled it.
   if (prefs.autoRecordStockOnProductEdit) {
-    on("product:created", async (event) => {
+    react("product:created", async (event) => {
       const e = event as Extract<DomainEvent, { type: "product:created" }>;
       if (e.data.stock_quantity > 0) {
         await recordInventoryTxn(
@@ -308,7 +318,7 @@ export async function initAutomationEngine(
       }
     });
 
-    on("product:updated", async (event) => {
+    react("product:updated", async (event) => {
       const e = event as Extract<DomainEvent, { type: "product:updated" }>;
       const prevQty = e.prev?.stock_quantity ?? 0;
       const newQty = e.data.stock_quantity ?? 0;
@@ -325,13 +335,13 @@ export async function initAutomationEngine(
   }
 
   // ── Reaction 2: Auto-reorder when stock drops below threshold
-  on("stock:adjusted", async (event) => {
+  react("stock:adjusted", async (event) => {
     if (!prefs.autoReorderEnabled) return;
     const e = event as Extract<DomainEvent, { type: "stock:adjusted" }>;
     await checkAndCreateReorder(e.stationId, e.productId, e.newQty, prefs);
   });
 
-  on("product:updated", async (event) => {
+  react("product:updated", async (event) => {
     if (!prefs.autoReorderEnabled) return;
     const e = event as Extract<DomainEvent, { type: "product:updated" }>;
     await checkAndCreateReorder(
@@ -344,7 +354,7 @@ export async function initAutomationEngine(
 
   // ── Reaction 3: When a sale completes, emit a stock adjustment for each item
   //    so inventory + reorder logic fires automatically.
-  on("sale:completed", async (event) => {
+  react("sale:completed", async (event) => {
     const e = event as Extract<DomainEvent, { type: "sale:completed" }>;
     for (const item of e.items || []) {
       if (item.productId) {
@@ -361,12 +371,12 @@ export async function initAutomationEngine(
 
   // ── Reaction 4: Auto-refresh dashboard — broadcast a lightweight event
   //    the dashboard listens to via the event bus (no page reload).
-  on("price:changed", async () => {
+  react("price:changed", async () => {
     if (prefs.autoSyncPricesAcrossTabs) {
       window.dispatchEvent(new CustomEvent("automation:refresh-prices"));
     }
   });
-  on("sale:completed", async () => {
+  react("sale:completed", async () => {
     if (prefs.autoRefreshDashboard) {
       window.dispatchEvent(new CustomEvent("automation:refresh-dashboard"));
     }
@@ -374,7 +384,7 @@ export async function initAutomationEngine(
 
   // ── Reaction 5: Auto-create expense when a reorder is placed (optional)
   if (prefs.autoCreateExpenseOnReorder) {
-    on("stock:*", async (event) => {
+    react("stock:*", async (event) => {
       // handled inside checkAndCreateReorder which emits its own events
     });
   }

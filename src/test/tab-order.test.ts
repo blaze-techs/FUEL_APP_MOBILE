@@ -76,4 +76,10 @@ describe("workspace landing modules follow the daily-first principle", () => {
     expect(first("stock-supply")).toBe("offloading"));
   it("Sales & Payments lands on Invoice", () =>
     expect(first("sales-payments")).toBe("invoice"));
+  it("lists every module exactly once", () => {
+    const all = NAVIGATION_WORKSPACES.flatMap((w) => w.modules);
+    expect(new Set(all).size).toBe(all.length);
+    const known = new Set(defaults().map((t) => t.id));
+    expect(all.filter((id) => !known.has(id))).toEqual([]);
+  });
 });

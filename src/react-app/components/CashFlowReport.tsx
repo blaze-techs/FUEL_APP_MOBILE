@@ -106,8 +106,8 @@ export default function CashFlowReport() {
               Cash Flow (Month-wise)
             </h4>
             <p className="text-xs text-gray-500">
-              Cash in (POS takings) vs cash out (expenses) per month (Codelab
-              cash-flow report). Computed from real transactions.
+              Cash in (POS takings) vs cash out (expenses) per month. Computed
+              from real transactions.
             </p>
           </div>
         </div>

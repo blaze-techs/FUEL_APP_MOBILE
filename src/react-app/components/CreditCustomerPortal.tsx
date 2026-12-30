@@ -20,6 +20,8 @@ import {
 } from "@/react-app/lib/customer-portal-service";
 import { toastSuccess } from "@/react-app/lib/toast";
 import { creditBalance, recordDay } from "@/react-app/lib/record-fields";
+import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
+import { useCustomerRecords } from "@/react-app/hooks/useCustomerRecords";
 
 interface CreditAccountLike {
   id: string;
@@ -62,7 +64,12 @@ export default function CreditCustomerPortal({
   // The station's saved invoices, so the customer's page can list what they
   // owe. FuelContext is already mounted app-wide, so this is not a new fetch.
   const invoices = useMemo(
-    () => Object.values(state.invoices || {}),
+    () =>
+      // Invoices are keyed by number and do not carry it themselves.
+      Object.entries(state.invoices || {}).map(([number, invoice]) => ({
+        number,
+        ...(invoice as object),
+      })),
     [state.invoices],
   );
 
@@ -102,6 +109,12 @@ export default function CreditCustomerPortal({
       )
       .slice(0, 5);
   }, [account, transactions]);
+
+  const { records, nameShared } = useCustomerRecords(
+    account ?? null,
+    stationId,
+  );
+  const [openedAt] = useState(() => new Date().toISOString());
 
   const balance = creditBalance(account);
   const limit = account?.creditLimit ?? 0;
@@ -170,8 +183,8 @@ export default function CreditCustomerPortal({
             Credit Customer Portal
           </h4>
           <p className="text-xs text-gray-500">
-            Customer-facing account snapshot to share (Codelab personalised
-            credit-customer portal).
+            See what a customer owes and share their account page and records
+            with them.
           </p>
         </div>
       </div>
@@ -245,6 +258,27 @@ export default function CreditCustomerPortal({
             </div>
           )}
         </div>
+      )}
+
+      {nameShared && (
+        <p className="rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm text-amber-900 dark:text-amber-200">
+          More than one credit account is named {accountName}. Invoices, fuel
+          statements and receipts are linked by name, so they are left out to
+          avoid showing one customer another's records. Give each account a
+          different name to include them.
+        </p>
+      )}
+
+      {account && records.length > 0 && (
+        <CustomerRecordsList
+          records={records}
+          party={{
+            stationName,
+            customerName: accountName,
+            currencySymbol: currency,
+            asAt: openedAt,
+          }}
+        />
       )}
 
       {/* Shareable account PAGE for this one customer — the second mini site.

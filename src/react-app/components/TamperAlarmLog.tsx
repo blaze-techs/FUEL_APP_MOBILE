@@ -95,8 +95,7 @@ export default function TamperAlarmLog() {
             )}
           </h4>
           <p className="text-xs text-gray-500">
-            Sensor tamper/security events at forecourt devices (Crone trigger
-            alarms).
+            Tamper and security events at pumps and other forecourt devices.
           </p>
         </div>
       </div>
