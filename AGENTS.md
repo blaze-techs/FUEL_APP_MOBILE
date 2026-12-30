@@ -1,5 +1,17 @@
 ---
 
+## Session 2026-12-30 — Whole-app audit: reports that read fields nobody writes (branch fix/app-audit, NOT DEPLOYED)
+
+Two defect classes caused most wrong figures. Neither crashed, and neither failed a test.
+
+- **A shift stores petrol/diesel twice** (`pmsPumps`/`agoPumps` and `fuelPumpsByType`; POS likewise). Never sum them by hand. Use `lib/shift-totals.ts`.
+- **Readers used keys the writers never save** (`balance` vs `balanceUsed`, `date` vs `timestamp`). Read shared records through `lib/record-fields.ts`.
+- `fuelpro_auth_identity` is a JSON object. Get the id with `localDataOwner()`. The old station-market test stored a bare string, so it passed while production was broken.
+
+Open question for the owner: Dashboard/Reports add POS fuel to metered pump sales. If POS fuel also passes through those meters, it is counted in both.
+
+---
+
 ## Session 2026-11-01 (cont.) — Captions "Failed to fetch": the CSP allowed the wrong host (main 4bff1cbc, DEPLOYED BOTH HOSTS)
 
 **Report**: activating captions gave *"Could not load the caption model:

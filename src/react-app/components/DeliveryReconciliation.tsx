@@ -20,7 +20,7 @@ import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
-import { normalizeFuelType } from "@/react-app/config/pricing";
+import { allocateDeliveries } from "@/react-app/lib/supplier-metrics";
 
 // Shape mirrors SupplierManagement.tsx `PurchaseOrder`.
 type PO = {
@@ -59,36 +59,25 @@ export default function DeliveryReconciliation() {
 
   const rows = useMemo(() => {
     const recs = state.offloadingRecords ?? [];
-    const vars: Variance[] = orders
-      .filter((po: PO) => po.status !== "cancelled")
-      .map((po: PO) => {
-        const poCanonical = normalizeFuelType(po.fuelType ?? "");
-        const delivered = recs
-          .filter((r: any) => {
-            const sup = po.supplierName
-              ? (r.supplier || "")
-                  .toLowerCase()
-                  .includes(po.supplierName.toLowerCase())
-              : true;
-            if (!sup) return false;
-            const fu: string = r.fuelType ?? "";
-            if (poCanonical) {
-              const rc = normalizeFuelType(fu);
-              if (rc && rc !== poCanonical) return false;
-            }
-            return true;
-          })
-          .reduce((s: number, r: any) => s + (r.quantity ?? 0), 0);
-        const ordered = po.liters ?? 0;
-        const variance = delivered - ordered;
-        const variancePct = ordered > 0 ? (variance / ordered) * 100 : 0;
-        const price =
-          (po.pricePerLiter ?? 0) > 0
-            ? (po.pricePerLiter as number)
-            : (fuelTypeApi.getPriceFor(po.fuelType) ?? 0);
-        const shortage = variance < 0 ? Math.abs(variance) * price : 0;
-        return { po, delivered, variance, variancePct, shortage };
-      });
+    const open = orders.filter((po: PO) => po.status !== "cancelled");
+    const received = allocateDeliveries(open, recs);
+    const vars: Variance[] = open.map((po: PO, i: number) => {
+      const delivered = received[i];
+      const ordered = po.liters ?? 0;
+      const variance = delivered - ordered;
+      const variancePct = ordered > 0 ? (variance / ordered) * 100 : 0;
+      const price =
+        (po.pricePerLiter ?? 0) > 0
+          ? (po.pricePerLiter as number)
+          : (fuelTypeApi.getPriceFor(po.fuelType) ?? 0);
+      // Only a completed delivery can be short; an order still on its way is
+      // not a claim against the supplier.
+      const shortage =
+        variance < 0 && po.status === "delivered"
+          ? Math.abs(variance) * price
+          : 0;
+      return { po, delivered, variance, variancePct, shortage };
+    });
     return vars;
   }, [orders, state.offloadingRecords, fuelTypeApi]);
 

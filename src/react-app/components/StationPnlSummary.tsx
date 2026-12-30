@@ -9,6 +9,11 @@ import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { formatDate, formatNumber } from "@/react-app/utils/formatUtils";
+import {
+  isSpentExpense,
+  parseRecordDate,
+  posSaleDate,
+} from "@/react-app/lib/record-fields";
 
 interface PosTxnLike {
   total?: number;
@@ -54,18 +59,18 @@ export default function StationPnlSummary() {
   const summary = useMemo(() => {
     const inTime = (d?: string) => {
       if (!d) return false;
-      return new Date(d).getTime() >= withinRange;
+      return parseRecordDate(d).getTime() >= withinRange;
     };
     const revenue = (txns || []).reduce((s, t) => {
-      const date = t.date || t.createdAt;
+      const date = posSaleDate(t);
       return inTime(date) ? s + (t.total || 0) : s;
     }, 0);
     const expTotal = (expenses || []).reduce((s, e) => {
-      return inTime(e.date) ? s + (e.amount || 0) : s;
+      return isSpentExpense(e) && inTime(e.date) ? s + (e.amount || 0) : s;
     }, 0);
     const expByCat = new Map<string, number>();
     for (const e of expenses || []) {
-      if (!inTime(e.date)) continue;
+      if (!isSpentExpense(e) || !inTime(e.date)) continue;
       const cat = e.category || "Other";
       expByCat.set(cat, (expByCat.get(cat) || 0) + (e.amount || 0));
     }

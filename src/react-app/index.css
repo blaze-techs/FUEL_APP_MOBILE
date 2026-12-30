@@ -1052,6 +1052,11 @@ html.dark canvas {
   color: white;
 }
 
+/* Dark mode lightens --primary to a pale blue, on which white text fails. */
+html.dark .btn-primary {
+  color: #0f1d2e;
+}
+
 .btn-secondary {
   background-color: var(--secondary);
   color: var(--text-dark);

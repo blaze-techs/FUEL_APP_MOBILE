@@ -50,7 +50,9 @@ import {
   downloadCanonicalExcel,
   downloadCanonicalPdf,
 } from "@/react-app/lib/canonical-reports";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
+import { isSpentExpense, parseRecordDate } from "@/react-app/lib/record-fields";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 type ReportType =
   | "overall"
@@ -74,85 +76,10 @@ export default function ReportsCenter() {
   const vatPercentLabel = `${(VAT_RATE * 100).toFixed(0)}%`;
   const isKenya = isKenyaStation();
 
-  // Total POS revenue for a sale across ALL fuel types (legacy PMS/AGO plus
-  // any byTypeAmount entries for custom fuels), so reports aren't limited to
-  // just petrol/diesel.
-  const posRevenueFor = (sale: any): number => {
-    const ps = sale?.posSales;
-    if (!ps) return 0;
-    let total = (ps.pmsAmount || 0) + (ps.agoAmount || 0);
-    if (ps.byTypeAmount && typeof ps.byTypeAmount === "object") {
-      for (const amt of Object.values(ps.byTypeAmount)) {
-        total += (amt as number) || 0;
-      }
-    }
-    return total;
-  };
-
-  // Total fuel revenue for a sale across ALL fuel types — legacy pmsPumps/
-  // agoPumps PLUS dynamic fuelPumpsByType (Kerosene, V-Power, LPG, …).
-  // Without this, reports silently drop revenue from any non-PMS/AGO fuel.
-  const fuelRevenueFor = (sale: any): number => {
-    let total = 0;
-    // Legacy PMS/AGO
-    total += (sale.pmsPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesKsh || 0),
-      0,
-    );
-    total += (sale.agoPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesKsh || 0),
-      0,
-    );
-    // Dynamic: all fuel types in fuelPumpsByType (including petrol/diesel
-    // if they were stored there instead of in pmsPumps/agoPumps)
-    if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-      for (const pumps of Object.values(sale.fuelPumpsByType)) {
-        total += (pumps as any[]).reduce(
-          (s: number, p: any) => s + (p.salesKsh || 0),
-          0,
-        );
-      }
-    }
-    // Dynamic POS sales by fuel type
-    if (sale.posSales?.byTypeAmount) {
-      for (const amt of Object.values(sale.posSales.byTypeAmount)) {
-        total += (amt as number) || 0;
-      }
-    }
-    return total;
-  };
-
-  // Total fuel litres for a sale across ALL fuel types.
-  const fuelLitresFor = (sale: any): number => {
-    let total = 0;
-    total += (sale.pmsPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesL || 0),
-      0,
-    );
-    total += (sale.agoPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesL || 0),
-      0,
-    );
-    if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-      for (const pumps of Object.values(sale.fuelPumpsByType)) {
-        total += (pumps as any[]).reduce(
-          (s: number, p: any) => s + (p.salesL || 0),
-          0,
-        );
-      }
-    }
-    // POS litres
-    const ps = sale.posSales;
-    if (ps) {
-      total += (ps.pmsLitres || 0) + (ps.agoLitres || 0);
-      if (ps.byTypeLitres) {
-        for (const l of Object.values(ps.byTypeLitres)) {
-          total += (l as number) || 0;
-        }
-      }
-    }
-    return total;
-  };
+  // Pump + POS, each counted once, for every fuel type (see shift-totals).
+  const posRevenueFor = (sale: any): number => shiftTotals(sale).pos.amount;
+  const fuelRevenueFor = (sale: any): number => shiftTotals(sale).amount;
+  const fuelLitresFor = (sale: any): number => shiftTotals(sale).litres;
 
   // Country-aware locale for date formatting (replaces hardcoded "en-KE")
   const countryCode = getDetectedCountryCode();
@@ -269,18 +196,18 @@ export default function ReportsCenter() {
   // Filter cloud expenses by the active report date range + period, summed
   // per period (mirrors the groupByPeriod structure the report renderers use).
   const cloudExpensesByPeriod = () => {
-    const filtered = filterByDateRange(cloudExpenses);
+    const filtered = filterByDateRange(cloudExpenses).filter(isSpentExpense);
     return groupByPeriod(filtered);
   };
 
   // Helper function to filter data by date range
   const filterByDateRange = (data: any[], dateField: string = "date") => {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseRecordDate(startDate);
+    const end = parseRecordDate(endDate);
     end.setHours(23, 59, 59, 999); // Include full end date
 
     return data.filter((item) => {
-      const itemDate = new Date(item[dateField]);
+      const itemDate = parseRecordDate(item[dateField]);
       return itemDate >= start && itemDate <= end;
     });
   };
@@ -290,12 +217,12 @@ export default function ReportsCenter() {
     const grouped: { [key: string]: any[] } = {};
 
     data.forEach((item) => {
-      const date = new Date(item[dateField]);
+      const date = parseRecordDate(item[dateField]);
       let key = "";
 
       switch (reportPeriod) {
         case "daily":
-          key = date.toISOString().split("T")[0];
+          key = localDateISO(date);
           break;
         case "weekly": {
           const week = getWeekNumber(date);
@@ -338,41 +265,11 @@ export default function ReportsCenter() {
     const salesHistory = Object.values(state.salesHistory);
     const filteredSales = filterByDateRange(salesHistory);
 
-    // Output VAT (Sales) — DYNAMIC: iterate all configured fuel types via
-    // fuelPumpsByType (was hardcoded PMS/AGO only). Falls back to legacy
-    // pmsPumps/agoPumps for backward compatibility.
-    const totalSalesRevenue = filteredSales.reduce((sum, sale) => {
-      let fuelRevenue = 0;
-      // Legacy PMS/AGO pumps
-      const pmsRevenue = (sale.pmsPumps || []).reduce(
-        (pmsSum: number, pump: any) => pmsSum + (pump.salesKsh || 0),
-        0,
-      );
-      const agoRevenue = (sale.agoPumps || []).reduce(
-        (agoSum: number, pump: any) => agoSum + (pump.salesKsh || 0),
-        0,
-      );
-      fuelRevenue += pmsRevenue + agoRevenue;
-      // Dynamic: all other fuel types (Kerosene, V-Power, LPG, …)
-      if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-        for (const [ft, pumps] of Object.entries(sale.fuelPumpsByType)) {
-          if (ft === "petrol" || ft === "diesel") continue; // already counted
-          fuelRevenue += (pumps as any[]).reduce(
-            (s: number, p: any) => s + (p.salesKsh || 0),
-            0,
-          );
-        }
-      }
-      const posRevenue = posRevenueFor(sale);
-      // Dynamic POS sales by fuel type
-      if (sale.posSales?.byTypeAmount) {
-        for (const [ft, amt] of Object.entries(sale.posSales.byTypeAmount)) {
-          if (ft === "petrol" || ft === "diesel") continue;
-          fuelRevenue += (amt as number) || 0;
-        }
-      }
-      return sum + fuelRevenue + posRevenue;
-    }, 0);
+    // Output VAT on every fuel sold, pump and POS.
+    const totalSalesRevenue = filteredSales.reduce(
+      (sum, sale) => sum + fuelRevenueFor(sale),
+      0,
+    );
 
     const outputVAT = calculateVAT(totalSalesRevenue);
 
@@ -808,10 +705,9 @@ export default function ReportsCenter() {
         );
       }, 0) +
       // Plus real expenses recorded via the Expenses tab (expenses_data).
-      filterByDateRange(cloudExpenses).reduce(
-        (sum, exp: any) => sum + (exp.amount || 0),
-        0,
-      );
+      filterByDateRange(cloudExpenses)
+        .filter(isSpentExpense)
+        .reduce((sum, exp: any) => sum + (exp.amount || 0), 0);
 
     const totalDeliveryRevenue = deliveryRecords.reduce(
       (sum, delivery) => sum + (delivery.amount || 0),

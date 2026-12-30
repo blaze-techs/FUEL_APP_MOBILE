@@ -10,6 +10,11 @@ import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { toastSuccess } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import {
+  isSpentExpense,
+  parseRecordDate,
+  posSaleDate,
+} from "@/react-app/lib/record-fields";
 
 interface PosTransactionLike {
   id?: string;
@@ -29,7 +34,7 @@ interface ExpenseLike {
 }
 
 function monthKey(iso?: string) {
-  const d = iso ? new Date(iso) : null;
+  const d = iso ? parseRecordDate(iso) : null;
   if (!d || Number.isNaN(d.getTime())) return null;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
@@ -53,13 +58,14 @@ export default function CashFlowReport() {
   const months = useMemo(() => {
     const map = new Map<string, { in: number; out: number }>();
     for (const t of posTransactions || []) {
-      const k = monthKey(t.date || t.created_at);
+      const k = monthKey(posSaleDate(t));
       if (!k) continue;
       const row = map.get(k) ?? { in: 0, out: 0 };
       row.in += Number(t.total) || 0;
       map.set(k, row);
     }
     for (const e of expenses || []) {
+      if (!isSpentExpense(e)) continue;
       const k = monthKey(e.date);
       if (!k) continue;
       const row = map.get(k) ?? { in: 0, out: 0 };

@@ -19,6 +19,7 @@ import {
 import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 export interface ActionResult {
   ok: boolean;
@@ -165,57 +166,13 @@ export interface DayMetrics {
   expenses: number;
 }
 
-/** Daily revenue for one salesHistory entry — mirrors the Dashboard logic
- * (pump sales across ALL fuel types + POS sales, without double counting). */
+/** Daily revenue for one salesHistory entry — the same total the Dashboard shows. */
 export function entryRevenue(entry: any): number {
-  const pms = (entry?.pmsPumps || []).reduce(
-    (s: number, p: any) => s + (Number(p.salesKsh) || 0),
-    0,
-  );
-  const ago = (entry?.agoPumps || []).reduce(
-    (s: number, p: any) => s + (Number(p.salesKsh) || 0),
-    0,
-  );
-  const byType = Object.values(entry?.fuelPumpsByType || {}).reduce(
-    (s: number, pumps: any) =>
-      s +
-      (Array.isArray(pumps)
-        ? pumps.reduce(
-            (ps: number, p: any) => ps + (Number(p.salesKsh) || 0),
-            0,
-          )
-        : 0),
-    0,
-  );
-  const pos = entry?.posSales || {};
-  const posByType = Object.values(pos.byTypeAmount || {}).reduce(
-    (s: number, v: any) => s + (Number(v) || 0),
-    0,
-  );
-  const posTotal =
-    Object.keys(pos.byTypeAmount || {}).length > 0
-      ? posByType
-      : (Number(pos.pmsAmount) || 0) + (Number(pos.agoAmount) || 0);
-  return pms + ago + byType + posTotal;
+  return shiftTotals(entry).amount;
 }
 
 function entryLitres(entry: any): number {
-  const pumpL = (arr: any[]) =>
-    (arr || []).reduce((s: number, p: any) => s + (Number(p.salesL) || 0), 0);
-  const byTypeL = Object.values(entry?.fuelPumpsByType || {}).reduce(
-    (s: number, pumps: any) => s + (Array.isArray(pumps) ? pumpL(pumps) : 0),
-    0,
-  );
-  const pos = entry?.posSales || {};
-  const posByType = Object.values(pos.byTypeLitres || {}).reduce(
-    (s: number, v: any) => s + (Number(v) || 0),
-    0,
-  );
-  const posTotal =
-    Object.keys(pos.byTypeLitres || {}).length > 0
-      ? posByType
-      : (Number(pos.pmsLitres) || 0) + (Number(pos.agoLitres) || 0);
-  return pumpL(entry?.pmsPumps) + pumpL(entry?.agoPumps) + byTypeL + posTotal;
+  return shiftTotals(entry).litres;
 }
 
 export function dailySeries(state: any): DayMetrics[] {

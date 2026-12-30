@@ -59,9 +59,8 @@ export default function TheftAnomalyDetector() {
               Theft / Anomaly Detector
             </h4>
             <p className="text-xs text-gray-500">
-              Flags sudden drops in tank readings (telematics fuel-theft
-              vector). Tunable threshold, scores against consecutive per-fuel
-              readings.
+              Flags readings where the tank holds less than its book level
+              (after sales and deliveries) by more than your threshold.
             </p>
           </div>
         </div>
@@ -80,10 +79,9 @@ export default function TheftAnomalyDetector() {
           </button>
         </div>
       </div>
-      {readings.length < 2 ? (
+      {readings.length === 0 ? (
         <p className="text-xs text-gray-500">
-          At least 2 readings per fuel needed to detect anomalies. Add readings
-          in Tank Monitor / Telemetry Ingest.
+          No tank readings yet. Add readings in Tank Monitor / Telemetry Ingest.
         </p>
       ) : anomalies.length === 0 ? (
         <p className="text-xs text-gray-500 rounded border p-2">
@@ -99,7 +97,8 @@ export default function TheftAnomalyDetector() {
               <Gauge className="w-4 h-4 text-rose-500" />
               <span className="font-medium">{a.fuelLabel}</span>
               <span className="text-xs text-gray-500">
-                {a.fromLevel.toLocaleString()} → {a.toLevel.toLocaleString()} L
+                expected {a.fromLevel.toLocaleString()} L, measured{" "}
+                {a.toLevel.toLocaleString()} L
               </span>
               <span className="text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
                 -{a.dropPct.toFixed(1)}%

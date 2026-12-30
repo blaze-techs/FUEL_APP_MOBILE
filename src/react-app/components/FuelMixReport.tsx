@@ -7,12 +7,14 @@ import { useMemo } from "react";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { posItemLitres } from "@/react-app/lib/record-fields";
 
 interface PosItemLike {
+  fuelType?: string;
+  litres?: number;
   name?: string;
   desc?: string;
   quantity?: number;
-  qty?: number;
   total?: number;
   amount?: number;
 }
@@ -43,8 +45,11 @@ export default function FuelMixReport() {
     const byFuel = new Map<string, { litres: number; value: number }>();
     for (const t of txns || []) {
       for (const item of t.items || []) {
-        const fuel = item.name || item.desc || "Fuel";
-        const litres = item.quantity ?? item.qty ?? 0;
+        // Fuel lines are sold as quantity 1 with the volume in `litres`; shop
+        // goods have none and are not part of the fuel mix.
+        const litres = posItemLitres(item);
+        if (litres <= 0) continue;
+        const fuel = item.fuelType || item.name || item.desc || "Fuel";
         const value = item.total ?? item.amount ?? 0;
         const acc = byFuel.get(fuel) || { litres: 0, value: 0 };
         acc.litres += litres;

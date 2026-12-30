@@ -17,12 +17,13 @@ import {
 } from "@/react-app/lib/customer-portal-service";
 import { toastSuccess } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { creditBalance, recordDay } from "@/react-app/lib/record-fields";
+import { buildStatement } from "@/react-app/lib/credit-statement";
 
 interface CreditAccountLike {
   id: string;
   customerName?: string;
   name?: string;
-  balance?: number;
   creditLimit?: number;
   phone?: string;
 }
@@ -71,32 +72,7 @@ export default function CustomerStatement() {
 
   const statement = useMemo(() => {
     if (!account) return null;
-    const txns = (transactions || [])
-      .filter((t) => t.accountId === account.id)
-      .filter((t) => {
-        const d = t.date || t.createdAt || "";
-        if (from && d < from) return false;
-        if (to && d > to) return false;
-        return true;
-      })
-      .sort((a, b) =>
-        (a.date || a.createdAt || "").localeCompare(
-          b.date || b.createdAt || "",
-        ),
-      );
-    let running = 0;
-    const rows = txns.map((t) => {
-      const delta = t.type === "purchase" ? t.amount : -t.amount;
-      running += delta;
-      return { ...t, delta, balance: running };
-    });
-    const purchases = txns
-      .filter((t) => t.type === "purchase")
-      .reduce((s, t) => s + t.amount, 0);
-    const payments = txns
-      .filter((t) => t.type === "payment")
-      .reduce((s, t) => s + t.amount, 0);
-    return { rows, purchases, payments, closing: running };
+    return buildStatement(transactions || [], account.id, from, to);
   }, [account, transactions, from, to]);
 
   const fmt = (n: number) =>
@@ -109,8 +85,9 @@ export default function CustomerStatement() {
       [`Period: ${from || "all time"} → ${to || "today"}`],
       [],
       ["Date", "Type", "Description", "Amount", "Running Balance"],
+      ["", "opening", "Opening balance", "", statement.opening],
       ...statement.rows.map((r) => [
-        r.date || r.createdAt || "",
+        recordDay(r.date || r.createdAt),
         r.type,
         r.description || "",
         r.delta,
@@ -199,7 +176,7 @@ export default function CustomerStatement() {
             ? {
                 id: account.id,
                 customerName: account.customerName || account.name,
-                balance: account.balance,
+                balance: creditBalance(account),
                 creditLimit: account.creditLimit,
                 phone: account.phone,
               }
@@ -219,7 +196,11 @@ export default function CustomerStatement() {
 
       {account && statement && (
         <>
-          <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
+              <p className="text-xs text-gray-500">Opening balance</p>
+              <p className="font-bold">{fmt(statement.opening)}</p>
+            </div>
             <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
               <p className="text-xs text-gray-500">Purchases</p>
               <p className="font-bold text-red-600">
@@ -259,7 +240,9 @@ export default function CustomerStatement() {
                       key={r.id}
                       className="border-t border-gray-100 dark:border-gray-800"
                     >
-                      <td className="px-2 py-1.5">{r.date || r.createdAt}</td>
+                      <td className="px-2 py-1.5 whitespace-nowrap">
+                        {recordDay(r.date || r.createdAt) || "—"}
+                      </td>
                       <td className="px-2 py-1.5 capitalize">{r.type}</td>
                       <td className="px-2 py-1.5 max-w-[220px] truncate">
                         {r.description || "—"}

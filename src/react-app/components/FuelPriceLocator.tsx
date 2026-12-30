@@ -511,9 +511,10 @@ export default function FuelPriceLocator() {
                 <span className="text-amber-400">Detecting location...</span>
               ) : preciseLocation ? (
                 <span className="text-slate-300">
-                  {preciseLocation.city || preciseLocation.address} (
-                  {preciseLocation.lat.toFixed(4)},{" "}
-                  {preciseLocation.lng.toFixed(4)})
+                  {preciseLocation.city || preciseLocation.address}
+                  {/* 0,0 means no GPS fix, not a place in the Atlantic. */}
+                  {(preciseLocation.lat !== 0 || preciseLocation.lng !== 0) &&
+                    ` (${preciseLocation.lat.toFixed(4)}, ${preciseLocation.lng.toFixed(4)})`}
                 </span>
               ) : (
                 <span className="text-slate-500">Location not detected</span>

@@ -36,6 +36,8 @@ import { getDetectedCurrency } from "@/react-app/lib/currency";
 import SubTabBar from "@/react-app/components/SubTabBar";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import { localDateISO } from "@/react-app/lib/dates";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 const EnhancedAnalyticsDashboard = lazy(() =>
   import("@/react-app/features/analytics/EnhancedAnalyticsDashboard").then(
@@ -62,6 +64,14 @@ interface InventoryLevel {
   current_level: number;
   tank_capacity: number;
   percentage: number;
+}
+
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function endOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 }
 
 export default function AdvancedAnalytics() {
@@ -125,8 +135,10 @@ export default function AdvancedAnalytics() {
             : 365;
     start.setDate(start.getDate() - days);
     return {
-      start: start.toISOString().split("T")[0],
-      end: end.toISOString().split("T")[0],
+      // Full timestamps: both tables store times, so a bare end date meant
+      // midnight and left out every sale made today.
+      start: startOfDay(start).toISOString(),
+      end: endOfDay(end).toISOString(),
       days,
     };
   }, [timeRange]);
@@ -164,7 +176,7 @@ export default function AdvancedAnalytics() {
         const pmBreakdown: Record<string, { count: number; total: number }> =
           {};
         for (const sale of sales) {
-          const dateStr = new Date(sale.sale_date).toISOString().split("T")[0];
+          const dateStr = localDateISO(new Date(sale.sale_date));
           if (!salesByDate[dateStr]) {
             salesByDate[dateStr] = { date: dateStr, total: 0, count: 0 };
           }
@@ -204,9 +216,7 @@ export default function AdvancedAnalytics() {
           console.warn("Legacy fuel sales fetch failed:", fuelError.message);
         } else if (legacySales && legacySales.length > 0) {
           for (const sale of legacySales) {
-            const dateStr = new Date(sale.created_at)
-              .toISOString()
-              .split("T")[0];
+            const dateStr = localDateISO(new Date(sale.created_at));
             if (!salesByDate[dateStr]) {
               salesByDate[dateStr] = { date: dateStr, total: 0, count: 0 };
             }
@@ -351,9 +361,13 @@ export default function AdvancedAnalytics() {
     // Try salesHistory first (real recorded sales from the cloud blob)
     const salesHistory = localState.salesHistory || {};
     const salesByDate: Record<string, DailySales> = {};
+    const firstDay = localDateISO(new Date(dateRange.start));
 
     for (const [dateKey, saleRecord] of Object.entries(salesHistory)) {
-      const dateStr = dateKey.split("T")[0];
+      // Keys are "2026-12-30_Day": the shift is not part of the date, and both
+      // shifts belong to the same day.
+      const dateStr = dateKey.slice(0, 10);
+      if (dateStr < firstDay) continue;
       const rec = saleRecord as any;
       let total =
         typeof rec === "object" && rec !== null
@@ -361,23 +375,9 @@ export default function AdvancedAnalytics() {
           : typeof saleRecord === "number"
             ? saleRecord
             : 0;
-      // POS pushes sales under `.posSales` (pmsAmount + agoAmount +
-      // byTypeAmount). Sum those so POS sales actually appear in the totals.
-      if (rec && typeof rec === "object" && rec.posSales) {
-        const ps = rec.posSales as {
-          pmsAmount?: number;
-          agoAmount?: number;
-          byTypeAmount?: Record<string, number>;
-        };
-        const posTotal: number =
-          (Number(ps.pmsAmount) || 0) +
-          (Number(ps.agoAmount) || 0) +
-          Object.values(ps.byTypeAmount || {}).reduce(
-            (s: number, v) => s + (Number(v) || 0),
-            0,
-          );
-        total += posTotal;
-      }
+      // Saved shifts carry no `total`; add up their pump and POS sales.
+      if (!total && rec && typeof rec === "object")
+        total = shiftTotals(rec).amount;
       if (!salesByDate[dateStr]) {
         salesByDate[dateStr] = { date: dateStr, total: 0, count: 0 };
       }
@@ -411,7 +411,7 @@ export default function AdvancedAnalytics() {
         for (let i = days; i >= 0; i--) {
           const d = new Date();
           d.setDate(d.getDate() - i);
-          const dateStr = d.toISOString().split("T")[0];
+          const dateStr = localDateISO(d);
           data.push({
             date: dateStr,
             total: Math.round(dailyRevenue),
@@ -429,7 +429,7 @@ export default function AdvancedAnalytics() {
       pms: localState.pmsPrice || 0,
       ago: localState.agoPrice || 0,
     });
-  }, [dateRange.days]);
+  }, [dateRange.days, dateRange.start]);
 
   useEffect(() => {
     void fetchAnalytics();
@@ -447,7 +447,9 @@ export default function AdvancedAnalytics() {
 
     // Calculate simple linear trend. Guard against division by zero when
     // last7.length is 1 (the denom would be 0).
-    const trendDenom = (last7.length * (last7.length - 1)) / 2;
+    // Least squares over evenly spaced days: sum((i - mean)^2) = n(n^2 - 1)/12.
+    const n = last7.length;
+    const trendDenom = (n * (n * n - 1)) / 12;
     let trend = 0;
     if (trendDenom > 0) {
       let trendSum = 0;
@@ -470,7 +472,7 @@ export default function AdvancedAnalytics() {
       const predicted = Math.max(0, Math.round(base * weekendFactor));
 
       preds.push({
-        date: d.toISOString().split("T")[0],
+        date: localDateISO(d),
         actual: 0,
         predicted,
         lower: Math.max(0, Math.round(predicted - stdDev)),
@@ -980,11 +982,13 @@ export default function AdvancedAnalytics() {
                 <div className="flex items-start gap-2 p-2 bg-blue-50 dark:bg-blue-900/10 rounded-lg">
                   <Target size={12} className="text-blue-500 mt-0.5" />
                   <p className="text-blue-700 dark:text-blue-400">
-                    14-day forecast: {currencySymbol}
-                    {formatNumber(
-                      predictions.reduce((s, p) => s + p.predicted, 0),
-                      0,
-                    )}
+                    14-day forecast:{" "}
+                    {predictions.length > 0
+                      ? `${currencySymbol}${formatNumber(
+                          predictions.reduce((s, p) => s + p.predicted, 0),
+                          0,
+                        )}`
+                      : "needs 7 days of sales"}
                   </p>
                 </div>
                 <div className="flex items-start gap-2 p-2 bg-amber-50 dark:bg-amber-900/10 rounded-lg">

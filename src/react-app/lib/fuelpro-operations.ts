@@ -1,4 +1,5 @@
 import { supabase } from "@/supabase/client";
+import { localDateISO } from "@/react-app/lib/dates";
 
 export type FuelLedgerReading = {
   id: string;
@@ -202,8 +203,8 @@ export async function isAccountingPeriodLocked(
     .from("accounting_period_locks")
     .select("id")
     .eq("station_id", stationId)
-    .lte("period_start", date.toISOString().slice(0, 10))
-    .gte("period_end", date.toISOString().slice(0, 10))
+    .lte("period_start", localDateISO(date))
+    .gte("period_end", localDateISO(date))
     .limit(1);
 
   if (error) throw new Error(error.message);

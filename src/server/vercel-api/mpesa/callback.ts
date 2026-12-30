@@ -30,6 +30,19 @@ export async function POST(request: Request): Promise<Response> {
       return json({ ResultCode: 0, ResultDesc: "Accepted" });
     }
 
+    // This endpoint is public. Once a payment is settled, a repeated or forged
+    // callback must not rewrite it.
+    if (["confirmed", "reversed", "refunded"].includes(String(tx.status))) {
+      await auditServer(
+        tx.station_id,
+        "mpesa.callback.ignored",
+        "payment_transaction",
+        tx.id,
+        payload,
+      );
+      return json({ ResultCode: 0, ResultDesc: "Accepted" });
+    }
+
     const paid = String(cb.ResultCode) === "0";
     const receipt = meta.MpesaReceiptNumber
       ? String(meta.MpesaReceiptNumber)
@@ -39,7 +52,9 @@ export async function POST(request: Request): Promise<Response> {
 
     if (paid && (!receipt || !Number.isFinite(amount)))
       throw new Error("Successful callback missing receipt or amount");
-    if (paid && Math.abs(Number(tx.amount) - Number(amount)) > 0.01) {
+    const amountMismatch =
+      paid && Math.abs(Number(tx.amount) - Number(amount)) > 0.01;
+    if (amountMismatch) {
       await supabaseAdmin.from("anomaly_events").insert({
         station_id: tx.station_id,
         anomaly_type: "payment_mismatch",
@@ -80,12 +95,14 @@ export async function POST(request: Request): Promise<Response> {
     const { error: updateError } = await supabaseAdmin
       .from("payment_transactions")
       .update({
-        status: paid ? "confirmed" : "failed",
+        // A wrong amount is not a settled sale: hold it for review with the
+        // critical anomaly raised above instead of confirming it.
+        status: amountMismatch ? "pending" : paid ? "confirmed" : "failed",
         result_code: String(cb.ResultCode),
         result_description: String(cb.ResultDesc || ""),
         mpesa_receipt: receipt,
         callback_payload: payload,
-        confirmed_at: paid ? new Date().toISOString() : null,
+        confirmed_at: paid && !amountMismatch ? new Date().toISOString() : null,
         metadata: {
           ...(tx.metadata || {}),
           callback_amount: amount,

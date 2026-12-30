@@ -20,6 +20,8 @@ import {
   type DayBookEntry,
 } from "@/react-app/lib/forecourt-features";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { posSaleDate, recordDay } from "@/react-app/lib/record-fields";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 /**
  * DayBook — daily cash reconciliation (Codelab FMS "Day Book" concept).
@@ -69,16 +71,7 @@ export default function DayBook() {
       (e: any) => e?.date === date,
     ) as any[];
     for (const e of entriesForDate) {
-      const fuelRevenue = Object.values(e.fuelPumpsByType || {}).reduce(
-        (sum: number, pumps: any) =>
-          sum +
-          (pumps as any[]).reduce(
-            (s: number, p: any) => s + (p?.salesKsh || 0),
-            0,
-          ),
-        0,
-      ) as number;
-      revenue += Number.isFinite(fuelRevenue) ? (fuelRevenue as number) : 0;
+      revenue += shiftTotals(e).pump.amount;
       till += e.tillPayment || 0;
       expensesTotal += (e.expenses || []).reduce(
         (sum: number, ex: any) => sum + (ex?.amount || 0),
@@ -96,8 +89,7 @@ export default function DayBook() {
     let posCardBank = 0;
     let posMpesaNonFuel = 0;
     const posForDate = (Array.isArray(posTxns) ? posTxns : []).filter(
-      (t: any) =>
-        typeof t?.timestamp === "string" && t.timestamp.startsWith(date),
+      (t: any) => recordDay(posSaleDate(t)) === date,
     );
     for (const t of posForDate) {
       const amt = Number.isFinite(t?.total) ? t.total : 0;

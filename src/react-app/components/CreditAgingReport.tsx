@@ -12,12 +12,13 @@ import {
   navigateToTab,
   type CreditPrefill,
 } from "@/react-app/lib/mpesa-integration-service";
+import { creditBalance } from "@/react-app/lib/record-fields";
 
 interface AccountLike {
   id?: string;
   customerName?: string;
   name?: string;
-  balance?: number;
+  createdDate?: string;
 }
 
 interface TxnLike {
@@ -52,7 +53,7 @@ export default function CreditAgingReport() {
   const rows = useMemo<AgingRow[]>(() => {
     const now = Date.now();
     return (accounts || [])
-      .filter((a) => (a.balance || 0) > 0)
+      .filter((a) => creditBalance(a) > 0)
       .map((a) => {
         const purchases = (txns || []).filter(
           (t) =>
@@ -63,7 +64,9 @@ export default function CreditAgingReport() {
           purchases
             .map((t) => t.date || t.createdAt || "")
             .sort()
-            .pop() || "";
+            .pop() ||
+          a.createdDate ||
+          "";
         const days = last
           ? Math.max(0, Math.floor((now - new Date(last).getTime()) / 86400000))
           : 0;
@@ -77,7 +80,7 @@ export default function CreditAgingReport() {
                 : "90+";
         return {
           customer: a.customerName || a.name || a.id || "Customer",
-          balance: a.balance || 0,
+          balance: creditBalance(a),
           days,
           bucket,
         };

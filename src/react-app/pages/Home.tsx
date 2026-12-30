@@ -101,6 +101,7 @@ const FuelTypesManager = lazy(
 // workspace, and lazy chunk failures can otherwise present as a blank
 // feature after deployments/cache transitions.
 import TeamManager from "@/react-app/components/TeamManagerSafe";
+import { NAVIGATION_WORKSPACES } from "@/react-app/config/navigation-config";
 const DocumentCenter = lazy(
   () => import("@/react-app/components/DocumentCenter"),
 );
@@ -521,7 +522,7 @@ function HomeContent() {
     return config;
   }, [adminSettings.tabConfig, featureFlags]);
 
-  // Alt+1..9 keyboard shortcuts — switch to the Nth visible tab
+  // Alt+1..9 keyboard shortcuts — open the Nth workspace
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (!e.altKey) return;
@@ -529,19 +530,23 @@ function HomeContent() {
       if (isNaN(num) || num < 1 || num > 9) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const tabs = Object.values(filteredTabConfig)
-        .filter((t: any) => t.enabled !== false)
-        .sort((a: any, b: any) => (a.order || 0) - (b.order || 0)) as any[];
-      const target = tabs[num - 1];
-      if (target?.id) {
+      // Workspaces in the order the navigation bar shows them. The admin tab
+      // config used before has no `id`, so no shortcut ever fired.
+      const target = NAVIGATION_WORKSPACES[num - 1]?.modules.find(
+        (id) =>
+          canAccessTab(id) &&
+          filteredTabConfig[id as keyof typeof filteredTabConfig]?.enabled !==
+            false,
+      );
+      if (target) {
         e.preventDefault();
-        setActiveTab(target.id);
-        broadcast("tab_change", target.id);
+        setActiveTab(target);
+        broadcast("tab_change", target);
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [filteredTabConfig, broadcast]);
+  }, [filteredTabConfig, broadcast, canAccessTab]);
 
   // Resolve a tab's display label from adminSettings first, then fall back to
   // FuelContext's authoritative tabConfigurations (which use the canonical

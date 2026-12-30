@@ -58,6 +58,7 @@ import { useStations } from "@/react-app/context/StationContext";
 import { callIntegration } from "@/react-app/lib/integrations-client";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { resolveStationCountry } from "@/react-app/lib/station-market";
 
 // ============================================================
 // COUNTRY-SPECIFIC CONNECTOR CONFIGURATIONS
@@ -1649,7 +1650,12 @@ const COUNTRY_KEY_MAP: Record<string, string> = {
 };
 
 function detectCountryCode(): string {
-  // 1. Try localStorage (highest priority)
+  // 0. The station's own record. The device's location came first, so a
+  // Ugandan station managed from Kenya was offered KRA and EPRA connectors.
+  const market = resolveStationCountry();
+  if (market && WORLD_PAYMENT_CONFIGS[market]) return market;
+
+  // 1. Try the detected location
   try {
     const saved = localStorage.getItem("fuelpro_location_country");
     if (saved) {
