@@ -71,6 +71,7 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 import { localDateISO } from "@/react-app/lib/dates";
 import { recordDay } from "@/react-app/lib/record-fields";
+import { carryPumpsForward } from "@/react-app/lib/meter-delta";
 
 const EnhancedPOSView = lazy(() =>
   import("@/react-app/features/pos-enhanced/EnhancedPOS").then((m) => ({
@@ -1080,13 +1081,24 @@ export default function PointOfSale() {
     )
       return;
 
+    // Sales Tracking may have a different shift open. Carry its closing meters
+    // forward as this shift's opening, never its sales: copying those recorded
+    // the other shift's fuel a second time.
+    const sameShift = state.salesDate === date && state.shift === shift;
+    const pumpsFor = <T extends object>(pumps: T[]): T[] =>
+      sameShift ? pumps : carryPumpsForward(pumps);
     // Get existing sales data or create new
     const existingSales = state.salesHistory[key] || {
       date,
       shift,
-      pmsPumps: state.pmsPumps,
-      agoPumps: state.agoPumps,
-      fuelPumpsByType: state.fuelPumpsByType,
+      pmsPumps: pumpsFor(state.pmsPumps),
+      agoPumps: pumpsFor(state.agoPumps),
+      fuelPumpsByType: Object.fromEntries(
+        Object.entries(state.fuelPumpsByType || {}).map(([type, pumps]) => [
+          type,
+          pumpsFor(pumps),
+        ]),
+      ),
       expenses: [],
       tillPayment: 0,
       pmsPrice: state.pmsPrice,

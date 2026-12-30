@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   tx: {} as Record<string, unknown>,
+  outcome: "paid" as "paid" | "not_paid" | "unknown",
   updates: [] as Record<string, unknown>[],
   anomalies: [] as Record<string, unknown>[],
 }));
 
 vi.mock("../server/vercel-api/_lib/mpesa.js", () => ({
   auditServer: vi.fn(async () => {}),
+  verifyStkPayment: async () => ({ outcome: state.outcome, remote: null }),
   callbackMetadata: (items: { Name: string; Value: unknown }[]) =>
     Object.fromEntries(items.map((i) => [i.Name, i.Value])),
 }));
@@ -61,6 +63,7 @@ const callback = (code: number, amount?: number) =>
 describe("M-Pesa callback", () => {
   beforeEach(() => {
     state.tx = { id: "t", station_id: "s", amount: 1000, status: "pending" };
+    state.outcome = "paid";
     state.updates = [];
     state.anomalies = [];
   });
@@ -87,7 +90,27 @@ describe("M-Pesa callback", () => {
     expect(state.updates).toEqual([]);
   });
 
+  it("does not believe a callback Safaricom contradicts", async () => {
+    state.outcome = "not_paid";
+    await callback(0, 1000);
+    expect(state.updates[0]).toMatchObject({ status: "pending" });
+    expect(state.anomalies).toHaveLength(1);
+  });
+
+  it("leaves a payment pending when Safaricom cannot be reached", async () => {
+    state.outcome = "unknown";
+    await callback(0, 1000);
+    expect(state.updates[0]).toMatchObject({ status: "pending" });
+    expect(state.anomalies).toHaveLength(0);
+  });
+
+  it("does not fail a payment Safaricom says was paid", async () => {
+    await callback(1032);
+    expect(state.updates[0]).toMatchObject({ status: "pending" });
+  });
+
   it("records a cancelled payment as failed", async () => {
+    state.outcome = "not_paid";
     await callback(1032);
     expect(state.updates[0]).toMatchObject({ status: "failed" });
   });

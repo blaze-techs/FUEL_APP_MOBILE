@@ -57,6 +57,19 @@ describe("shift totals count every litre once", () => {
     ).toMatchObject({ amount: 900, litres: 5 });
   });
 
+  it("treats POS fuel as part of the metered litres, not extra", () => {
+    const posSales = {
+      byTypeAmount: { "Super Petrol": 3600 },
+      byTypeLitres: { "Super Petrol": 20 },
+    };
+    expect(shiftTotals({ ...saved, posSales }).amount).toBe(142500);
+    // Meters not saved yet: the POS sale is all we know about.
+    expect(shiftTotals({ pmsPumps: [pump(0, 180)], posSales })).toMatchObject({
+      amount: 3600,
+      litres: 20,
+    });
+  });
+
   it("is zero for an empty or malformed shift", () => {
     expect(shiftTotals(undefined)).toMatchObject({ amount: 0, litres: 0 });
     expect(

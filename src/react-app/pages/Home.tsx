@@ -434,19 +434,16 @@ function HomeContent() {
     if (searchParams.get("combined") === "true") setShowCombined(true);
   }, [searchParams]);
 
-  // Cross-tab sync listeners
+  // Cross-window sync of DATA only. Each window keeps its own screen: following
+  // another window's navigation closed the sale or form open in this one.
   useEffect(() => {
     const unsub1 = subscribe("sale_made", () => setLastSaleTime(Date.now()));
     const unsub2 = subscribe("inventory_update", () =>
       setLastSaleTime(Date.now()),
     );
-    const unsub3 = subscribe("tab_change", (tabId: string) =>
-      setActiveTab(tabId),
-    );
     return () => {
       unsub1();
       unsub2();
-      unsub3();
     };
   }, [subscribe]);
 
@@ -456,7 +453,6 @@ function HomeContent() {
       const customEvent = event as CustomEvent;
       if (customEvent.detail) {
         setActiveTab(customEvent.detail);
-        broadcast("tab_change", customEvent.detail);
       }
     };
     window.addEventListener("changeTab", handleChangeTab);
@@ -541,7 +537,6 @@ function HomeContent() {
       if (target) {
         e.preventDefault();
         setActiveTab(target);
-        broadcast("tab_change", target);
       }
     };
     window.addEventListener("keydown", handleKey);
@@ -918,7 +913,6 @@ function HomeContent() {
                 activeTab={activeTab}
                 onTabChange={(tab) => {
                   setActiveTab(tab);
-                  broadcast("tab_change", tab);
                 }}
               />
             </div>
@@ -931,7 +925,6 @@ function HomeContent() {
                     type="button"
                     onClick={() => {
                       setActiveTab("dashboard");
-                      broadcast("tab_change", "dashboard");
                     }}
                     className="text-gray-500 dark:text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors"
                   >
@@ -979,7 +972,6 @@ function HomeContent() {
                   tabId={activeTab}
                   onTabChange={(tab) => {
                     setActiveTab(tab);
-                    broadcast("tab_change", tab);
                   }}
                 >
                   {renderTabContent()}
@@ -1001,7 +993,6 @@ function HomeContent() {
             activeTab={activeTab}
             onTabChange={(tab) => {
               setActiveTab(tab);
-              broadcast("tab_change", tab);
             }}
           />
 

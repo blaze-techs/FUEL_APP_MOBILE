@@ -71,7 +71,7 @@ export default function DayBook() {
       (e: any) => e?.date === date,
     ) as any[];
     for (const e of entriesForDate) {
-      revenue += shiftTotals(e).pump.amount;
+      revenue += shiftTotals(e).amount;
       till += e.tillPayment || 0;
       expensesTotal += (e.expenses || []).reduce(
         (sum: number, ex: any) => sum + (ex?.amount || 0),
@@ -88,6 +88,7 @@ export default function DayBook() {
     let posMpesa = 0;
     let posCardBank = 0;
     let posMpesaNonFuel = 0;
+    let posNonFuel = 0;
     const posForDate = (Array.isArray(posTxns) ? posTxns : []).filter(
       (t: any) => recordDay(posSaleDate(t)) === date,
     );
@@ -98,6 +99,7 @@ export default function DayBook() {
         0,
       );
       const nonFuelAmt = Math.max(0, amt - fuelAmt);
+      posNonFuel += nonFuelAmt;
       if (t?.paymentMethod === "mpesa") {
         posMpesa += amt;
         posMpesaNonFuel += nonFuelAmt;
@@ -106,12 +108,11 @@ export default function DayBook() {
       else posCash += amt;
     }
     till += posMpesaNonFuel;
-    // Physical cash expected = fuel sales cash portion + POS cash - expenses.
-    // Card/bank settle straight to the bank, so they are excluded from the
-    // cash-in-hand expectation (shown separately).
+    // Cash expected = everything sold (fuel, which includes POS fuel, plus shop
+    // goods) less what was paid by M-Pesa, card or bank, less expenses.
     const expectedCash = Math.max(
       0,
-      revenue - (till - posMpesaNonFuel) + posCash - expensesTotal,
+      revenue + posNonFuel - till - posCardBank - expensesTotal,
     );
     return {
       revenue,

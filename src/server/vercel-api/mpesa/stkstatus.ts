@@ -4,13 +4,7 @@ import {
   json,
   requirePermission,
 } from "../_lib/authz.js";
-import {
-  mpesaBaseUrl,
-  mpesaConfig,
-  mpesaPassword,
-  mpesaTimestamp,
-  mpesaToken,
-} from "../_lib/mpesa.js";
+import { auditServer, verifyStkPayment } from "../_lib/mpesa.js";
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
 
 export async function POST(request: Request): Promise<Response> {
@@ -38,27 +32,34 @@ export async function POST(request: Request): Promise<Response> {
       return json({ success: true, localTransaction: tx });
     }
 
-    let remote: any = null;
-    try {
-      const token = await mpesaToken();
-      const c = mpesaConfig();
-      const timestamp = mpesaTimestamp();
-      const res = await fetch(`${mpesaBaseUrl()}/mpesa/stkpushquery/v1/query`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          BusinessShortCode: c.shortcode,
-          Password: mpesaPassword(timestamp),
-          Timestamp: timestamp,
-          CheckoutRequestID: checkout,
-        }),
-      });
-      remote = await res.json();
-    } catch {
-      /* callback remains authoritative */
+    const { outcome, remote } = await verifyStkPayment(checkout);
+    // Settle a payment whose callback was lost or could not be verified when it
+    // arrived. A flagged wrong amount still needs a person.
+    if (outcome === "paid" && !tx.metadata?.amount_mismatch) {
+      const { data: settled, error: settleError } = await supabaseAdmin
+        .from("payment_transactions")
+        .update({
+          status: "confirmed",
+          result_code: "0",
+          result_description: String(remote?.ResultDesc || ""),
+          confirmed_at: new Date().toISOString(),
+          metadata: { ...(tx.metadata || {}), safaricom_check: "paid" },
+        })
+        .eq("id", tx.id)
+        .eq("status", "pending")
+        .select("*")
+        .maybeSingle();
+      if (settleError) throw new Error(settleError.message);
+      if (settled) {
+        await auditServer(
+          tx.station_id,
+          "mpesa.status.confirmed",
+          "payment_transaction",
+          tx.id,
+          { checkout_request_id: checkout },
+        );
+        return json({ success: true, localTransaction: settled, remote });
+      }
     }
     return json({ success: true, localTransaction: tx, remote });
   } catch (e) {

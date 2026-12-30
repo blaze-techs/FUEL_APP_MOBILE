@@ -1,6 +1,6 @@
 ---
 
-## Session 2026-12-30 — Whole-app audit: reports that read fields nobody writes (branch fix/app-audit, NOT DEPLOYED)
+## Session 2026-12-30 — Whole-app audit: reports that read fields nobody writes
 
 Two defect classes caused most wrong figures. Neither crashed, and neither failed a test.
 
@@ -8,7 +8,7 @@ Two defect classes caused most wrong figures. Neither crashed, and neither faile
 - **Readers used keys the writers never save** (`balance` vs `balanceUsed`, `date` vs `timestamp`). Read shared records through `lib/record-fields.ts`.
 - `fuelpro_auth_identity` is a JSON object. Get the id with `localDataOwner()`. The old station-market test stored a bare string, so it passed while production was broken.
 
-Open question for the owner: Dashboard/Reports add POS fuel to metered pump sales. If POS fuel also passes through those meters, it is counted in both.
+Owner-confirmed (2026-12-30): POS fuel is dispensed through the metered pumps, so POS and meter litres are the same litres and must never be added (`shiftFuelTotals`). Profit deducts the cost of fuel SOLD (`lib/fuel-cost.ts`), not deliveries received. M-Pesa payments confirm only on Safaricom's STK query.
 
 ---
 

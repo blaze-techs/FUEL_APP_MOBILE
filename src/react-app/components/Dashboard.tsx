@@ -74,11 +74,18 @@ import {
 import { Line, Bar, Doughnut } from "react-chartjs-2";
 import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
 import {
+  shiftFuelTotals,
   shiftPosSales,
-  shiftPumpSales,
   shiftPumpsByFuel,
   shiftTotals,
 } from "@/react-app/lib/shift-totals";
+import {
+  buildUnitCost,
+  costOfFuelSold,
+  isOperatingExpense,
+} from "@/react-app/lib/fuel-cost";
+import { isSpentExpense } from "@/react-app/lib/record-fields";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 
 ChartJS.register(
   CategoryScale,
@@ -485,12 +492,16 @@ export default function Dashboard() {
   // effect so the effect can depend on these values — otherwise the KPI
   // cards never re-animate when sales data loads from cloud after mount,
   // leaving them stuck at 0).
+  const { data: trackedExpenses } = useCloudKV<
+    { amount?: number; category?: string; status?: string }[]
+  >("expenses_data", currentStation?.id, []);
   const {
     totalRevenue,
     netProfit,
     totalFuelSold,
     totalDebt,
     totalExpenses,
+    fuelCost,
     todaySales,
   } = useMemo(() => {
     const history = Object.values(state.salesHistory);
@@ -510,7 +521,17 @@ export default function Dashboard() {
       );
     });
 
-    profit = revenue - expenses;
+    // Expense Tracker entries count too: the card said "No expenses recorded"
+    // while that tab was full.
+    const costs = costOfFuelSold(
+      history,
+      buildUnitCost(state.offloadingRecords, fuelTypeApi.activeFuelTypes),
+    );
+    for (const e of trackedExpenses || [])
+      if (isSpentExpense(e) && isOperatingExpense(e, costs))
+        expenses += Number(e.amount) || 0;
+
+    profit = revenue - costs.cost - expenses;
     const debt = state.deliveryData.totals.balanceDue;
 
     // Get today's sales
@@ -526,9 +547,16 @@ export default function Dashboard() {
       totalFuelSold: fuel,
       totalDebt: debt,
       totalExpenses: expenses,
+      fuelCost: costs,
       todaySales: tSales,
     };
-  }, [state.salesHistory, state.deliveryData.totals]);
+  }, [
+    state.salesHistory,
+    state.deliveryData.totals,
+    state.offloadingRecords,
+    fuelTypeApi.activeFuelTypes,
+    trackedExpenses,
+  ]);
 
   // Financial KPIs render authoritative values immediately. Counting animations
   // can briefly display false balances/revenue and are intentionally avoided.
@@ -582,9 +610,10 @@ export default function Dashboard() {
       Object.entries(state.salesHistory).forEach(
         ([key, entry]: [string, any]) => {
           if (key.startsWith(dateStr)) {
-            for (const totals of [shiftPumpSales(entry), shiftPosSales(entry)])
-              for (const [type, { amount }] of Object.entries(totals))
-                dayTotals[type] = (dayTotals[type] || 0) + amount;
+            for (const [type, { amount }] of Object.entries(
+              shiftFuelTotals(entry),
+            ))
+              dayTotals[type] = (dayTotals[type] || 0) + amount;
           }
         },
       );
@@ -647,9 +676,8 @@ export default function Dashboard() {
     const totals: Record<string, number> = {};
 
     history.forEach((entry: any) => {
-      for (const sold of [shiftPumpSales(entry), shiftPosSales(entry)])
-        for (const [type, { litres }] of Object.entries(sold))
-          totals[type] = (totals[type] || 0) + litres;
+      for (const [type, { litres }] of Object.entries(shiftFuelTotals(entry)))
+        totals[type] = (totals[type] || 0) + litres;
     });
 
     const types = Object.keys(totals).filter((t) => totals[t] > 0);
@@ -1154,9 +1182,11 @@ export default function Dashboard() {
           </div>
           <div className="fp-kpi-label">Net Profit</div>
           <div className="fp-kpi-foot">
-            {totalExpenses > 0
-              ? `${currencySymbol} ${formatNumber(totalExpenses)} expenses`
-              : "No expenses recorded"}
+            {fuelCost.uncostedLitres > 0
+              ? "Overstated: add fuel cost prices"
+              : totalExpenses + fuelCost.cost > 0
+                ? `after ${currencySymbol} ${formatNumber(fuelCost.cost, 0)} fuel, ${currencySymbol} ${formatNumber(totalExpenses, 0)} expenses`
+                : "No expenses recorded"}
           </div>
         </div>
 

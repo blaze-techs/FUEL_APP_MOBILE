@@ -83,17 +83,40 @@ export function sumTotals(totals: FuelTotals): FuelTotal {
   );
 }
 
-/** Pump + POS totals for one shift. */
+/**
+ * Fuel sold per fuel type. POS fuel is dispensed through the same metered
+ * pumps, so the two are readings of the SAME litres and must not be added. The
+ * larger wins: normally the meters, or POS until the shift's meters are saved.
+ */
+export function shiftFuelTotals(
+  entry: any,
+): Record<string, FuelTotal & { source: "pump" | "pos" }> {
+  const pump = shiftPumpSales(entry);
+  const pos = shiftPosSales(entry);
+  const out: Record<string, FuelTotal & { source: "pump" | "pos" }> = {};
+  for (const type of new Set([...Object.keys(pump), ...Object.keys(pos)])) {
+    const metered = pump[type];
+    const till = pos[type];
+    const usePos =
+      !metered ||
+      (!!till &&
+        (till.litres > metered.litres ||
+          (till.litres === metered.litres && till.amount > metered.amount)));
+    out[type] = usePos
+      ? { ...till, source: "pos" }
+      : { ...metered, source: "pump" };
+  }
+  return out;
+}
+
+/** Fuel sold in one shift; `pos` is the part of it rung up at the POS. */
 export function shiftTotals(entry: any): FuelTotal & {
   pump: FuelTotal;
   pos: FuelTotal;
 } {
-  const pump = sumTotals(shiftPumpSales(entry));
-  const pos = sumTotals(shiftPosSales(entry));
   return {
-    pump,
-    pos,
-    amount: pump.amount + pos.amount,
-    litres: pump.litres + pos.litres,
+    ...sumTotals(shiftFuelTotals(entry)),
+    pump: sumTotals(shiftPumpSales(entry)),
+    pos: sumTotals(shiftPosSales(entry)),
   };
 }

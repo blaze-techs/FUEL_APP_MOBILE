@@ -51,3 +51,21 @@ export function firstBackwardCounter(
   if (!Array.isArray(pumps)) return -1;
   return pumps.findIndex(isBackwardCounter);
 }
+
+/** Pumps for a new shift: opening at the last closing, nothing sold yet. */
+export function carryPumpsForward<T extends object>(pumps: T[]): T[] {
+  return (pumps || []).map((pump) => {
+    const p = pump as MeterCounters;
+    const ksh = num(p.closingKsh ?? p.openingKsh);
+    const litres = num(p.closingL ?? p.openingL);
+    return {
+      ...pump,
+      openingKsh: ksh,
+      closingKsh: ksh,
+      openingL: litres,
+      closingL: litres,
+      salesL: 0,
+      salesKsh: 0,
+    };
+  });
+}

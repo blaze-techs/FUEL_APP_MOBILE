@@ -1,5 +1,9 @@
 import { errorResponse, json } from "../_lib/authz.js";
-import { callbackMetadata, auditServer } from "../_lib/mpesa.js";
+import {
+  auditServer,
+  callbackMetadata,
+  verifyStkPayment,
+} from "../_lib/mpesa.js";
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
 
 export async function POST(request: Request): Promise<Response> {
@@ -69,6 +73,30 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
+    // Safaricom's own answer decides; the callback only supplies the receipt.
+    // Anything unproven stays pending, and the status check settles it later.
+    const { outcome } = await verifyStkPayment(checkout);
+    if (paid && outcome === "not_paid") {
+      await supabaseAdmin.from("anomaly_events").insert({
+        station_id: tx.station_id,
+        anomaly_type: "payment_mismatch",
+        severity: "critical",
+        entity_type: "payment_transaction",
+        entity_id: tx.id,
+        details: {
+          reason: "callback claims paid but Safaricom reports it was not",
+          checkout_request_id: checkout,
+          mpesa_receipt: receipt,
+        },
+      });
+    }
+    const status =
+      paid && outcome === "paid" && !amountMismatch
+        ? "confirmed"
+        : !paid && outcome !== "paid"
+          ? "failed"
+          : "pending";
+
     if (receipt) {
       const { data: dup } = await supabaseAdmin
         .from("payment_transactions")
@@ -95,18 +123,18 @@ export async function POST(request: Request): Promise<Response> {
     const { error: updateError } = await supabaseAdmin
       .from("payment_transactions")
       .update({
-        // A wrong amount is not a settled sale: hold it for review with the
-        // critical anomaly raised above instead of confirming it.
-        status: amountMismatch ? "pending" : paid ? "confirmed" : "failed",
+        status,
         result_code: String(cb.ResultCode),
         result_description: String(cb.ResultDesc || ""),
         mpesa_receipt: receipt,
         callback_payload: payload,
-        confirmed_at: paid && !amountMismatch ? new Date().toISOString() : null,
+        confirmed_at: status === "confirmed" ? new Date().toISOString() : null,
         metadata: {
           ...(tx.metadata || {}),
           callback_amount: amount,
           callback_phone: phone,
+          safaricom_check: outcome,
+          ...(amountMismatch ? { amount_mismatch: true } : {}),
         },
       })
       .eq("id", tx.id);
