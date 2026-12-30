@@ -986,15 +986,9 @@ export default function PointOfSale() {
     };
     awardLoyaltyPoints(transactionForLoyalty);
 
-    // Add a CREDIT sale (bank/deferred) to delivery tracking so the customer
-    // owes a balance. Cash and M-Pesa are settled on the spot — they are NOT
-    // debt. Previously card/bank were wrongly treated as debt too.
-    if (
-      customerName &&
-      (paymentMethod === "bank" || paymentMethod === "card")
-    ) {
-      addToDeliveryTracking(cart, customerName, timestamp);
-    }
+    // Every POS payment method (cash, M-Pesa, card, bank) settles the sale on
+    // the spot, so none of them adds to a customer's debt. Fuel sold on account
+    // is recorded in Credit Management.
 
     // ─── Interlink: M-Pesa POS sale → shared unified transaction store ───
     // An M-Pesa sale completed at the POS is a real digital inflow, so mirror
@@ -1158,49 +1152,6 @@ export default function PointOfSale() {
         ...state.salesHistory,
         [key]: { ...existingSales, posSales, tillPayment },
       },
-    });
-  };
-
-  // Add credit sales to delivery tracking for customer accounts
-  const addToDeliveryTracking = (
-    items: CartItem[],
-    customer: string,
-    timestamp: string,
-  ) => {
-    const fuelItems = items.filter((item) => item.fuelType);
-    if (fuelItems.length === 0) return;
-
-    const date = localDateISO(new Date(timestamp));
-    const totalLitres = fuelItems.reduce(
-      (sum, item) => sum + (item.litres || item.quantity),
-      0,
-    );
-    const totalAmount = fuelItems.reduce((sum, item) => sum + item.total, 0);
-    const fuelType = fuelItems[0].fuelType || "PMS";
-
-    const newRow = {
-      date,
-      reg: "POS",
-      fuel: fuelType,
-      litres: totalLitres,
-      amount: totalAmount,
-      name: customer,
-      debt: totalAmount,
-    };
-
-    const updatedRows = [...state.deliveryData.rows, newRow];
-    const totals = {
-      totalSupplied: updatedRows.reduce(
-        (sum, row) => sum + (row.amount || 0),
-        0,
-      ),
-      totalPayments: state.deliveryData.totals.totalPayments,
-      balanceDue: updatedRows.reduce((sum, row) => sum + (row.debt || 0), 0),
-    };
-
-    dispatch({
-      type: "SET_DELIVERY_DATA",
-      payload: { ...state.deliveryData, rows: updatedRows, totals },
     });
   };
 
