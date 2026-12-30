@@ -1084,6 +1084,20 @@ const StationContext = createContext<StationContextType | null>(null);
 export function StationProvider({ children }: { children: React.ReactNode }) {
   const [stations, setStations] = useState<Station[]>([]);
   const [currentStation, setCurrentStation] = useState<Station | null>(null);
+
+  // Currency, tax and market helpers read the current station from storage. It
+  // was only written on an explicit switch, so a station adopted from the cloud
+  // (every first sign-in on a device) left them guessing from the device.
+  // Written during render because children format money in this same pass.
+  const currentStationId = currentStation?.id;
+  if (currentStationId) {
+    try {
+      if (localStorage.getItem(CURRENT_STATION_KEY) !== currentStationId)
+        localStorage.setItem(CURRENT_STATION_KEY, currentStationId);
+    } catch {
+      /* storage unavailable */
+    }
+  }
   const [adminSettings, setAdminSettings] =
     useState<AdminSettings>(defaultAdminSettings);
   const [isAdmin, setIsAdmin] = useState(false);

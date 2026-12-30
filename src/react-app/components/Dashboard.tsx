@@ -72,7 +72,20 @@ import {
   Filler,
 } from "chart.js";
 import { Line, Bar, Doughnut } from "react-chartjs-2";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
+import {
+  shiftFuelTotals,
+  shiftPosSales,
+  shiftPumpsByFuel,
+  shiftTotals,
+} from "@/react-app/lib/shift-totals";
+import {
+  buildUnitCost,
+  costOfFuelSold,
+  isOperatingExpense,
+} from "@/react-app/lib/fuel-cost";
+import { isSpentExpense } from "@/react-app/lib/record-fields";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 
 ChartJS.register(
   CategoryScale,
@@ -479,12 +492,16 @@ export default function Dashboard() {
   // effect so the effect can depend on these values — otherwise the KPI
   // cards never re-animate when sales data loads from cloud after mount,
   // leaving them stuck at 0).
+  const { data: trackedExpenses } = useCloudKV<
+    { amount?: number; category?: string; status?: string }[]
+  >("expenses_data", currentStation?.id, []);
   const {
     totalRevenue,
     netProfit,
     totalFuelSold,
     totalDebt,
     totalExpenses,
+    fuelCost,
     todaySales,
   } = useMemo(() => {
     const history = Object.values(state.salesHistory);
@@ -494,69 +511,9 @@ export default function Dashboard() {
     let profit = 0;
 
     history.forEach((entry: any) => {
-      const pmsTotal = (entry.pmsPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesKsh || 0),
-        0,
-      );
-      const agoTotal = (entry.agoPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesKsh || 0),
-        0,
-      );
-      // Sum dynamic fuel types from Sales Tracking (fuelPumpsByType is a
-      // Record<fuelType, Pump[]> — covers LPG, Kerosene, V-Power, etc.)
-      const byTypeTotal = Object.values(entry.fuelPumpsByType || {}).reduce(
-        (s: number, pumps: any) =>
-          s +
-          (Array.isArray(pumps)
-            ? pumps.reduce((ps: number, p: any) => ps + (p.salesKsh || 0), 0)
-            : 0),
-        0,
-      );
-      // Also count POS sales (from PointOfSale tab) — previously these were
-      // silently excluded, so a completed POS sale never showed in Total Revenue.
-      const pos = entry.posSales || {};
-      const posPms = pos.pmsAmount || 0;
-      const posAgo = pos.agoAmount || 0;
-      const posByType = Object.values(pos.byTypeAmount || {}).reduce(
-        (s: number, v: any) => s + (Number(v) || 0),
-        0,
-      );
-      // byTypeAmount may include PMS/AGO too, so avoid double-counting:
-      // prefer byTypeAmount when present (it's the canonical record), else
-      // fall back to pmsAmount + agoAmount.
-      const posTotal =
-        Object.keys(pos.byTypeAmount || {}).length > 0
-          ? posByType
-          : posPms + posAgo;
-      revenue += pmsTotal + agoTotal + byTypeTotal + posTotal;
-
-      // Fuel sold: pump litres + POS litres
-      fuel += (entry.pmsPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesL || 0),
-        0,
-      );
-      fuel += (entry.agoPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesL || 0),
-        0,
-      );
-      // Dynamic fuel type litres from Sales Tracking
-      fuel += Object.values(entry.fuelPumpsByType || {}).reduce(
-        (s: number, pumps: any) =>
-          s +
-          (Array.isArray(pumps)
-            ? pumps.reduce((ps: number, p: any) => ps + (p.salesL || 0), 0)
-            : 0),
-        0,
-      ) as number;
-      const posLitresByType = Object.values(pos.byTypeLitres || {}).reduce(
-        (s: number, v: any) => s + (Number(v) || 0),
-        0,
-      );
-      const posLitres =
-        Object.keys(pos.byTypeLitres || {}).length > 0
-          ? posLitresByType
-          : (pos.pmsLitres || 0) + (pos.agoLitres || 0);
-      fuel += posLitres;
+      const totals = shiftTotals(entry);
+      revenue += totals.amount;
+      fuel += totals.litres;
 
       expenses += (entry.expenses || []).reduce(
         (s: number, e: any) => s + (e.amount || 0),
@@ -564,50 +521,25 @@ export default function Dashboard() {
       );
     });
 
-    profit = revenue - expenses;
+    // Expense Tracker entries count too: the card said "No expenses recorded"
+    // while that tab was full.
+    const costs = costOfFuelSold(
+      history,
+      buildUnitCost(state.offloadingRecords, fuelTypeApi.activeFuelTypes),
+    );
+    for (const e of trackedExpenses || [])
+      if (isSpentExpense(e) && isOperatingExpense(e, costs))
+        expenses += Number(e.amount) || 0;
+
+    profit = revenue - costs.cost - expenses;
     const debt = state.deliveryData.totals.balanceDue;
 
     // Get today's sales
     const today = todayLocalISO();
-    const todayEntry: any = Object.entries(state.salesHistory).find(([k]) =>
-      k.startsWith(today),
-    );
-    const tSales = todayEntry
-      ? (() => {
-          const e = todayEntry[1] as any;
-          const pms = (e.pmsPumps || []).reduce(
-            (s: number, p: any) => s + (p.salesKsh || 0),
-            0,
-          );
-          const ago = (e.agoPumps || []).reduce(
-            (s: number, p: any) => s + (p.salesKsh || 0),
-            0,
-          );
-          // Dynamic fuel type pump sales from Sales Tracking
-          const byType = Object.values(e.fuelPumpsByType || {}).reduce(
-            (s: number, pumps: any) =>
-              s +
-              (Array.isArray(pumps)
-                ? pumps.reduce(
-                    (ps: number, p: any) => ps + (p.salesKsh || 0),
-                    0,
-                  )
-                : 0),
-            0,
-          );
-          // Include POS sales for today too
-          const pos = e.posSales || {};
-          const posByType = Object.values(pos.byTypeAmount || {}).reduce(
-            (s: number, v: any) => s + (Number(v) || 0),
-            0,
-          );
-          const posTotal =
-            Object.keys(pos.byTypeAmount || {}).length > 0
-              ? posByType
-              : (pos.pmsAmount || 0) + (pos.agoAmount || 0);
-          return pms + ago + byType + posTotal;
-        })()
-      : 0;
+    // Both shifts: `find` stopped at the first, dropping the other from "today".
+    const tSales = Object.entries(state.salesHistory)
+      .filter(([k]) => k.startsWith(today))
+      .reduce((s, [, e]) => s + shiftTotals(e).amount, 0);
 
     return {
       totalRevenue: revenue,
@@ -615,9 +547,16 @@ export default function Dashboard() {
       totalFuelSold: fuel,
       totalDebt: debt,
       totalExpenses: expenses,
+      fuelCost: costs,
       todaySales: tSales,
     };
-  }, [state.salesHistory, state.deliveryData.totals]);
+  }, [
+    state.salesHistory,
+    state.deliveryData.totals,
+    state.offloadingRecords,
+    fuelTypeApi.activeFuelTypes,
+    trackedExpenses,
+  ]);
 
   // Financial KPIs render authoritative values immediately. Counting animations
   // can briefly display false balances/revenue and are intentionally avoided.
@@ -638,14 +577,8 @@ export default function Dashboard() {
     // a line for each.
     const allFuelTypes = new Set<string>();
     Object.values(state.salesHistory).forEach((entry: any) => {
-      if (entry.fuelPumpsByType) {
-        Object.keys(entry.fuelPumpsByType).forEach((t) => {
-          if (t) allFuelTypes.add(t);
-        });
-      }
-      // Legacy entries store pmsPumps/agoPumps separately
-      if (entry.pmsPumps?.length) allFuelTypes.add("petrol");
-      if (entry.agoPumps?.length) allFuelTypes.add("diesel");
+      Object.keys(shiftPumpsByFuel(entry)).forEach((t) => allFuelTypes.add(t));
+      Object.keys(shiftPosSales(entry)).forEach((t) => allFuelTypes.add(t));
     });
     // If no history yet, fall back to the station's configured fuel types
     // (canonical fuel_types_config — `state.fuelTypes` is never populated).
@@ -666,7 +599,7 @@ export default function Dashboard() {
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const dateStr = d.toISOString().split("T")[0];
+      const dateStr = localDateISO(d);
       days.push(
         d.toLocaleDateString(getLocaleForCountry(), { weekday: "short" }),
       );
@@ -677,31 +610,10 @@ export default function Dashboard() {
       Object.entries(state.salesHistory).forEach(
         ([key, entry]: [string, any]) => {
           if (key.startsWith(dateStr)) {
-            // New format: fuelPumpsByType
-            if (entry.fuelPumpsByType) {
-              Object.entries(entry.fuelPumpsByType).forEach(
-                ([type, pumps]: [string, any]) => {
-                  if (!dayTotals[type]) dayTotals[type] = 0;
-                  dayTotals[type] += (pumps || []).reduce(
-                    (s: number, p: any) => s + (p.salesKsh || 0),
-                    0,
-                  );
-                },
-              );
-            }
-            // Legacy: pmsPumps/agoPumps
-            const pmsRev = (entry.pmsPumps || []).reduce(
-              (s: number, p: any) => s + (p.salesKsh || 0),
-              0,
-            );
-            const agoRev = (entry.agoPumps || []).reduce(
-              (s: number, p: any) => s + (p.salesKsh || 0),
-              0,
-            );
-            if (pmsRev > 0)
-              dayTotals["petrol"] = (dayTotals["petrol"] || 0) + pmsRev;
-            if (agoRev > 0)
-              dayTotals["diesel"] = (dayTotals["diesel"] || 0) + agoRev;
+            for (const [type, { amount }] of Object.entries(
+              shiftFuelTotals(entry),
+            ))
+              dayTotals[type] = (dayTotals[type] || 0) + amount;
           }
         },
       );
@@ -764,29 +676,8 @@ export default function Dashboard() {
     const totals: Record<string, number> = {};
 
     history.forEach((entry: any) => {
-      // New format: fuelPumpsByType
-      if (entry.fuelPumpsByType) {
-        Object.entries(entry.fuelPumpsByType).forEach(
-          ([type, pumps]: [string, any]) => {
-            if (!totals[type]) totals[type] = 0;
-            totals[type] += (pumps || []).reduce(
-              (s: number, p: any) => s + (p.salesL || 0),
-              0,
-            );
-          },
-        );
-      }
-      // Legacy: pmsPumps/agoPumps
-      const pmsL = (entry.pmsPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesL || 0),
-        0,
-      );
-      const agoL = (entry.agoPumps || []).reduce(
-        (s: number, p: any) => s + (p.salesL || 0),
-        0,
-      );
-      if (pmsL > 0) totals["petrol"] = (totals["petrol"] || 0) + pmsL;
-      if (agoL > 0) totals["diesel"] = (totals["diesel"] || 0) + agoL;
+      for (const [type, { litres }] of Object.entries(shiftFuelTotals(entry)))
+        totals[type] = (totals[type] || 0) + litres;
     });
 
     const types = Object.keys(totals).filter((t) => totals[t] > 0);
@@ -1291,9 +1182,11 @@ export default function Dashboard() {
           </div>
           <div className="fp-kpi-label">Net Profit</div>
           <div className="fp-kpi-foot">
-            {totalExpenses > 0
-              ? `${currencySymbol} ${formatNumber(totalExpenses)} expenses`
-              : "No expenses recorded"}
+            {fuelCost.uncostedLitres > 0
+              ? "Overstated: add fuel cost prices"
+              : totalExpenses + fuelCost.cost > 0
+                ? `after ${currencySymbol} ${formatNumber(fuelCost.cost, 0)} fuel, ${currencySymbol} ${formatNumber(totalExpenses, 0)} expenses`
+                : "No expenses recorded"}
           </div>
         </div>
 

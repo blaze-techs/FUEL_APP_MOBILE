@@ -1,10 +1,9 @@
 /**
  * Commissions.tsx — attendant commission calculator
  * (Codelab FMS staff commission concept). Lives inside Payroll System as
- * the "Commissions" sub-view. For each active pump in Sales Tracking that
- * has an assigned attendant (assignedTo), uses total dispensed litres
- * (closing − opening) × a configured rate per litre to compute the
- * attendant's commission. The configuration is cloud-synced.
+ * the "Commissions" sub-view. Each pump is assigned to an attendant here;
+ * their dispensed litres x the configured rate per litre is the commission.
+ * Rates and assignments are cloud-synced.
  */
 import { useMemo, useState } from "react";
 import {
@@ -29,14 +28,20 @@ import { getFuelLabel, normalizeFuelType } from "@/react-app/config/pricing";
 
 type Pump = {
   id: string;
-  label: string;
   name?: string;
-  opening: number;
-  closing: number;
-  rate?: number;
-  total?: number;
-  assignedTo?: string;
+  openingL?: number;
+  closingL?: number;
+  salesL?: number;
 };
+
+const pumpKey = (fuel: string, pumpId: string) => `${fuel}::${pumpId}`;
+
+/** Litres a pump dispensed, from its meters when no sales figure is stored. */
+function pumpLitres(p: Pump): number {
+  const sold = Number(p.salesL) || 0;
+  if (sold > 0) return sold;
+  return Math.max(0, (Number(p.closingL) || 0) - (Number(p.openingL) || 0));
+}
 
 export default function Commissions() {
   const { state } = useFuel();
@@ -51,6 +56,39 @@ export default function Commissions() {
     CommissionSetting[]
   >(CLOUD_KEYS.commissionSettings, stationId, []);
 
+  // Which attendant worked each pump. Sales Tracking has no such field, so
+  // without this no pump ever qualified and every commission was zero.
+  const { data: assignments, setData: setAssignments } = useCloudKV<
+    Record<string, string>
+  >("commission_pump_attendants", stationId, {});
+  const { data: employees } = useCloudKV<{ id?: string; name?: string }[]>(
+    "shift_employees",
+    stationId,
+    [],
+  );
+  const employeeNames = useMemo(
+    () => [
+      ...new Set((employees || []).map((e) => e.name?.trim()).filter(Boolean)),
+    ],
+    [employees],
+  ) as string[];
+
+  const pumps = useMemo(
+    () =>
+      Object.entries(state.fuelPumpsByType ?? {}).flatMap(([fuelType, list]) =>
+        ((list || []) as unknown as Pump[]).map((pump, i) => ({
+          fuelType,
+          pump,
+          key: pumpKey(fuelType, String(pump.id ?? i)),
+          label: `${getFuelLabel(fuelType)} · ${pump.name || `Pump ${i + 1}`}`,
+        })),
+      ),
+    [state.fuelPumpsByType],
+  );
+
+  const assign = (key: string, attendant: string) =>
+    setAssignments((prev) => ({ ...(prev || {}), [key]: attendant }));
+
   const [rate, setRate] = useState("0.05");
   const [fuel, setFuel] = useState("");
   const [label, setLabel] = useState("");
@@ -61,27 +99,21 @@ export default function Commissions() {
       string,
       { attendant: string; litres: number; fuMap: Map<string, number> }
     >();
-    const groups: [string, Pump[]][] = Object.entries(
-      state.fuelPumpsByType ?? {},
-    ) as any;
-    for (const [canonical, pumps] of groups) {
-      const pumpArr = pumps as Pump[];
-      for (const p of pumpArr) {
-        const att = p.assignedTo?.trim();
-        if (!att) continue;
-        const litres = Math.max(0, (p.closing ?? 0) - (p.opening ?? 0));
-        const t = map.get(att) ?? {
-          attendant: att,
-          litres: 0,
-          fuMap: new Map(),
-        };
-        t.litres += litres;
-        t.fuMap.set(canonical, (t.fuMap.get(canonical) ?? 0) + litres);
-        map.set(att, t);
-      }
+    for (const { fuelType, pump, key } of pumps) {
+      const att = (assignments?.[key] || "").trim();
+      if (!att) continue;
+      const litres = pumpLitres(pump);
+      const row = map.get(att) ?? {
+        attendant: att,
+        litres: 0,
+        fuMap: new Map(),
+      };
+      row.litres += litres;
+      row.fuMap.set(fuelType, (row.fuMap.get(fuelType) ?? 0) + litres);
+      map.set(att, row);
     }
     return [...map.values()];
-  }, [state.fuelPumpsByType]);
+  }, [pumps, assignments]);
 
   const fuelOptions = useMemo(() => {
     const names = Object.keys(state.fuelPumpsByType ?? {});
@@ -238,6 +270,50 @@ export default function Commissions() {
         )}
       </div>
 
+      {/* --- pump assignment --- */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+        <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-200 mb-1 flex items-center gap-2">
+          <UserRound className="w-4 h-4 text-amber-500" /> Who worked each pump
+        </h3>
+        <p className="text-xs text-gray-500 mb-3">
+          Litres come from the current shift in Sales Tracking.
+        </p>
+        {pumps.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            No pumps yet. Add them in Sales Tracking first.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {pumps.map(({ key, label: pumpLabel, pump }) => (
+              <label
+                key={key}
+                className="flex items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-gray-700/50 px-3 py-2 text-sm"
+              >
+                <span className="min-w-0 text-gray-800 dark:text-gray-200">
+                  {pumpLabel}
+                  <span className="block text-xs text-gray-500">
+                    {formatNumber(pumpLitres(pump), 1)} L
+                  </span>
+                </span>
+                <input
+                  className="h-10 w-36 px-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm"
+                  list="commission-attendants"
+                  placeholder="Attendant"
+                  aria-label={`Attendant for ${pumpLabel}`}
+                  value={assignments?.[key] ?? ""}
+                  onChange={(e) => assign(key, e.target.value)}
+                />
+              </label>
+            ))}
+            <datalist id="commission-attendants">
+              {employeeNames.map((n) => (
+                <option key={n} value={n} />
+              ))}
+            </datalist>
+          </div>
+        )}
+      </div>
+
       {/* --- attendant breakdown --- */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
         <div className="flex items-center justify-between mb-3">
@@ -255,9 +331,8 @@ export default function Commissions() {
         </div>
         {rows.length === 0 ? (
           <p className="text-sm text-gray-500 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-gray-400" /> No assigned
-            attendants found in Sales Tracking — set a pump's "Assigned to" in
-            Sales Tracking then re-open this view.
+            <AlertTriangle className="w-4 h-4 text-gray-400" /> No attendants
+            assigned yet. Name who worked each pump above.
           </p>
         ) : (
           <table className="w-full text-sm">

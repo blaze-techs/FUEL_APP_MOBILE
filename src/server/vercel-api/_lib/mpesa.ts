@@ -46,6 +46,47 @@ export function mpesaPassword(timestamp: string): string {
   );
 }
 
+export type StkOutcome = "paid" | "not_paid" | "unknown";
+
+/**
+ * Ask Safaricom directly how an STK push ended. The callback URL is public and
+ * unsigned, so its body alone is not evidence that money arrived.
+ *
+ * "unknown" covers an unreachable API and a request Safaricom is still
+ * processing; neither may be read as a result.
+ */
+export async function verifyStkPayment(
+  checkoutRequestId: string,
+): Promise<{ outcome: StkOutcome; remote: any }> {
+  try {
+    const token = await mpesaToken();
+    const timestamp = mpesaTimestamp();
+    const res = await fetch(`${mpesaBaseUrl()}/mpesa/stkpushquery/v1/query`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        BusinessShortCode: mpesaConfig().shortcode,
+        Password: mpesaPassword(timestamp),
+        Timestamp: timestamp,
+        CheckoutRequestID: checkoutRequestId,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const remote: any = await res.json();
+    const code = remote?.ResultCode == null ? "" : String(remote.ResultCode);
+    // 4999 is Safaricom's "still under processing".
+    if (!res.ok || String(remote?.ResponseCode) !== "0" || !code)
+      return { outcome: "unknown", remote };
+    if (code === "0") return { outcome: "paid", remote };
+    return { outcome: code === "4999" ? "unknown" : "not_paid", remote };
+  } catch {
+    return { outcome: "unknown", remote: null };
+  }
+}
+
 export function normalizeKenyanPhone(raw: string): string {
   const digits = String(raw || "").replace(/\D/g, "");
   if (/^2547\d{8}$/.test(digits) || /^2541\d{8}$/.test(digits)) return digits;

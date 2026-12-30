@@ -605,7 +605,7 @@ export async function buildStationSnapshotForGrant(
     .slice(0, 100)
     .map((a) => ({
       name: str(a.customerName, a.name),
-      balance: num(a.balance, a.outstandingBalance),
+      balance: num(a.balanceUsed, a.balance, a.outstandingBalance),
       limit: num(a.creditLimit, a.limit),
       status: str(a.status) || "active",
     }))
@@ -638,7 +638,7 @@ export async function buildStationSnapshotForGrant(
       purchases.push({
         type: "supplier",
         name: str(s.name, s.supplierName),
-        amount: num(s.balance, s.totalDue),
+        amount: num(s.currentBalance, s.balance, s.totalDue),
         date: str(s.createdAt, s.date),
         status: str(s.status) || "active",
       }),

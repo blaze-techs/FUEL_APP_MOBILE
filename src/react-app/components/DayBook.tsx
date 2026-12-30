@@ -20,6 +20,8 @@ import {
   type DayBookEntry,
 } from "@/react-app/lib/forecourt-features";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { posSaleDate, recordDay } from "@/react-app/lib/record-fields";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 /**
  * DayBook — daily cash reconciliation (Codelab FMS "Day Book" concept).
@@ -69,16 +71,7 @@ export default function DayBook() {
       (e: any) => e?.date === date,
     ) as any[];
     for (const e of entriesForDate) {
-      const fuelRevenue = Object.values(e.fuelPumpsByType || {}).reduce(
-        (sum: number, pumps: any) =>
-          sum +
-          (pumps as any[]).reduce(
-            (s: number, p: any) => s + (p?.salesKsh || 0),
-            0,
-          ),
-        0,
-      ) as number;
-      revenue += Number.isFinite(fuelRevenue) ? (fuelRevenue as number) : 0;
+      revenue += shiftTotals(e).amount;
       till += e.tillPayment || 0;
       expensesTotal += (e.expenses || []).reduce(
         (sum: number, ex: any) => sum + (ex?.amount || 0),
@@ -95,9 +88,9 @@ export default function DayBook() {
     let posMpesa = 0;
     let posCardBank = 0;
     let posMpesaNonFuel = 0;
+    let posNonFuel = 0;
     const posForDate = (Array.isArray(posTxns) ? posTxns : []).filter(
-      (t: any) =>
-        typeof t?.timestamp === "string" && t.timestamp.startsWith(date),
+      (t: any) => recordDay(posSaleDate(t)) === date,
     );
     for (const t of posForDate) {
       const amt = Number.isFinite(t?.total) ? t.total : 0;
@@ -106,6 +99,7 @@ export default function DayBook() {
         0,
       );
       const nonFuelAmt = Math.max(0, amt - fuelAmt);
+      posNonFuel += nonFuelAmt;
       if (t?.paymentMethod === "mpesa") {
         posMpesa += amt;
         posMpesaNonFuel += nonFuelAmt;
@@ -114,12 +108,11 @@ export default function DayBook() {
       else posCash += amt;
     }
     till += posMpesaNonFuel;
-    // Physical cash expected = fuel sales cash portion + POS cash - expenses.
-    // Card/bank settle straight to the bank, so they are excluded from the
-    // cash-in-hand expectation (shown separately).
+    // Cash expected = everything sold (fuel, which includes POS fuel, plus shop
+    // goods) less what was paid by M-Pesa, card or bank, less expenses.
     const expectedCash = Math.max(
       0,
-      revenue - (till - posMpesaNonFuel) + posCash - expensesTotal,
+      revenue + posNonFuel - till - posCardBank - expensesTotal,
     );
     return {
       revenue,

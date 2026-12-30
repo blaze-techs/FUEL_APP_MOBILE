@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { posPaymentMethod, posSaleDate } from "@/react-app/lib/record-fields";
 
 interface PosTxnLike {
   id?: string;
@@ -87,14 +88,14 @@ export default function CustomerPurchaseHistory() {
       const name = (t.customer || t.customerName || "").toLowerCase();
       if (name && name.includes(lower)) {
         rows.push({
-          date: t.date || t.created_at || "",
+          date: posSaleDate(t),
           source: "POS",
           label: `${
             t.items
               ?.map((i) => i?.name)
               .filter(Boolean)
               .join(", ") || "Sale"
-          } (${t.payment || "cash"})`,
+          } (${posPaymentMethod(t)})`,
           amount: Number(t.total) || 0,
         });
       }

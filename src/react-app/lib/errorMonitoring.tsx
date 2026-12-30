@@ -4,6 +4,7 @@
  * Integrates Sentry for real-time error tracking
  * and privacy-friendly analytics (Plausible-style)
  */
+import React from "react";
 
 // Sentry Configuration
 const SENTRY_DSN = import.meta.env.VITE_SENTRY_DSN || "";
@@ -255,5 +256,3 @@ export const perfMonitor = {
 export function useAnalytics() {
   return { analytics, perfMonitor };
 }
-
-import React from "react";

@@ -11,6 +11,7 @@ import {
   canonicalReceivePurchaseOrder,
   canonicalFetchPurchaseOrders,
 } from "@/react-app/lib/canonical-suppliers";
+import { localDateISO } from "@/react-app/lib/dates";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -196,7 +197,7 @@ async function generateTransferNumber(): Promise<string> {
 
 async function generateSessionNumber(stationId: string): Promise<string> {
   const today = new Date();
-  const dateStr = today.toISOString().split("T")[0];
+  const dateStr = localDateISO(today);
 
   const prefix = `SES-${dateStr}-`;
 

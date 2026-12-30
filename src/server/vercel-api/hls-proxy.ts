@@ -22,6 +22,11 @@
  */
 import type { IncomingMessage, ServerResponse } from "http";
 import { Readable } from "node:stream";
+import {
+  MEDIA_SAFETY_HEADERS,
+  isPublicMediaUrl,
+  safeMediaType,
+} from "./_lib/proxy-safety.js";
 
 interface ApiRequest extends IncomingMessage {
   query: Record<string, string | string[]>;
@@ -129,6 +134,9 @@ export default async function handler(
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "*");
 
+  for (const [name, value] of Object.entries(MEDIA_SAFETY_HEADERS))
+    res.setHeader(name, value);
+
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
     res.end();
@@ -140,6 +148,13 @@ export default async function handler(
     res.setHeader("Content-Type", "application/json");
     r.status(400);
     res.end(JSON.stringify({ error: "Missing url parameter" }));
+    return;
+  }
+
+  if (!isPublicMediaUrl(targetUrl)) {
+    res.setHeader("Content-Type", "application/json");
+    r.status(400);
+    res.end(JSON.stringify({ error: "Unsupported url" }));
     return;
   }
 
@@ -195,7 +210,8 @@ export default async function handler(
       const body = upstreamRes.body as ReadableStream<Uint8Array> | null;
 
       // Forward the content-type so the player knows how to decode it
-      if (contentType) res.setHeader("Content-Type", contentType);
+      if (contentType)
+        res.setHeader("Content-Type", safeMediaType(contentType));
       // Allow range requests for seeking
       const len = upstreamRes.headers.get("content-length");
       if (len) res.setHeader("Content-Length", len);

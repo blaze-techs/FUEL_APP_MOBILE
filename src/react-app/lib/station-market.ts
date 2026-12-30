@@ -1,5 +1,6 @@
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
 import {
+  localDataOwner,
   readScopedLocal,
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
@@ -24,7 +25,7 @@ import {
 function readStoredStations(): Array<Record<string, unknown>> {
   const keys: string[] = [];
   try {
-    const userId = localStorage.getItem("fuelpro_auth_identity");
+    const userId = localDataOwner();
     if (userId) keys.push(`fuelpro_stations_v3_${userId}`);
   } catch {
     /* storage unavailable */

@@ -19,12 +19,12 @@ import {
   type InvoiceInput,
 } from "@/react-app/lib/customer-portal-service";
 import { toastSuccess } from "@/react-app/lib/toast";
+import { creditBalance, recordDay } from "@/react-app/lib/record-fields";
 
 interface CreditAccountLike {
   id: string;
   customerName?: string;
   name?: string;
-  balance?: number;
   creditLimit?: number;
   phone?: string;
   email?: string;
@@ -103,7 +103,7 @@ export default function CreditCustomerPortal({
       .slice(0, 5);
   }, [account, transactions]);
 
-  const balance = account?.balance ?? 0;
+  const balance = creditBalance(account);
   const limit = account?.creditLimit ?? 0;
   const available = Math.max(0, limit - balance);
   const stationName = currentStation?.name || "Your fuel station";
@@ -123,7 +123,7 @@ export default function CreditCustomerPortal({
       `Recent activity:`,
       ...recent.map(
         (t) =>
-          `- ${t.date || t.createdAt}: ${t.type} ${formatMoney(currency, t.amount)}${t.description ? ` (${t.description})` : ""}`,
+          `- ${recordDay(t.date || t.createdAt)}: ${t.type} ${formatMoney(currency, t.amount)}${t.description ? ` (${t.description})` : ""}`,
       ),
       ``,
       `Please settle your balance at the station or via the agreed payment channel.`,
@@ -237,7 +237,7 @@ export default function CreditCustomerPortal({
               <p className="font-semibold">Recent activity</p>
               {recent.map((t) => (
                 <p key={t.id}>
-                  {t.date || t.createdAt} — {t.type}{" "}
+                  {recordDay(t.date || t.createdAt)} — {t.type}{" "}
                   {formatMoney(currency, t.amount)}
                   {t.description ? ` (${t.description})` : ""}
                 </p>
@@ -257,7 +257,7 @@ export default function CreditCustomerPortal({
             ? {
                 id: account.id,
                 customerName: account.customerName || account.name,
-                balance: account.balance,
+                balance,
                 creditLimit: account.creditLimit,
                 status: account.status,
                 phone: account.phone,

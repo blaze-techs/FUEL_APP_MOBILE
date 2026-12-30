@@ -50,7 +50,19 @@ import {
   downloadCanonicalExcel,
   downloadCanonicalPdf,
 } from "@/react-app/lib/canonical-reports";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
+import { isSpentExpense, parseRecordDate } from "@/react-app/lib/record-fields";
+import {
+  shiftFuelTotals,
+  shiftPumpsByFuel,
+  shiftTotals,
+} from "@/react-app/lib/shift-totals";
+import {
+  buildUnitCost,
+  costOfFuelSold,
+  isOperatingExpense,
+} from "@/react-app/lib/fuel-cost";
+import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 
 type ReportType =
   | "overall"
@@ -74,85 +86,16 @@ export default function ReportsCenter() {
   const vatPercentLabel = `${(VAT_RATE * 100).toFixed(0)}%`;
   const isKenya = isKenyaStation();
 
-  // Total POS revenue for a sale across ALL fuel types (legacy PMS/AGO plus
-  // any byTypeAmount entries for custom fuels), so reports aren't limited to
-  // just petrol/diesel.
-  const posRevenueFor = (sale: any): number => {
-    const ps = sale?.posSales;
-    if (!ps) return 0;
-    let total = (ps.pmsAmount || 0) + (ps.agoAmount || 0);
-    if (ps.byTypeAmount && typeof ps.byTypeAmount === "object") {
-      for (const amt of Object.values(ps.byTypeAmount)) {
-        total += (amt as number) || 0;
-      }
-    }
-    return total;
-  };
-
-  // Total fuel revenue for a sale across ALL fuel types — legacy pmsPumps/
-  // agoPumps PLUS dynamic fuelPumpsByType (Kerosene, V-Power, LPG, …).
-  // Without this, reports silently drop revenue from any non-PMS/AGO fuel.
-  const fuelRevenueFor = (sale: any): number => {
-    let total = 0;
-    // Legacy PMS/AGO
-    total += (sale.pmsPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesKsh || 0),
-      0,
+  // Fuel sold, every type, each litre counted once (see shift-totals).
+  const fuelTypeApi = useStationFuelTypes();
+  const fuelCostFor = (sales: any[]) =>
+    costOfFuelSold(
+      sales,
+      buildUnitCost(state.offloadingRecords, fuelTypeApi.activeFuelTypes),
     );
-    total += (sale.agoPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesKsh || 0),
-      0,
-    );
-    // Dynamic: all fuel types in fuelPumpsByType (including petrol/diesel
-    // if they were stored there instead of in pmsPumps/agoPumps)
-    if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-      for (const pumps of Object.values(sale.fuelPumpsByType)) {
-        total += (pumps as any[]).reduce(
-          (s: number, p: any) => s + (p.salesKsh || 0),
-          0,
-        );
-      }
-    }
-    // Dynamic POS sales by fuel type
-    if (sale.posSales?.byTypeAmount) {
-      for (const amt of Object.values(sale.posSales.byTypeAmount)) {
-        total += (amt as number) || 0;
-      }
-    }
-    return total;
-  };
-
-  // Total fuel litres for a sale across ALL fuel types.
-  const fuelLitresFor = (sale: any): number => {
-    let total = 0;
-    total += (sale.pmsPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesL || 0),
-      0,
-    );
-    total += (sale.agoPumps || []).reduce(
-      (s: number, p: any) => s + (p.salesL || 0),
-      0,
-    );
-    if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-      for (const pumps of Object.values(sale.fuelPumpsByType)) {
-        total += (pumps as any[]).reduce(
-          (s: number, p: any) => s + (p.salesL || 0),
-          0,
-        );
-      }
-    }
-    // POS litres
-    const ps = sale.posSales;
-    if (ps) {
-      total += (ps.pmsLitres || 0) + (ps.agoLitres || 0);
-      if (ps.byTypeLitres) {
-        for (const l of Object.values(ps.byTypeLitres)) {
-          total += (l as number) || 0;
-        }
-      }
-    }
-    return total;
-  };
+  const posRevenueFor = (sale: any): number => shiftTotals(sale).pos.amount;
+  const fuelRevenueFor = (sale: any): number => shiftTotals(sale).amount;
+  const fuelLitresFor = (sale: any): number => shiftTotals(sale).litres;
 
   // Country-aware locale for date formatting (replaces hardcoded "en-KE")
   const countryCode = getDetectedCountryCode();
@@ -269,18 +212,18 @@ export default function ReportsCenter() {
   // Filter cloud expenses by the active report date range + period, summed
   // per period (mirrors the groupByPeriod structure the report renderers use).
   const cloudExpensesByPeriod = () => {
-    const filtered = filterByDateRange(cloudExpenses);
+    const filtered = filterByDateRange(cloudExpenses).filter(isSpentExpense);
     return groupByPeriod(filtered);
   };
 
   // Helper function to filter data by date range
   const filterByDateRange = (data: any[], dateField: string = "date") => {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseRecordDate(startDate);
+    const end = parseRecordDate(endDate);
     end.setHours(23, 59, 59, 999); // Include full end date
 
     return data.filter((item) => {
-      const itemDate = new Date(item[dateField]);
+      const itemDate = parseRecordDate(item[dateField]);
       return itemDate >= start && itemDate <= end;
     });
   };
@@ -290,12 +233,12 @@ export default function ReportsCenter() {
     const grouped: { [key: string]: any[] } = {};
 
     data.forEach((item) => {
-      const date = new Date(item[dateField]);
+      const date = parseRecordDate(item[dateField]);
       let key = "";
 
       switch (reportPeriod) {
         case "daily":
-          key = date.toISOString().split("T")[0];
+          key = localDateISO(date);
           break;
         case "weekly": {
           const week = getWeekNumber(date);
@@ -338,41 +281,11 @@ export default function ReportsCenter() {
     const salesHistory = Object.values(state.salesHistory);
     const filteredSales = filterByDateRange(salesHistory);
 
-    // Output VAT (Sales) — DYNAMIC: iterate all configured fuel types via
-    // fuelPumpsByType (was hardcoded PMS/AGO only). Falls back to legacy
-    // pmsPumps/agoPumps for backward compatibility.
-    const totalSalesRevenue = filteredSales.reduce((sum, sale) => {
-      let fuelRevenue = 0;
-      // Legacy PMS/AGO pumps
-      const pmsRevenue = (sale.pmsPumps || []).reduce(
-        (pmsSum: number, pump: any) => pmsSum + (pump.salesKsh || 0),
-        0,
-      );
-      const agoRevenue = (sale.agoPumps || []).reduce(
-        (agoSum: number, pump: any) => agoSum + (pump.salesKsh || 0),
-        0,
-      );
-      fuelRevenue += pmsRevenue + agoRevenue;
-      // Dynamic: all other fuel types (Kerosene, V-Power, LPG, …)
-      if (sale.fuelPumpsByType && typeof sale.fuelPumpsByType === "object") {
-        for (const [ft, pumps] of Object.entries(sale.fuelPumpsByType)) {
-          if (ft === "petrol" || ft === "diesel") continue; // already counted
-          fuelRevenue += (pumps as any[]).reduce(
-            (s: number, p: any) => s + (p.salesKsh || 0),
-            0,
-          );
-        }
-      }
-      const posRevenue = posRevenueFor(sale);
-      // Dynamic POS sales by fuel type
-      if (sale.posSales?.byTypeAmount) {
-        for (const [ft, amt] of Object.entries(sale.posSales.byTypeAmount)) {
-          if (ft === "petrol" || ft === "diesel") continue;
-          fuelRevenue += (amt as number) || 0;
-        }
-      }
-      return sum + fuelRevenue + posRevenue;
-    }, 0);
+    // Output VAT on every fuel sold, pump and POS.
+    const totalSalesRevenue = filteredSales.reduce(
+      (sum, sale) => sum + fuelRevenueFor(sale),
+      0,
+    );
 
     const outputVAT = calculateVAT(totalSalesRevenue);
 
@@ -409,137 +322,47 @@ export default function ReportsCenter() {
         const transactions = sales.flatMap((sale: any) => {
           const items: any[] = [];
 
-          // PMS Sales
-          (sale.pmsPumps || []).forEach((pump: any) => {
-            if (pump.salesKsh > 0) {
-              const vat = calculateVAT(pump.salesKsh);
-              items.push({
-                receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                time: sale.date?.split("T")[1]?.substring(0, 5) || "00:00",
-                description: `${getFuelLabel("PMS")} - Pump ${pump.id}`,
-                quantity: pump.salesL || 0,
-                unit: "L",
-                unitPrice: pump.salesL > 0 ? pump.salesKsh / pump.salesL : 0,
-                grossAmount: pump.salesKsh,
-                vatAmount: vat.vatAmount,
-                netAmount: vat.netAmount,
-                vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-              });
+          // One line per pump, or the POS total for a fuel whose meters are not
+          // in yet. Never both: they are the same litres.
+          const pumpsByFuel = shiftPumpsByFuel(sale);
+          const addItem = (
+            description: string,
+            time: string,
+            amount: number,
+            litres: number,
+          ) => {
+            if (!(amount > 0)) return;
+            const vat = calculateVAT(amount);
+            items.push({
+              receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
+              time,
+              description,
+              quantity: litres,
+              unit: "L",
+              unitPrice: litres > 0 ? amount / litres : 0,
+              grossAmount: amount,
+              vatAmount: vat.vatAmount,
+              netAmount: vat.netAmount,
+              vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
+            });
+          };
+          for (const [ft, sold] of Object.entries(shiftFuelTotals(sale))) {
+            if (sold.source === "pos") {
+              addItem(
+                `${getFuelLabel(ft)} - POS Transaction`,
+                "12:00",
+                sold.amount,
+                sold.litres,
+              );
+              continue;
             }
-          });
-
-          // AGO Sales
-          (sale.agoPumps || []).forEach((pump: any) => {
-            if (pump.salesKsh > 0) {
-              const vat = calculateVAT(pump.salesKsh);
-              items.push({
-                receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                time: sale.date?.split("T")[1]?.substring(0, 5) || "00:00",
-                description: `${getFuelLabel("AGO")} - Pump ${pump.id}`,
-                quantity: pump.salesL || 0,
-                unit: "L",
-                unitPrice: pump.salesL > 0 ? pump.salesKsh / pump.salesL : 0,
-                grossAmount: pump.salesKsh,
-                vatAmount: vat.vatAmount,
-                netAmount: vat.netAmount,
-                vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-              });
-            }
-          });
-
-          // DYNAMIC: all other configured fuel types (Kerosene, V-Power, LPG, …)
-          if (
-            sale.fuelPumpsByType &&
-            typeof sale.fuelPumpsByType === "object"
-          ) {
-            for (const [ft, pumps] of Object.entries(sale.fuelPumpsByType)) {
-              if (ft === "petrol" || ft === "diesel") continue;
-              (pumps as any[]).forEach((pump: any) => {
-                if (pump.salesKsh > 0) {
-                  const vat = calculateVAT(pump.salesKsh);
-                  items.push({
-                    receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                    time: sale.date?.split("T")[1]?.substring(0, 5) || "00:00",
-                    description: `${getFuelLabel(ft)} - Pump ${pump.id}`,
-                    quantity: pump.salesL || 0,
-                    unit: "L",
-                    unitPrice:
-                      pump.salesL > 0 ? pump.salesKsh / pump.salesL : 0,
-                    grossAmount: pump.salesKsh,
-                    vatAmount: vat.vatAmount,
-                    netAmount: vat.netAmount,
-                    vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-                  });
-                }
-              });
-            }
-          }
-
-          // Dynamic POS sales by fuel type (byTypeAmount / byTypeLitres).
-          // Falls back to legacy pmsAmount/agoAmount for older records.
-          if (sale.posSales?.byTypeAmount && sale.posSales?.byTypeLitres) {
-            const posByType = sale.posSales.byTypeAmount as Record<
-              string,
-              number
-            >;
-            const litresByType = sale.posSales.byTypeLitres as Record<
-              string,
-              number
-            >;
-            for (const [ft, amt] of Object.entries(posByType)) {
-              if (!amt || amt <= 0) continue;
-              const vat = calculateVAT(amt);
-              const litres = litresByType[ft] || 0;
-              items.push({
-                receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                time: "12:00",
-                description: `${getFuelLabel(ft)} - POS Transaction`,
-                quantity: litres,
-                unit: "L",
-                unitPrice: litres > 0 ? amt / litres : 0,
-                grossAmount: amt,
-                vatAmount: vat.vatAmount,
-                netAmount: vat.netAmount,
-                vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-              });
-            }
-          } else if (sale.posSales) {
-            if (sale.posSales.pmsAmount > 0) {
-              const vat = calculateVAT(sale.posSales.pmsAmount);
-              items.push({
-                receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                time: "12:00",
-                description: `${getFuelLabel("PMS")} - POS Transaction`,
-                quantity: sale.posSales.pmsLitres || 0,
-                unit: "L",
-                unitPrice:
-                  sale.posSales.pmsLitres > 0
-                    ? sale.posSales.pmsAmount / sale.posSales.pmsLitres
-                    : 0,
-                grossAmount: sale.posSales.pmsAmount,
-                vatAmount: vat.vatAmount,
-                netAmount: vat.netAmount,
-                vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-              });
-            }
-            if (sale.posSales.agoAmount > 0) {
-              const vat = calculateVAT(sale.posSales.agoAmount);
-              items.push({
-                receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
-                time: "12:00",
-                description: `${getFuelLabel("AGO")} - POS Transaction`,
-                quantity: sale.posSales.agoLitres || 0,
-                unit: "L",
-                unitPrice:
-                  sale.posSales.agoLitres > 0
-                    ? sale.posSales.agoAmount / sale.posSales.agoLitres
-                    : 0,
-                grossAmount: sale.posSales.agoAmount,
-                vatAmount: vat.vatAmount,
-                netAmount: vat.netAmount,
-                vatRate: `${(VAT_RATE * 100).toFixed(0)}%`,
-              });
-            }
+            for (const pump of (pumpsByFuel[ft] || []) as any[])
+              addItem(
+                `${getFuelLabel(ft)} - Pump ${pump.id}`,
+                sale.date?.split("T")[1]?.substring(0, 5) || "00:00",
+                Number(pump.salesKsh) || 0,
+                Number(pump.salesL) || 0,
+              );
           }
 
           return items;
@@ -713,11 +536,11 @@ export default function ReportsCenter() {
     // Cloud expenses from the Expenses tab, grouped per period.
     const cloudByPeriod = cloudExpensesByPeriod();
     const cloudExpenseTotalByPeriod: Record<string, number> = {};
+    const allFuelCosts = fuelCostFor(filteredSales);
     Object.entries(cloudByPeriod).forEach(([period, exps]: [string, any[]]) => {
-      cloudExpenseTotalByPeriod[period] = exps.reduce(
-        (sum: number, exp: any) => sum + (exp.amount || 0),
-        0,
-      );
+      cloudExpenseTotalByPeriod[period] = exps
+        .filter((exp: any) => isOperatingExpense(exp, allFuelCosts))
+        .reduce((sum: number, exp: any) => sum + (exp.amount || 0), 0);
     });
 
     const profitLossData = Object.entries(groupedSales).map(
@@ -743,8 +566,9 @@ export default function ReportsCenter() {
           (sum, sale) => sum + (sale.tillPayment || 0),
           0,
         );
-        const grossProfit = totalRevenue - totalExpenses;
-        const netProfit = grossProfit;
+        const fuelCosts = fuelCostFor(sales);
+        const grossProfit = totalRevenue - fuelCosts.cost;
+        const netProfit = grossProfit - totalExpenses;
         const profitMargin =
           totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
 
@@ -753,6 +577,8 @@ export default function ReportsCenter() {
           totalRevenue,
           totalExpenses,
           tillPayments,
+          fuelCost: fuelCosts.cost,
+          uncostedLitres: fuelCosts.uncostedLitres,
           grossProfit,
           netProfit,
           profitMargin,
@@ -768,7 +594,9 @@ export default function ReportsCenter() {
           totalRevenue: 0,
           totalExpenses: expTotal,
           tillPayments: 0,
-          grossProfit: -expTotal,
+          fuelCost: 0,
+          uncostedLitres: 0,
+          grossProfit: 0,
           netProfit: -expTotal,
           profitMargin: 0,
         });
@@ -797,6 +625,7 @@ export default function ReportsCenter() {
       0,
     );
 
+    const fuelCosts = fuelCostFor(filteredSales);
     const totalExpenses =
       filteredSales.reduce((sum, sale) => {
         return (
@@ -808,15 +637,16 @@ export default function ReportsCenter() {
         );
       }, 0) +
       // Plus real expenses recorded via the Expenses tab (expenses_data).
-      filterByDateRange(cloudExpenses).reduce(
-        (sum, exp: any) => sum + (exp.amount || 0),
-        0,
-      );
+      filterByDateRange(cloudExpenses)
+        .filter(isSpentExpense)
+        .filter((exp: any) => isOperatingExpense(exp, fuelCosts))
+        .reduce((sum, exp: any) => sum + (exp.amount || 0), 0);
 
-    const totalDeliveryRevenue = deliveryRecords.reduce(
-      (sum, delivery) => sum + (delivery.amount || 0),
-      0,
-    );
+    // POS adds a row here for a customer sale ("POS" as the reg); that fuel is
+    // already in sales revenue.
+    const totalDeliveryRevenue = deliveryRecords
+      .filter((delivery) => delivery.reg !== "POS")
+      .reduce((sum, delivery) => sum + (delivery.amount || 0), 0);
     const totalOffloadingCosts = offloadingRecords.reduce(
       (sum, offload) => sum + (offload.totalAmount || 0),
       0,
@@ -838,7 +668,7 @@ export default function ReportsCenter() {
     );
 
     const grossRevenue = totalSalesRevenue + totalDeliveryRevenue;
-    const totalCosts = totalExpenses + totalOffloadingCosts;
+    const totalCosts = totalExpenses + fuelCosts.cost;
     const netProfit = grossRevenue - totalCosts;
     const profitMargin =
       grossRevenue > 0 ? (netProfit / grossRevenue) * 100 : 0;
@@ -851,6 +681,8 @@ export default function ReportsCenter() {
       totalCosts,
       totalExpenses,
       totalOffloadingCosts,
+      fuelCost: fuelCosts.cost,
+      uncostedLitres: fuelCosts.uncostedLitres,
       netProfit,
       profitMargin,
       totalTillPayments,
@@ -1030,7 +862,7 @@ export default function ReportsCenter() {
         head: [["Description", "Amount (" + currency + ")"]],
         body: [
           ["Operating Expenses", formatNumber(data.totalExpenses)],
-          ["Fuel Purchase Costs", formatNumber(data.totalOffloadingCosts)],
+          ["Cost of Fuel Sold", formatNumber(data.fuelCost)],
           ["TOTAL COSTS", formatNumber(data.totalCosts)],
         ],
         theme: "grid",
@@ -1282,6 +1114,7 @@ export default function ReportsCenter() {
             head: [[periodData.period, "Amount (" + currency + ")"]],
             body: [
               ["Revenue", formatNumber(periodData.totalRevenue)],
+              ["Cost of Fuel Sold", formatNumber(periodData.fuelCost)],
               ["Expenses", formatNumber(periodData.totalExpenses)],
               ["Net Profit", formatNumber(periodData.netProfit)],
               ["Profit Margin", formatNumber(periodData.profitMargin, 1) + "%"],
@@ -1365,7 +1198,7 @@ export default function ReportsCenter() {
         [],
         ["COSTS & EXPENSES", ""],
         ["Operating Expenses", data.totalExpenses],
-        ["Fuel Purchase Costs", data.totalOffloadingCosts],
+        ["Cost of Fuel Sold", data.fuelCost],
         ["Total Costs", data.totalCosts],
         [],
         ["PROFITABILITY", ""],
@@ -1375,6 +1208,7 @@ export default function ReportsCenter() {
         ["OPERATIONAL METRICS", ""],
         ["Fuel Sold (L)", data.totalFuelSold],
         ["Fuel Purchased (L)", data.totalFuelPurchased],
+        ["Fuel Purchases (paid to suppliers)", data.totalOffloadingCosts],
         ["Sales Records", data.transactionCounts.sales],
         ["Deliveries", data.transactionCounts.deliveries],
         ["Offloading Records", data.transactionCounts.offloading],
@@ -1457,11 +1291,19 @@ export default function ReportsCenter() {
       );
     } else if (activeReport === "profit-loss") {
       const data = calculateProfitLossReport();
-      ws_data.push(["Period", "Revenue", "Expenses", "Net Profit", "Margin"]);
+      ws_data.push([
+        "Period",
+        "Revenue",
+        "Cost of Fuel Sold",
+        "Expenses",
+        "Net Profit",
+        "Margin",
+      ]);
       data.forEach((p) => {
         ws_data.push([
           p.period,
           p.totalRevenue,
+          p.fuelCost,
           p.totalExpenses,
           p.netProfit,
           `${formatNumber(p.profitMargin, 1)}%`,
@@ -1525,7 +1367,7 @@ export default function ReportsCenter() {
       txt += `  GROSS REVENUE:      ${currency} ${formatNumber(data.grossRevenue)}\n\n`;
       txt += `COSTS & EXPENSES\n`;
       txt += `  Operating Expenses: ${currency} ${formatNumber(data.totalExpenses)}\n`;
-      txt += `  Fuel Purchases:     ${currency} ${formatNumber(data.totalOffloadingCosts)}\n`;
+      txt += `  Cost of Fuel Sold:  ${currency} ${formatNumber(data.fuelCost)}\n`;
       txt += `  TOTAL COSTS:        ${currency} ${formatNumber(data.totalCosts)}\n\n`;
       txt += `${"=".repeat(40)}\n`;
       txt += `  NET PROFIT:         ${currency} ${formatNumber(data.netProfit)}\n`;
@@ -1695,6 +1537,16 @@ export default function ReportsCenter() {
     );
   };
 
+  /** Says so when profit is too high because some fuel has no cost. */
+  const uncostedNote = (litres: number) =>
+    litres > 0 ? (
+      <p className="mt-3 text-sm text-amber-700 dark:text-amber-300">
+        {formatNumber(litres)} L sold has no purchase price, so profit is
+        overstated. Record the delivery in Fuel Offloading or set a cost price
+        in Fuel Types.
+      </p>
+    ) : null;
+
   const renderProfitLossReport = () => {
     const data = calculateProfitLossReport();
 
@@ -1735,13 +1587,22 @@ export default function ReportsCenter() {
               {formatNumber(periodData.netProfit)}
             </h4>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white dark:bg-gray-800 p-4 rounded-lg">
                 <h6 className="text-sm font-medium text-gray-600 dark:text-gray-500 dark:text-gray-400 mb-2">
                   Revenue
                 </h6>
                 <div className="text-2xl font-bold text-green-600">
                   {currencySymbol} {formatNumber(periodData.totalRevenue)}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-gray-800 p-4 rounded-lg">
+                <h6 className="text-sm font-medium text-gray-600 dark:text-gray-500 dark:text-gray-400 mb-2">
+                  Cost of Fuel Sold
+                </h6>
+                <div className="text-2xl font-bold text-red-600">
+                  {currencySymbol} {formatNumber(periodData.fuelCost)}
                 </div>
               </div>
 
@@ -1770,6 +1631,7 @@ export default function ReportsCenter() {
               Till Payments: {currencySymbol}{" "}
               {formatNumber(periodData.tillPayments)}
             </div>
+            {uncostedNote(periodData.uncostedLitres)}
           </div>
         ))}
       </div>
@@ -1895,9 +1757,9 @@ export default function ReportsCenter() {
                 </span>
               </div>
               <div className="flex justify-between items-center">
-                <span>Fuel Purchase Costs</span>
+                <span>Cost of Fuel Sold</span>
                 <span className="font-medium">
-                  {currencySymbol} {formatNumber(data.totalOffloadingCosts)}
+                  {currencySymbol} {formatNumber(data.fuelCost)}
                 </span>
               </div>
               <div className="flex justify-between items-center border-t pt-2">
@@ -1906,6 +1768,7 @@ export default function ReportsCenter() {
                   {currencySymbol} {formatNumber(data.totalCosts)}
                 </span>
               </div>
+              {uncostedNote(data.uncostedLitres)}
             </div>
           </div>
         </div>

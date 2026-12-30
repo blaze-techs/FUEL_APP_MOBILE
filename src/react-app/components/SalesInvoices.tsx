@@ -34,6 +34,7 @@ import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import * as XLSX from "xlsx";
+import { posSaleDate, recordDay } from "@/react-app/lib/record-fields";
 
 // Resolve the currency symbol at CALL time (not module-import time). The
 // previous version called getDetectedCurrency() once at import, freezing the
@@ -187,8 +188,7 @@ export default function SalesInvoices() {
         data = (Array.isArray(cloudTxns) ? cloudTxns : []).map((t: any) => ({
           invoice_number:
             t.invoiceNumber || t.invoice || t.invoice_number || "N/A",
-          created_at:
-            t.createdAt || t.date || t.created_at || t.transaction_time,
+          created_at: posSaleDate(t),
           customers: { name: t.customerName || t.customer_name || "Walk-in" },
           payment_method:
             t.paymentMethod || t.payment_method || t.method || "cash",
@@ -196,18 +196,18 @@ export default function SalesInvoices() {
             t.subtotal !== undefined && t.subtotal !== null
               ? t.subtotal
               : t.total || 0,
-          tax_amount: t.taxAmount || t.tax || 0,
+          tax_amount: t.totalVat || t.taxAmount || t.tax || 0,
           total_amount: t.totalAmount || t.total || t.total_amount || 0,
           payment_reference: t.reference || t.account_reference || "",
         }));
 
         if ((startDate || endDate) && data.length > 0) {
           data = data.filter((r: any) => {
-            const t = new Date(r.created_at).getTime();
-            if (Number.isNaN(t)) return false;
-            if (startDate && t < new Date(startDate).getTime()) return false;
-            if (endDate && t > new Date(endDate).getTime()) return false;
-            return true;
+            // Compare calendar days so the whole end date is included.
+            const day = recordDay(r.created_at);
+            if (!day) return false;
+            if (startDate && day < startDate) return false;
+            return !(endDate && day > endDate);
           });
         }
       }

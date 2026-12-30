@@ -51,6 +51,12 @@ export default function DeliveryTracker() {
     state.companyData?.currency,
     currentStation?.currency,
   );
+  // The default money columns were labelled with whatever currency the device
+  // guessed when the sheet was created; show the station's instead.
+  const columnLabel = (col: { key: string; label: string }) =>
+    col.key === "amount" || col.key === "debt"
+      ? col.label.replace(/\([^()]*\)$/, `(${currencySymbol})`)
+      : col.label;
   const fuelTypeApi = useStationFuelTypes(stationId);
 
   // ─── Signatures (cross-device cloud-persisted) ───
@@ -599,7 +605,7 @@ export default function DeliveryTracker() {
   };
 
   const getDeliveryData = () => {
-    const headers = state.deliveryData.columns.map((col) => col.label);
+    const headers = state.deliveryData.columns.map(columnLabel);
     const rows = state.deliveryData.rows
       .map((r) =>
         state.deliveryData.columns
@@ -890,7 +896,9 @@ export default function DeliveryTracker() {
                   <th key={col.key} className="relative">
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold">{col.label}</span>
+                        <span className="font-semibold">
+                          {columnLabel(col)}
+                        </span>
                         <div className="flex gap-1">
                           <button
                             onClick={() => moveColumnLeft(index)}

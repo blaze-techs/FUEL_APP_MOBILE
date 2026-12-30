@@ -97,10 +97,13 @@ export default function CustomerSegments({
           const m = /birthday\s*:\s*(\d{1,2})\/(\d{1,2})/i.exec(c.notes || "");
           if (!m) return null;
           const now = new Date();
+          now.setHours(0, 0, 0, 0); // a birthday today is still today
           const next = new Date(now.getFullYear(), +m[2] - 1, +m[1]);
           if (next.getTime() < now.getTime())
             next.setFullYear(now.getFullYear() + 1);
-          const inDays = Math.ceil((next.getTime() - now.getTime()) / 86400000);
+          const inDays = Math.round(
+            (next.getTime() - now.getTime()) / 86400000,
+          );
           return { customer: c, inDays, when: `${m[1]}/${m[2]}` };
         })
         .filter(Boolean)

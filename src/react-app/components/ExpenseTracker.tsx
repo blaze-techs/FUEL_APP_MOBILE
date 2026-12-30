@@ -46,6 +46,7 @@ import {
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { isSpentExpense } from "@/react-app/lib/record-fields";
 
 interface Expense {
   id: string;
@@ -347,7 +348,9 @@ export default function ExpenseTracker() {
     );
   });
 
-  const totalExpenses = filtered.reduce((s, e) => s + (e.amount || 0), 0);
+  // Rejected claims were never paid: they stay listed but are not spending.
+  const spent = filtered.filter(isSpentExpense);
+  const totalExpenses = spent.reduce((s, e) => s + (e.amount || 0), 0);
   const approvedTotal = filtered
     .filter((e) => e.status === "approved")
     .reduce((s, e) => s + (e.amount || 0), 0);
@@ -358,10 +361,10 @@ export default function ExpenseTracker() {
   const byCategory = (EXPENSE_CATEGORIES || [])
     .map((cat) => ({
       ...cat,
-      total: filtered
+      total: spent
         .filter((e) => e.category === cat.value)
         .reduce((s, e) => s + (e.amount || 0), 0),
-      count: filtered.filter((e) => e.category === cat.value).length,
+      count: spent.filter((e) => e.category === cat.value).length,
     }))
     .filter((c) => c.total > 0)
     .sort((a, b) => b.total - a.total);
@@ -412,7 +415,7 @@ export default function ExpenseTracker() {
   const now = new Date();
   const monthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const monthSpend = expenses
-    .filter((e) => (e.date || "").startsWith(monthStr))
+    .filter((e) => isSpentExpense(e) && (e.date || "").startsWith(monthStr))
     .reduce((s, e) => s + (e.amount || 0), 0);
   const budgetPct =
     monthlyBudget > 0 ? Math.min(100, (monthSpend / monthlyBudget) * 100) : 0;
@@ -917,7 +920,7 @@ export default function ExpenseTracker() {
                   {currencySymbol}{" "}
                   {filtered.length > 0
                     ? Math.round(
-                        (totalExpenses || 0) / filtered.length,
+                        (totalExpenses || 0) / (spent.length || 1),
                       ).toLocaleString()
                     : "0"}
                 </p>
@@ -944,17 +947,16 @@ export default function ExpenseTracker() {
                   </p>
                   <div className="mt-1 h-2 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
                     <div
-                      className={`h-full rounded-full ${(totalExpenses || 0) > monthlyBudget ? "bg-red-500" : (totalExpenses || 0) > monthlyBudget * 0.8 ? "bg-amber-500" : "bg-green-500"}`}
+                      className={`h-full rounded-full ${monthSpend > monthlyBudget ? "bg-red-500" : monthSpend > monthlyBudget * 0.8 ? "bg-amber-500" : "bg-green-500"}`}
                       style={{
-                        width: `${Math.min(100, ((totalExpenses || 0) / monthlyBudget) * 100)}%`,
+                        width: `${Math.min(100, (monthSpend / monthlyBudget) * 100)}%`,
                       }}
                     />
                   </div>
                   <p className="text-xs mt-1 text-gray-500">
-                    {Math.min(
-                      100,
-                      ((totalExpenses || 0) / monthlyBudget) * 100,
-                    ).toFixed(0)}
+                    {Math.min(100, (monthSpend / monthlyBudget) * 100).toFixed(
+                      0,
+                    )}
                     % used
                   </p>
                 </div>

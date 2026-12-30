@@ -6,46 +6,11 @@ import { getCurrencySymbol as resolveCurrencySymbol } from "./currency";
 
 export type StationStatus = "active" | "inactive" | "maintenance";
 
-const CURRENCY_BY_COUNTRY: Record<string, string> = {
-  KE: "KSh",
-  TZ: "TSh",
-  UG: "USh",
-  NG: "₦",
-  ZA: "R",
-  GH: "GH₵",
-  RW: "RF",
-  ET: "Br",
-  US: "$",
-  GB: "£",
-  EU: "€",
-  IN: "₹",
-  JP: "¥",
-  CN: "¥",
-  BR: "R$",
-  AU: "$",
-  CA: "$",
-};
-
+/**
+ * The station's symbol. This used to prefer the DEVICE's location, so viewing a
+ * Ugandan station from Kenya labelled its revenue in KSh.
+ */
 export function getCurrencySymbol(): string {
-  try {
-    // Check both the current location cache key (fuelpro_user_location, written
-    // by FuelPriceService) and the legacy fuelpro_location_country key.
-    for (const key of ["fuelpro_user_location", "fuelpro_location_country"]) {
-      const saved = localStorage.getItem(key);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const cc = String(
-          parsed?.countryCode ||
-            parsed?.currentCountry ||
-            parsed?.country ||
-            "",
-        ).toUpperCase();
-        if (cc && CURRENCY_BY_COUNTRY[cc]) return CURRENCY_BY_COUNTRY[cc];
-      }
-    }
-  } catch {
-    /* ignore */
-  }
   return resolveCurrencySymbol();
 }
 

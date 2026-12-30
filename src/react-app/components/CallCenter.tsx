@@ -17,6 +17,7 @@ import {
   readScopedLocal,
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
+import { localDateISO } from "@/react-app/lib/dates";
 
 const CLOUD_CALLS_KEY = "call_center_calls";
 const CLOUD_QUEUES_KEY = "call_center_queues";
@@ -497,7 +498,7 @@ export default function CallCenter() {
       contactName: call.contactName,
       phone: call.phone,
       note: call.notes || "Follow-up on missed call",
-      dueAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      dueAt: localDateISO(new Date(Date.now() + 86400000)),
       stationId: stationId || "default",
     });
     setFollowUps([fu, ...followUpsRef.current]);

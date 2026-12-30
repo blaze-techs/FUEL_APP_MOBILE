@@ -35,6 +35,7 @@ import {
   type ExternalMiniSiteSection,
 } from "@/react-app/lib/external-mini-site-service";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { creditBalance } from "@/react-app/lib/record-fields";
 
 type Account = {
   id: string;
@@ -422,7 +423,7 @@ export default function ExternalMiniSiteManager({
         key: "overview",
         title: "Account overview",
         rows: [
-          { label: "Balance", value: account?.balance ?? "—" },
+          { label: "Balance", value: account ? creditBalance(account) : "—" },
           { label: "Credit limit", value: account?.creditLimit ?? "—" },
           { label: "Status", value: account?.status || "—" },
           { label: "Phone", value: account?.phone || "—" },

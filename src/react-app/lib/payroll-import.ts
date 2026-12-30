@@ -382,7 +382,7 @@ function parseAmount(value: unknown): number {
 
 function excelSerialToIso(n: number): string | null {
   if (!Number.isFinite(n) || n < 20000 || n > 80000) return null;
-  const ms = Date.UTC(1899, 11, 30) + Math.round(n) * 86400000;
+  const ms = Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000;
   return new Date(ms).toISOString().slice(0, 10);
 }
 

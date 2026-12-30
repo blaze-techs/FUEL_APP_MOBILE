@@ -27,6 +27,7 @@ import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import { isWindowVisible } from "@/react-app/lib/visibility";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
+import { creditBalance, parseRecordDate } from "@/react-app/lib/record-fields";
 
 interface NotificationItem {
   id: string;
@@ -129,17 +130,23 @@ export default function NotificationCenter() {
           );
           if (Array.isArray(creditAccounts)) {
             for (const acc of creditAccounts) {
-              const balance = Number(acc.balance) || 0;
+              const balance = creditBalance(acc);
               if (balance > 0) {
+                // Accounts carry payment terms in days, not a due date.
+                const since = parseRecordDate(
+                  acc.lastPayment || acc.createdDate,
+                ).getTime();
                 const dueDate = acc.dueDate
-                  ? new Date(acc.dueDate).getTime()
-                  : 0;
+                  ? parseRecordDate(acc.dueDate).getTime()
+                  : Number.isFinite(since)
+                    ? since + (Number(acc.paymentTerms) || 0) * 86400000
+                    : 0;
                 if (dueDate && dueDate < now) {
                   items.push({
                     id: `credit-${acc.id}`,
                     type: "danger",
                     category: "credit",
-                    title: `Overdue Credit: ${acc.name || acc.customerName}`,
+                    title: `Overdue Credit: ${acc.customerName || acc.name}`,
                     message: `Balance: ${balance.toLocaleString()} — was due ${new Date(dueDate).toLocaleDateString()}`,
                     tabId: "credit",
                     timestamp: dueDate,
@@ -191,8 +198,11 @@ export default function NotificationCenter() {
           if (Array.isArray(shifts)) {
             for (const shift of shifts) {
               if (shift.status === "scheduled" || shift.status === "active") {
-                const shiftDate = shift.startTime
-                  ? new Date(shift.startTime).getTime()
+                // `startTime` is a clock time ("06:00"); the day is in `date`.
+                const shiftDate = shift.date
+                  ? new Date(
+                      `${shift.date}T${shift.startTime || "00:00"}`,
+                    ).getTime()
                   : 0;
                 if (
                   shiftDate &&
@@ -237,7 +247,7 @@ export default function NotificationCenter() {
                   category: "compliance",
                   title: `Expired: ${doc.name || "Compliance document"}`,
                   message: `${doc.permitType || "Permit"} expired ${-daysLeft} day(s) ago${doc.autoRenew ? " — auto-renewal request generated" : ""}`,
-                  tabId: "compliance",
+                  tabId: "regional",
                   timestamp: exp,
                 });
               } else if (daysLeft <= reminderDays) {
@@ -247,7 +257,7 @@ export default function NotificationCenter() {
                   category: "compliance",
                   title: `Expiring: ${doc.name || "Compliance document"}`,
                   message: `${doc.permitType || "Permit"} expires in ${daysLeft} day(s) (${doc.expiryDate})`,
-                  tabId: "compliance",
+                  tabId: "regional",
                   timestamp: exp,
                 });
               }

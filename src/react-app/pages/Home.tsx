@@ -101,6 +101,7 @@ const FuelTypesManager = lazy(
 // workspace, and lazy chunk failures can otherwise present as a blank
 // feature after deployments/cache transitions.
 import TeamManager from "@/react-app/components/TeamManagerSafe";
+import { NAVIGATION_WORKSPACES } from "@/react-app/config/navigation-config";
 const DocumentCenter = lazy(
   () => import("@/react-app/components/DocumentCenter"),
 );
@@ -433,19 +434,16 @@ function HomeContent() {
     if (searchParams.get("combined") === "true") setShowCombined(true);
   }, [searchParams]);
 
-  // Cross-tab sync listeners
+  // Cross-window sync of DATA only. Each window keeps its own screen: following
+  // another window's navigation closed the sale or form open in this one.
   useEffect(() => {
     const unsub1 = subscribe("sale_made", () => setLastSaleTime(Date.now()));
     const unsub2 = subscribe("inventory_update", () =>
       setLastSaleTime(Date.now()),
     );
-    const unsub3 = subscribe("tab_change", (tabId: string) =>
-      setActiveTab(tabId),
-    );
     return () => {
       unsub1();
       unsub2();
-      unsub3();
     };
   }, [subscribe]);
 
@@ -455,7 +453,6 @@ function HomeContent() {
       const customEvent = event as CustomEvent;
       if (customEvent.detail) {
         setActiveTab(customEvent.detail);
-        broadcast("tab_change", customEvent.detail);
       }
     };
     window.addEventListener("changeTab", handleChangeTab);
@@ -521,7 +518,7 @@ function HomeContent() {
     return config;
   }, [adminSettings.tabConfig, featureFlags]);
 
-  // Alt+1..9 keyboard shortcuts — switch to the Nth visible tab
+  // Alt+1..9 keyboard shortcuts — open the Nth workspace
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (!e.altKey) return;
@@ -529,19 +526,22 @@ function HomeContent() {
       if (isNaN(num) || num < 1 || num > 9) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const tabs = Object.values(filteredTabConfig)
-        .filter((t: any) => t.enabled !== false)
-        .sort((a: any, b: any) => (a.order || 0) - (b.order || 0)) as any[];
-      const target = tabs[num - 1];
-      if (target?.id) {
+      // Workspaces in the order the navigation bar shows them. The admin tab
+      // config used before has no `id`, so no shortcut ever fired.
+      const target = NAVIGATION_WORKSPACES[num - 1]?.modules.find(
+        (id) =>
+          canAccessTab(id) &&
+          filteredTabConfig[id as keyof typeof filteredTabConfig]?.enabled !==
+            false,
+      );
+      if (target) {
         e.preventDefault();
-        setActiveTab(target.id);
-        broadcast("tab_change", target.id);
+        setActiveTab(target);
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [filteredTabConfig, broadcast]);
+  }, [filteredTabConfig, broadcast, canAccessTab]);
 
   // Resolve a tab's display label from adminSettings first, then fall back to
   // FuelContext's authoritative tabConfigurations (which use the canonical
@@ -913,7 +913,6 @@ function HomeContent() {
                 activeTab={activeTab}
                 onTabChange={(tab) => {
                   setActiveTab(tab);
-                  broadcast("tab_change", tab);
                 }}
               />
             </div>
@@ -926,7 +925,6 @@ function HomeContent() {
                     type="button"
                     onClick={() => {
                       setActiveTab("dashboard");
-                      broadcast("tab_change", "dashboard");
                     }}
                     className="text-gray-500 dark:text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors"
                   >
@@ -974,7 +972,6 @@ function HomeContent() {
                   tabId={activeTab}
                   onTabChange={(tab) => {
                     setActiveTab(tab);
-                    broadcast("tab_change", tab);
                   }}
                 >
                   {renderTabContent()}
@@ -996,7 +993,6 @@ function HomeContent() {
             activeTab={activeTab}
             onTabChange={(tab) => {
               setActiveTab(tab);
-              broadcast("tab_change", tab);
             }}
           />
 

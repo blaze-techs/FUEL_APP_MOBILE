@@ -69,6 +69,9 @@ import {
   readScopedLocal,
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
+import { localDateISO } from "@/react-app/lib/dates";
+import { recordDay } from "@/react-app/lib/record-fields";
+import { carryPumpsForward } from "@/react-app/lib/meter-delta";
 
 const EnhancedPOSView = lazy(() =>
   import("@/react-app/features/pos-enhanced/EnhancedPOS").then((m) => ({
@@ -1016,7 +1019,7 @@ export default function PointOfSale() {
         transaction_time: timestamp,
         receipt: receiptNumber,
         is_online: true,
-        date: timestamp.split("T")[0],
+        date: localDateISO(new Date(timestamp)),
         time: new Date(timestamp).toLocaleTimeString(),
         account_reference: currentStation?.code || undefined,
       };
@@ -1040,7 +1043,7 @@ export default function PointOfSale() {
     timestamp: string,
     payment: string,
   ) => {
-    const date = timestamp.split("T")[0];
+    const date = localDateISO(new Date(timestamp));
     const shift = new Date(timestamp).getHours() < 14 ? "Day" : "Night";
     const key = `${date}_${shift}`;
 
@@ -1078,13 +1081,24 @@ export default function PointOfSale() {
     )
       return;
 
+    // Sales Tracking may have a different shift open. Carry its closing meters
+    // forward as this shift's opening, never its sales: copying those recorded
+    // the other shift's fuel a second time.
+    const sameShift = state.salesDate === date && state.shift === shift;
+    const pumpsFor = <T extends object>(pumps: T[]): T[] =>
+      sameShift ? pumps : carryPumpsForward(pumps);
     // Get existing sales data or create new
     const existingSales = state.salesHistory[key] || {
       date,
       shift,
-      pmsPumps: state.pmsPumps,
-      agoPumps: state.agoPumps,
-      fuelPumpsByType: state.fuelPumpsByType,
+      pmsPumps: pumpsFor(state.pmsPumps),
+      agoPumps: pumpsFor(state.agoPumps),
+      fuelPumpsByType: Object.fromEntries(
+        Object.entries(state.fuelPumpsByType || {}).map(([type, pumps]) => [
+          type,
+          pumpsFor(pumps),
+        ]),
+      ),
       expenses: [],
       tillPayment: 0,
       pmsPrice: state.pmsPrice,
@@ -1105,13 +1119,14 @@ export default function PointOfSale() {
     };
 
     // Accumulate POS sales
-    const posSales = existingSales.posSales || {
+    const posSales = {
       pmsLitres: 0,
       pmsAmount: 0,
       agoLitres: 0,
       agoAmount: 0,
       byTypeLitres: {},
       byTypeAmount: {},
+      ...existingSales.posSales,
     };
     posSales.pmsLitres += pmsLitres;
     posSales.pmsAmount += pmsAmount;
@@ -1131,9 +1146,11 @@ export default function PointOfSale() {
     }
 
     // Update till payment for M-Pesa transactions
+    // (every fuel: petrol + diesel alone dropped kerosene, LPG and the rest).
+    const fuelAmount = Object.values(byTypeAmount).reduce((s, a) => s + a, 0);
     const tillPayment =
-      existingSales.tillPayment +
-      (payment === "mpesa" ? pmsAmount + agoAmount : 0);
+      (Number(existingSales.tillPayment) || 0) +
+      (payment === "mpesa" ? fuelAmount : 0);
 
     dispatch({
       type: "SET_SALES_HISTORY",
@@ -1153,7 +1170,7 @@ export default function PointOfSale() {
     const fuelItems = items.filter((item) => item.fuelType);
     if (fuelItems.length === 0) return;
 
-    const date = timestamp.split("T")[0];
+    const date = localDateISO(new Date(timestamp));
     const totalLitres = fuelItems.reduce(
       (sum, item) => sum + (item.litres || item.quantity),
       0,
@@ -1282,7 +1299,12 @@ export default function PointOfSale() {
                 {kenyaStation ? "KRA Settings" : "Tax Settings"}
               </button>
               <div className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                Fiscal #{fiscalCounter} | Today: {transactions.length}
+                Fiscal #{fiscalCounter} | Today:{" "}
+                {
+                  transactions.filter(
+                    (t) => recordDay(t.timestamp) === localDateISO(),
+                  ).length
+                }
               </div>
             </div>
           </div>

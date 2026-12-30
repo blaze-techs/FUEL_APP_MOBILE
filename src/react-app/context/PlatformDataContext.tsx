@@ -7,6 +7,7 @@ import {
   ReactNode,
 } from "react";
 import { cloudSync } from "@/react-app/services/CloudStorageService";
+import { localDateISO } from "@/react-app/lib/dates";
 
 // ─── Platform Data Types ───
 export interface PlatformSales {
@@ -405,7 +406,7 @@ function calculateStats(
   inventory: PlatformInventory[],
 ): PlatformStats {
   const now = new Date();
-  const today = now.toISOString().split("T")[0];
+  const today = localDateISO(now);
   const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 

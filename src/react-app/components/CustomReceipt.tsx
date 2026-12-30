@@ -18,7 +18,10 @@ import {
   type PdfOutputAction,
   type CustomReceiptPdfData,
 } from "@/react-app/lib/invoice-pdf";
-import { getCurrencySymbol } from "@/react-app/lib/currency";
+import {
+  getCurrencySymbol,
+  getDetectedCurrency,
+} from "@/react-app/lib/currency";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
@@ -50,13 +53,13 @@ const blankReceipt = (company: any, currency: string): CustomReceipt => ({
     contacts: company?.contacts || "",
     poBox: company?.poBox || "",
     logo: company?.logo || "",
-    currency: company?.currency || currency,
+    currency,
     bankName: company?.bankName || "",
     branchName: company?.branchName || "",
     accountHolder: company?.accountHolder || "",
     accountNumber: company?.accountNumber || "",
   },
-  currency: company?.currency || currency,
+  currency,
   customerName: "",
   customerAddress: "",
   subject: "",
@@ -90,8 +93,12 @@ export default function CustomReceipt() {
     setData: setSavedReceipts,
     loading,
   } = useCloudKV<CustomReceipt[]>("custom_receipts", stationId, []);
-  const currency =
-    state.companyData?.currency || (currentStation as any)?.currency || "KES";
+  // The company profile holds a display symbol guessed at first run; only a real
+  // code there may override the station's own currency.
+  const companyCode = String(state.companyData?.currency || "");
+  const currency = /^[A-Z]{3}$/.test(companyCode)
+    ? companyCode
+    : currentStation?.currency || getDetectedCurrency();
   const symbol = getCurrencySymbol(currency);
   const [draft, setDraft] = useState<CustomReceipt>(() =>
     blankReceipt(state.companyData, currency),

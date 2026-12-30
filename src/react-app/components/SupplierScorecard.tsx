@@ -7,30 +7,23 @@ import { Medal } from "lucide-react";
 import { useMemo } from "react";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-
-interface PoLike {
-  id?: string;
-  supplierId?: string;
-  supplier?: string;
-  expectedQty?: number;
-  receivedQty?: number;
-  deliveredAt?: string;
-  expectedAt?: string;
-  status?: string;
-}
+import { useFuel } from "@/react-app/context/FuelContext";
+import {
+  scoreSupplier,
+  type PurchaseOrderLike,
+  type SupplierScore,
+} from "@/react-app/lib/supplier-metrics";
 
 interface SupplierLike {
   id?: string;
   name?: string;
 }
 
-interface ScoreRow {
+interface ScoreRow extends SupplierScore {
   supplier: string;
-  orders: number;
-  onTime: number;
-  fillRate: number;
-  score: number;
 }
+
+const pct = (v: number | null) => (v === null ? "—" : `${v}%`);
 
 export default function SupplierScorecard({
   suppliers,
@@ -38,8 +31,9 @@ export default function SupplierScorecard({
   suppliers?: SupplierLike[];
 }) {
   const { currentStation } = useStations();
+  const { state } = useFuel();
   const stationId = currentStation?.id;
-  const { data: orders } = useCloudKV<PoLike[]>(
+  const { data: orders } = useCloudKV<PurchaseOrderLike[]>(
     "purchase_orders",
     stationId,
     [],
@@ -52,44 +46,13 @@ export default function SupplierScorecard({
 
   const rows = useMemo<ScoreRow[]>(() => {
     const list = suppliers?.length ? suppliers : suppliersData || [];
-    return (list || [])
-      .map((s) => {
-        const related = (orders || []).filter(
-          (o) => o.supplierId === s.id || o.supplier === s.name,
-        );
-        const done = related.filter(
-          (o) => o.status === "delivered" || o.receivedQty != null,
-        );
-        const onTime = done.filter(
-          (o) =>
-            o.deliveredAt ||
-            !o.expectedAt ||
-            (o.deliveredAt || "") <= o.expectedAt,
-        ).length;
-        const fillValues = done.map((o) => {
-          const exp = o.expectedQty || 0;
-          const rec = o.receivedQty ?? exp;
-          return exp ? rec / exp : 1;
-        });
-        const fillRate =
-          fillValues.length > 0
-            ? fillValues.reduce((a, b) => a + b, 0) / fillValues.length
-            : 1;
-        const score = Math.round(
-          (related.length > 0 ? onTime / (done.length || 1) : 1) * 0.5 * 100 +
-            fillRate * 0.5 * 100,
-        );
-        return {
-          supplier: s.name || "Supplier",
-          orders: related.length,
-          onTime:
-            done.length > 0 ? Math.round((onTime / done.length) * 100) : 100,
-          fillRate: Math.round(fillRate * 100),
-          score,
-        };
-      })
-      .sort((a, b) => b.score - a.score);
-  }, [suppliers, suppliersData, orders]);
+    return list
+      .map((s) => ({
+        supplier: s.name || "Supplier",
+        ...scoreSupplier(s, orders || [], state.offloadingRecords || []),
+      }))
+      .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  }, [suppliers, suppliersData, orders, state.offloadingRecords]);
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
@@ -97,7 +60,8 @@ export default function SupplierScorecard({
         <Medal size={16} /> Supplier Scorecard
       </h3>
       <p className="text-xs text-gray-500 mb-3">
-        50% on-time delivery + 50% fill rate. Computed from delivered orders.
+        On-time delivery and fill rate, averaged. Computed from delivered orders
+        and the litres logged in Fuel Offloading.
       </p>
       {rows.length === 0 ? (
         <p className="text-sm text-gray-500">
@@ -122,7 +86,7 @@ export default function SupplierScorecard({
                 className="border-b border-gray-100 dark:border-gray-700/60"
               >
                 <td className="py-1.5">
-                  {idx === 0 ? (
+                  {idx === 0 && r.score !== null ? (
                     <Medal size={14} className="text-amber-500" />
                   ) : (
                     <span className="text-gray-400 text-xs">{idx + 1}</span>
@@ -132,13 +96,13 @@ export default function SupplierScorecard({
                   {r.supplier}
                 </td>
                 <td className="text-right">{r.orders}</td>
-                <td className="text-right">{r.onTime}%</td>
-                <td className="text-right">{r.fillRate}%</td>
+                <td className="text-right">{pct(r.onTime)}</td>
+                <td className="text-right">{pct(r.fillRate)}</td>
                 <td className="text-right">
                   <span
-                    className={`rounded px-2 py-0.5 text-xs font-bold ${r.score >= 80 ? "bg-emerald-100 text-emerald-700" : r.score >= 50 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}
+                    className={`rounded px-2 py-0.5 text-xs font-bold ${r.score === null ? "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300" : r.score >= 80 ? "bg-emerald-100 text-emerald-700" : r.score >= 50 ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}
                   >
-                    {r.score}
+                    {r.score ?? "No data"}
                   </span>
                 </td>
               </tr>

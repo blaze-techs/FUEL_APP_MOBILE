@@ -40,8 +40,9 @@ describe("entryRevenue", () => {
       pmsPumps: [{ salesKsh: 100 }],
       posSales: { pmsAmount: 50, byTypeAmount: { petrol: 50, lpg: 30 } },
     };
-    // byTypeAmount is canonical when present (50+30), pmsAmount ignored
-    expect(entryRevenue(entry)).toBe(180);
+    // POS fuel is dispensed through the metered pumps: the petrol rung up at
+    // the POS is already in the 100 metered. Only unmetered fuel adds to it.
+    expect(entryRevenue(entry)).toBe(130);
   });
 
   it("falls back to pmsAmount+agoAmount when byTypeAmount is empty", () => {

@@ -13,6 +13,12 @@
  * GET /api/hls-proxy?url=<encoded HLS URL>
  */
 
+import {
+  MEDIA_SAFETY_HEADERS,
+  isPublicMediaUrl,
+  safeMediaType,
+} from "../../src/server/vercel-api/_lib/proxy-safety";
+
 interface Env {
   // Cloudflare bindings (none needed for this function)
 }
@@ -80,6 +86,7 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Access-Control-Allow-Headers": "*",
+  ...MEDIA_SAFETY_HEADERS,
 };
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
@@ -93,6 +100,13 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
   if (!targetUrl) {
     return new Response(JSON.stringify({ error: "Missing url parameter" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json", ...corsHeaders },
+    });
+  }
+
+  if (!isPublicMediaUrl(targetUrl)) {
+    return new Response(JSON.stringify({ error: "Unsupported url" }), {
       status: 400,
       headers: { "Content-Type": "application/json", ...corsHeaders },
     });
@@ -147,7 +161,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       const upstreamHeaders = upstreamRes.headers;
       const responseHeaders: Record<string, string> = { ...corsHeaders };
 
-      if (contentType) responseHeaders["Content-Type"] = contentType;
+      if (contentType)
+        responseHeaders["Content-Type"] = safeMediaType(contentType);
       responseHeaders["Accept-Ranges"] = "bytes";
 
       const len = upstreamHeaders.get("content-length");

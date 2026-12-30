@@ -22,7 +22,7 @@ import { useStations } from "@/react-app/context/StationContext";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
 
 const CLOUD_KEY = "projects_data";
 const CLOUD_TIMES_KEY = "time_entries_data";
@@ -1113,7 +1113,7 @@ export default function ProjectsTime() {
               {Array.from({ length: 7 }, (_, i) => {
                 const d = new Date();
                 d.setDate(d.getDate() - (6 - i));
-                const key = d.toISOString().slice(0, 10);
+                const key = localDateISO(d);
                 const label = d.toLocaleDateString(undefined, {
                   weekday: "short",
                 });

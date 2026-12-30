@@ -13,6 +13,7 @@ import {
 } from "./world-country-utils";
 import { REGIONAL_PRICES } from "@/react-app/config/pricing";
 import { getCountryById } from "@/react-app/config/countries";
+import { localDataOwner } from "@/react-app/lib/scoped-local-storage";
 
 // Build currency symbols from unified pricing config
 const UNIFIED_SYMBOLS: Record<string, string> = {};
@@ -27,12 +28,13 @@ Object.entries(REGIONAL_PRICES).forEach(([code, config]) => {
  * key. The bare key is empty for accounts created after the isolation fix, so
  * without checking the user-scoped key, country/currency detection silently
  * falls through to the (often inaccurate) timezone fallback. The user id is
- * read from `fuelpro_auth_identity` (written synchronously by AuthContext on
- * login — same source as cloudStorageService.currentUserIdSync).
+ * read through `localDataOwner()` (the JSON identity AuthContext persists).
  */
 function readStationsJson(): string | null {
   try {
-    const userId = localStorage.getItem("fuelpro_auth_identity");
+    // The identity is a JSON object, not a bare id. Using the raw string built a
+    // key that never exists, so the station's own currency was never found.
+    const userId = localDataOwner();
     if (userId) {
       const scoped = localStorage.getItem(`fuelpro_stations_v3_${userId}`);
       if (scoped) return scoped;
@@ -140,17 +142,19 @@ export function getDetectedCurrency(): string {
 
   // 3. Fallback: detect from timezone
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (
-    tz.includes("Nairobi") ||
-    tz.includes("Kampala") ||
-    tz.includes("Dar") ||
-    tz.includes("Kigali") ||
-    tz.includes("Addis")
-  ) {
-    return "KES";
-  }
-  if (tz.includes("Lagos") || tz.includes("Accra")) {
-    return "NGN";
+  // Each country keeps its own currency: these were once lumped together, which
+  // priced Uganda, Tanzania, Rwanda and Ethiopia in KES and Ghana in NGN.
+  const AFRICAN_TZ_CURRENCY: Record<string, string> = {
+    Nairobi: "KES",
+    Kampala: "UGX",
+    Dar_es_Salaam: "TZS",
+    Kigali: "RWF",
+    Addis_Ababa: "ETB",
+    Lagos: "NGN",
+    Accra: "GHS",
+  };
+  for (const [city, code] of Object.entries(AFRICAN_TZ_CURRENCY)) {
+    if (tz.includes(city)) return code;
   }
   if (tz.includes("Johannesburg")) {
     return "ZAR";

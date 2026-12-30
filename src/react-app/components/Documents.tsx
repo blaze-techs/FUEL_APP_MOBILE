@@ -35,6 +35,7 @@ import {
 } from "@/react-app/lib/compression";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 interface DocumentFolder {
   id: number;
@@ -550,12 +551,12 @@ export default function Documents() {
           const fuelHtml =
             fuelLines.length > 0
               ? fuelLines.join("")
-              : `<p><strong>Total:</strong> ${formatCurrency(s.grandTotalKsh || 0)}</p>`;
+              : `<p><strong>Total:</strong> ${formatCurrency(s.grandTotalKsh || shiftTotals(s).amount)}</p>`;
           return `
         <div class="card">
           <h3>${formatDate(s.date)} - ${s.shift || "Day"}</h3>
           ${fuelHtml}
-          <p><strong>Grand Total:</strong> ${formatCurrency(s.grandTotalKsh || 0)}</p>
+          <p><strong>Grand Total:</strong> ${formatCurrency(s.grandTotalKsh || shiftTotals(s).amount)}</p>
           <p><strong>Cash:</strong> ${formatCurrency(s.cashPayments || 0)}</p>
           <p><strong>M-Pesa:</strong> ${formatCurrency(s.mpesaPayments || 0)}</p>
         </div>

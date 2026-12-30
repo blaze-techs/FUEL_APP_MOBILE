@@ -47,10 +47,14 @@ export default function AbcInventoryAnalysis() {
     const total = sorted.reduce((s, [, v]) => s + v, 0);
     let cum = 0;
     return sorted.map(([name, revenue]) => {
+      // Class by the share reached BEFORE this item, so the product that
+      // crosses 80% is still an A. Testing after it put a best seller holding
+      // 85% of revenue in class B, and a sole product in class C.
+      const before = total ? (cum / total) * 100 : 0;
       cum += revenue;
       const cumShare = total ? (cum / total) * 100 : 0;
       const klass: "A" | "B" | "C" =
-        cumShare <= 80 ? "A" : cumShare <= 95 ? "B" : "C";
+        before < 80 ? "A" : before < 95 ? "B" : "C";
       return {
         name,
         revenue,

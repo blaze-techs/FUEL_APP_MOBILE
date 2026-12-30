@@ -530,12 +530,12 @@ export default function FuelOffloading() {
         <>
           {/* Header */}
           <div className="card">
-            <div className="flex justify-between items-center mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
-              <h2 className="text-2xl font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
-                <Truck size={24} />
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
+              <h2 className="text-xl sm:text-2xl font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
+                <Truck size={24} className="shrink-0" />
                 Fuel Offloading Tracker
               </h2>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   onClick={() => setShowForm(true)}
                   className="btn btn-primary"

@@ -34,18 +34,29 @@ export default function DipToLitresCalculator() {
   const addPoint = () => {
     const pMm = Number(mm);
     const pL = Number(litres);
-    if (!pMm || !pL || pMm <= 0 || pL <= 0) return;
-    setPoints((prev) => [...(prev || []), { mm: pMm, litres: pL }]);
+    // 0 mm = 0 L is a valid (and the usual first) chart point.
+    if (mm.trim() === "" || litres.trim() === "") return;
+    if (!(pMm >= 0) || !(pL >= 0)) return;
+    // One litre figure per depth: re-entering a depth corrects it.
+    setPoints((prev) => [
+      ...(prev || []).filter((p) => p.mm !== pMm),
+      { mm: pMm, litres: pL },
+    ]);
     setMm("");
     setLitres("");
   };
 
-  const removePoint = (idx: number) =>
-    setPoints((prev) => (prev || []).filter((_, i) => i !== idx));
+  // By value: the list is shown sorted, so a row index is not a stored index.
+  const removePoint = (point: ChartPoint) =>
+    setPoints((prev) =>
+      (prev || []).filter(
+        (p) => p.mm !== point.mm || p.litres !== point.litres,
+      ),
+    );
 
   const lookup = useMemo(() => {
     const q = Number(query);
-    if (!q || sorted.length < 2) return null;
+    if (query.trim() === "" || !(q >= 0) || sorted.length < 2) return null;
     if (q <= sorted[0].mm) return sorted[0].litres;
     if (q >= sorted[sorted.length - 1].mm)
       return sorted[sorted.length - 1].litres;
@@ -115,7 +126,7 @@ export default function DipToLitresCalculator() {
                     {p.mm} mm → {p.litres.toLocaleString()} L
                   </span>
                   <button
-                    onClick={() => removePoint(i)}
+                    onClick={() => removePoint(p)}
                     className="text-red-500 hover:text-red-600"
                   >
                     <Trash2 size={13} />

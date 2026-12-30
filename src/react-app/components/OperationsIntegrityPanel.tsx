@@ -203,7 +203,9 @@ export default function OperationsIntegrityPanel() {
           )}
           {latestRun?.status === "pending_approval"
             ? "variance approval required"
-            : "latest close reconciled"}
+            : latestRun
+              ? "latest close reconciled"
+              : "no shift closed yet"}
         </span>
         <span className="inline-flex items-center gap-1 rounded-full border px-2 py-1">
           <RefreshCw size={13} /> {pendingSync} sync exceptions
