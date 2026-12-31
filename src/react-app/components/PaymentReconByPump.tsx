@@ -130,8 +130,7 @@ export default function PaymentReconByPump() {
               Payment Reconciliation by Pump &amp; Attendant
             </h4>
             <p className="text-xs text-gray-500">
-              Every transaction linked to its pump and attendant (Pesapal PFMS
-              reconciliation / Codelab salesman-wise day book). Computed from
+              Every transaction linked to its pump and attendant . Computed from
               POS transactions.
             </p>
           </div>

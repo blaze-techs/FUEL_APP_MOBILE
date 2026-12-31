@@ -18,7 +18,7 @@ function makeState(salesHistory: Record<string, any>, extra: any = {}) {
   return {
     salesHistory,
     companyData: { name: "Test Station", currency: "KES" },
-    deliveryTracker: { deliveries: [] },
+    deliveryData: { rows: [] },
     invoices: [],
     employees: [],
     ...extra,
@@ -143,7 +143,9 @@ describe("buildSummaryText", () => {
         },
       },
       {
-        deliveryTracker: { deliveries: [{ debt: 750 }] },
+        deliveryData: {
+          rows: [{ amount: 1000 }, { reg: "PAYMENT", amount: -250 }],
+        },
         invoices: [{ id: 1 }],
         employees: [{ id: 1 }, { id: 2 }],
       },

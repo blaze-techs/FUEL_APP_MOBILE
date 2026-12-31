@@ -11,30 +11,14 @@ import EnhancedCard from "./EnhancedCard";
 import EnhancedButton from "./EnhancedButton";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import {
+  createCloudBackup,
+  readCloudBackup,
+  restoreCloudBackup,
+} from "@/react-app/lib/cloud-backup";
 
 interface DataRecoveryProps {
   onRestore?: (data: any) => void;
-}
-
-/**
- * Splits a logical key returned by `cloudStorageService.getAll()` back into
- * `{ key, stationId }`. getAll() strips the owner suffix, leaving either the
- * bare key (`credit_accounts`) or the station-scoped form
- * (`credit_accounts__<stationId>`). Reconstructing the station scope lets an
- * import re-create the EXACT same app_kv rows (RLS + realtime unaffected).
- */
-function splitLogicalKey(logicalKey: string): {
-  key: string;
-  stationId?: string;
-} {
-  const idx = logicalKey.lastIndexOf("__");
-  if (idx > 0) {
-    const stationId = logicalKey.slice(idx + 2);
-    if (stationId && !stationId.includes("__")) {
-      return { key: logicalKey.slice(0, idx), stationId };
-    }
-  }
-  return { key: logicalKey, stationId: undefined };
 }
 
 export default function DataRecovery({ onRestore }: DataRecoveryProps) {
@@ -49,12 +33,7 @@ export default function DataRecovery({ onRestore }: DataRecoveryProps) {
       // The source of truth is the cloud app_kv store (all per-component keys
       // + the FuelContext compact blob). Exporting it makes the local backup
       // identical to the cloud one — no dead legacy localStorage keys.
-      const allData = await cloudStorageService.getAll();
-      const data = {
-        timestamp: new Date().toISOString(),
-        source: "cloud",
-        cloudData: allData,
-      };
+      const data = await createCloudBackup();
       const blob = new Blob([JSON.stringify(data, null, 2)], {
         type: "application/json",
       });
@@ -66,7 +45,7 @@ export default function DataRecovery({ onRestore }: DataRecoveryProps) {
       URL.revokeObjectURL(url);
 
       setStatus("success");
-      setMessage(`${label} (${Object.keys(allData).length} records)`);
+      setMessage(`${label} (${data.keyCount} records)`);
       setTimeout(() => setStatus("idle"), 3000);
     } catch {
       setStatus("error");
@@ -96,26 +75,15 @@ export default function DataRecovery({ onRestore }: DataRecoveryProps) {
       try {
         const data = JSON.parse(e.target?.result as string);
 
-        // Accept both the current cloud backup shape ({ cloudData: {... }})
-        // and the legacy flat shape (keys at the top level).
-        const records: Record<string, unknown> =
-          data && typeof data.cloudData === "object" && data.cloudData
-            ? data.cloudData
-            : data;
-
-        let restored = 0;
-        for (const [logicalKey, value] of Object.entries(records)) {
-          if (
-            !value ||
-            typeof value !== "object" ||
-            logicalKey === "timestamp" ||
-            logicalKey === "source"
-          ) {
-            continue;
-          }
-          const { key, stationId } = splitLogicalKey(logicalKey);
-          await cloudStorageService.set(key, value, stationId);
-          restored++;
+        const records = readCloudBackup(data);
+        if (!records) throw new Error("Not a FuelPro cloud backup");
+        const { restored, failed } = await restoreCloudBackup(records);
+        if (failed.length > 0) {
+          setStatus("error");
+          setMessage(
+            `${restored} records restored, ${failed.length} failed: ${failed.slice(0, 5).join(", ")}. Check your connection and restore again.`,
+          );
+          return;
         }
 
         if (onRestore) onRestore(data);

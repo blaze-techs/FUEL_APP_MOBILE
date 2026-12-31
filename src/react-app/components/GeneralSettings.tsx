@@ -3665,7 +3665,7 @@ function SystemTab({
     try {
       // Check Supabase
       const sbRes = await fetch(
-        "https://ojsscjwatikixlpshmub.supabase.co/rest/v1/",
+        "https://ojjscjwatikixlpshmub.supabase.co/rest/v1/",
         { method: "HEAD" },
       );
       setHealthStatus((s) => ({ ...s, supabase: sbRes.ok ? "ok" : "error" }));
@@ -3706,7 +3706,7 @@ function SystemTab({
       { label: "App Version", value: "FuelPro v3.0 (2026)", icon: Info },
       {
         label: "Backend",
-        value: "Supabase (ojsscjwatikixlpshmub)",
+        value: "Supabase (ojjscjwatikixlpshmub)",
         icon: Database,
       },
       {
@@ -4391,7 +4391,7 @@ function ApiBackendTab({
     const checks = [
       {
         name: "Supabase API",
-        url: "https://ojsscjwatikixlpshmub.supabase.co/rest/v1/",
+        url: "https://ojjscjwatikixlpshmub.supabase.co/rest/v1/",
       },
       { name: "Cloudflare Pages", url: "https://fuel-app-mobile.pages.dev/" },
       { name: "Vercel", url: "https://fuel-app-mobile.vercel.app/" },
@@ -4606,17 +4606,17 @@ function DeploymentTab({
     },
     {
       name: "Supabase Backend",
-      url: "https://ojsscjwatikixlpshmub.supabase.co/rest/v1/",
+      url: "https://ojjscjwatikixlpshmub.supabase.co/rest/v1/",
       status: "checking",
     },
     {
       name: "Supabase Storage",
-      url: "https://ojsscjwatikixlpshmub.supabase.co/storage/v1/",
+      url: "https://ojjscjwatikixlpshmub.supabase.co/storage/v1/",
       status: "checking",
     },
     {
       name: "Supabase Realtime",
-      url: "https://ojsscjwatikixlpshmub.supabase.co/realtime/v1/",
+      url: "https://ojjscjwatikixlpshmub.supabase.co/realtime/v1/",
       status: "checking",
     },
   ]);

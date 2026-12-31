@@ -10,7 +10,6 @@ import { FormEvent, useMemo, useState } from "react";
 import {
   FileSignature,
   Loader2,
-  Mail,
   Pencil,
   Plus,
   Send,
@@ -18,7 +17,11 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
-import { Agreement, useAgreements } from "@/react-app/lib/agreements-service";
+import {
+  Agreement,
+  agreementEmailLink,
+  useAgreements,
+} from "@/react-app/lib/agreements-service";
 
 function fmt(iso: string | null): string {
   if (!iso) return "—";
@@ -293,12 +296,25 @@ export default function AgreementsPanel() {
                   <button
                     onClick={async () => {
                       await sendForSignature(a.id);
-                      setToast("Agreement sent for signature.");
-                      setTimeout(() => setToast(""), 3000);
+                      if (a.clientEmail) {
+                        window.location.href = agreementEmailLink(
+                          a,
+                          currentStation?.name || "",
+                        );
+                        setToast("Email ready. Press Send in your email app.");
+                      } else {
+                        setToast(
+                          "Marked as awaiting signature. No email address is saved, so give the client a copy yourself.",
+                        );
+                      }
+                      setTimeout(() => setToast(""), 6000);
                     }}
                     className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs flex items-center gap-1.5"
                   >
-                    <Send size={12} /> Send for signature
+                    <Send size={12} />{" "}
+                    {a.clientEmail
+                      ? "Email for signature"
+                      : "Mark as awaiting signature"}
                   </button>
                 )}
                 {a.status === "sent" && (
@@ -309,15 +325,9 @@ export default function AgreementsPanel() {
                     }}
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs flex items-center gap-1.5"
                   >
-                    <FileSignature size={12} /> Sign now
+                    <FileSignature size={12} /> Record signature
                   </button>
                 )}
-                {(a.status === "draft" || a.status === "sent") &&
-                  a.clientEmail && (
-                    <span className="text-xs text-gray-400 flex items-center gap-1">
-                      <Mail size={12} /> Will notify {a.clientEmail}
-                    </span>
-                  )}
               </div>
             </div>
           ))}

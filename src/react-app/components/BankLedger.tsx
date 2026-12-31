@@ -218,9 +218,8 @@ export default function BankLedger() {
             Bank &amp; Cash Ledger
           </h4>
           <p className="text-xs text-gray-500">
-            Register cash/bank accounts and reconcile deposits (Codelab FMS
-            financial accounts). One click imports Day Book banked deposits as
-            matched entries.
+            Register cash/bank accounts and reconcile deposits. One click
+            imports Day Book banked deposits as matched entries.
           </p>
         </div>
       </div>

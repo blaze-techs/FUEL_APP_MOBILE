@@ -34,7 +34,9 @@ import {
 import {
   saveDocument,
   listDocuments,
+  getSavedFolders,
   listFolders,
+  updateSavedFolders,
   deleteDocument,
   getDocument,
   countDocuments,
@@ -182,14 +184,19 @@ export default function DocumentCenter() {
     };
     if (activeCategory !== "All") opts.category = activeCategory;
     if (searchQuery.trim()) opts.search = searchQuery.trim();
-    const [docs, flds, cnt, storage] = await Promise.all([
+    const [docs, usedFolders, savedFolders, cnt, storage] = await Promise.all([
       listDocuments(opts),
       listFolders({ stationId }),
+      getSavedFolders(stationId),
       countDocuments({ stationId }),
       getTotalStorageUsed({ stationId }),
     ]);
     setDocuments(docs);
-    setFolders(flds);
+    setFolders(
+      [...new Set([...usedFolders, ...savedFolders])].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    );
     setStats({ count: cnt, storage });
   }, [activeCategory, searchQuery, stationId]);
 
@@ -385,8 +392,6 @@ export default function DocumentCenter() {
     window.setTimeout(() => setFolderActionMsg(null), 3000);
   }, []);
 
-  // Create a new (empty) folder. It materializes as soon as a file is moved
-  // into it, but we track it client-side immediately for UX.
   const handleCreateFolder = useCallback(async () => {
     const name = newFolderName.trim();
     if (!name) {
@@ -397,12 +402,18 @@ export default function DocumentCenter() {
       flash("A folder with that name already exists");
       return;
     }
+    try {
+      await updateSavedFolders((prev) => [...prev, name], stationId);
+    } catch {
+      flash("Could not save the folder. Check your connection and try again.");
+      return;
+    }
     setFolders((prev) => [...prev, name].sort((a, b) => a.localeCompare(b)));
     setExpandedFolders((prev) => new Set(prev).add(name));
     setNewFolderName("");
     setShowNewFolder(false);
     flash(`Folder "${name}" created — upload or move files into it.`);
-  }, [flash, folders, newFolderName]);
+  }, [flash, folders, newFolderName, stationId]);
 
   const handleRenameFolder = useCallback(
     async (oldName: string) => {
@@ -417,6 +428,10 @@ export default function DocumentCenter() {
       }
       try {
         const moved = await renameFolder(oldName, name, { stationId });
+        await updateSavedFolders(
+          (prev) => [...prev.filter((f) => f !== oldName), name],
+          stationId,
+        );
         flash(`Renamed "${oldName}" → "${name}" (${moved} files moved).`);
         setRenamingFolder(null);
         setRenameValue("");
@@ -432,6 +447,10 @@ export default function DocumentCenter() {
     async (folderName: string) => {
       try {
         const moved = await deleteFolder(folderName, { stationId });
+        await updateSavedFolders(
+          (prev) => prev.filter((f) => f !== folderName),
+          stationId,
+        );
         flash(
           `Deleted folder "${folderName}" — ${moved} files moved to Unfiled.`,
         );

@@ -173,7 +173,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "sales",
     kind: "subtabbar",
     subTabs: [
-      { id: "report", label: "Report" },
+      { id: "report", label: "Monthly Report" },
       { id: "analysis", label: "Nozzle & Attendant" },
       { id: "mix", label: "Fuel Mix" },
       { id: "vehicles", label: "Vehicle Sales" },
@@ -196,7 +196,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "price-finder",
     kind: "subtabbar",
     subTabs: [
-      { id: "finder", label: "Nearby Prices", keywords: "gps locator" },
+      { id: "finder", label: "Price Finder", keywords: "gps locator" },
       { id: "auto", label: "Auto Fuel Price" },
     ],
   },
@@ -281,8 +281,8 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     kind: "buttons",
     subTabs: [
       { id: "suppliers", label: "Suppliers" },
-      { id: "orders", label: "Purchase Orders" },
-      { id: "purchases", label: "Purchases" },
+      { id: "orders", label: "Fuel Orders" },
+      { id: "purchases", label: "Shop Orders" },
       { id: "contracts", label: "Contracts", keywords: "agreement" },
       { id: "scorecard", label: "Scorecard", keywords: "performance" },
     ],

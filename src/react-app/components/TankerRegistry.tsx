@@ -89,8 +89,7 @@ export default function TankerRegistry() {
             Tanker Registry
           </h4>
           <p className="text-xs text-gray-500">
-            Delivery tankers with plates, capacity and status (Codelab tanker
-            management).
+            Delivery tankers with plates, capacity and status.
           </p>
         </div>
       </div>

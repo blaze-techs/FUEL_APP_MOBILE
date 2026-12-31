@@ -290,8 +290,9 @@ export function buildSummaryText(state: any): string {
   const total = series.reduce((s, d) => s + d.revenue, 0);
   const totalL = series.reduce((s, d) => s + d.litres, 0);
   const totalExp = series.reduce((s, d) => s + d.expenses, 0);
-  const debt = (state.deliveryTracker?.deliveries || []).reduce(
-    (s: number, d: any) => s + (Number(d.debt) || 0),
+  // What customers owe: supplies minus payments across the statement ledger.
+  const debt = (state.deliveryData?.rows || []).reduce(
+    (s: number, d: any) => s + (Number(d.amount) || 0),
     0,
   );
   const lines = [

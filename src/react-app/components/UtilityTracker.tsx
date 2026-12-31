@@ -87,8 +87,8 @@ export default function UtilityTracker() {
             Utility Consumption (Water &amp; Electricity)
           </h4>
           <p className="text-xs text-gray-500">
-            Crone remote utility monitoring — log meter readings, compute
-            consumption between first and last reading.
+            Record water and electricity meter readings to see what the station
+            uses.
           </p>
         </div>
       </div>

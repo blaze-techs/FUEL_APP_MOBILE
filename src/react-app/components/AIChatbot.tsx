@@ -59,6 +59,7 @@ import {
   exportDebtExcel,
   exportDebtTXT,
 } from "@/react-app/utils/exportUtils";
+import { isDeliverySale } from "@/react-app/lib/delivery-ledger";
 
 // Declare Speech Recognition types
 declare global {
@@ -278,12 +279,12 @@ export default function AIChatbot() {
     // DELIVERY TRACKER - All delivery data
     if (state.deliveryData.rows.length > 0) {
       const deliveries = state.deliveryData.rows;
-      const totalSupplied = deliveries.reduce(
-        (sum, d) => sum + (Number(d.amount) || 0),
-        0,
-      );
+      const totalSupplied = deliveries
+        .filter((d) => isDeliverySale(d))
+        .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+      // `debt` is a running balance: the amounts give what is owed.
       const totalDebt = deliveries.reduce(
-        (sum, d) => sum + (Number(d.debt) || 0),
+        (sum, d) => sum + (Number(d.amount) || 0),
         0,
       );
       const uniqueCustomers = [

@@ -616,7 +616,7 @@ export default function ProjectsTime() {
             Time
           </h2>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            Track client projects, budgets and billable time — Reatech360-style
+            Track client projects, budgets and billable time
           </p>
         </div>
         <div className="flex gap-2">

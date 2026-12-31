@@ -42,7 +42,6 @@ import {
   UserRound,
   BriefcaseBusiness,
   FileSignature,
-  Workflow,
   Landmark,
   SlidersHorizontal,
   Search,
@@ -76,7 +75,6 @@ const WORKSPACE_ICONS: Record<
   people: Users,
   finance: Landmark,
   business: Folder,
-  connected: Workflow,
   administration: Settings,
   utilities: Gamepad2,
 };
@@ -285,7 +283,7 @@ function TabNavigation({
                 "flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm",
                 "font-semibold whitespace-nowrap transition-all flex-shrink-0",
                 selected
-                  ? "bg-blue-600 text-white shadow-sm"
+                  ? "bg-blue-600 !text-white shadow-sm"
                   : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-white/5 hover:text-gray-900 dark:hover:text-white",
               ].join(" ")}
             >

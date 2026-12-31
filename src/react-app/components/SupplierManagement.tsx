@@ -34,6 +34,7 @@ import PurchasesSuppliers from "@/react-app/components/PurchasesSuppliers";
 import SupplierContractRegister from "@/react-app/components/SupplierContractRegister";
 import SupplierScorecard from "@/react-app/components/SupplierScorecard";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import SubTabBar from "@/react-app/components/SubTabBar";
 
 interface Supplier {
   id: string;
@@ -151,6 +152,14 @@ function loadOrders(): PurchaseOrder[] {
   }
   return [];
 }
+
+const SUPPLIER_TABS = [
+  { id: "suppliers", label: "Suppliers" },
+  { id: "contracts", label: "Contracts" },
+  { id: "scorecard", label: "Scorecard" },
+  { id: "orders", label: "Fuel Orders" },
+  { id: "purchases", label: "Shop Orders", icon: ShoppingCart },
+];
 
 export default function SupplierManagement() {
   const { currentStation } = useStations();
@@ -510,52 +519,11 @@ export default function SupplierManagement() {
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => {
-              setActiveView("suppliers");
-            }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "suppliers" ? "bg-amber-500 text-gray-900 dark:text-white shadow-lg" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"}`}
-          >
-            Suppliers
-          </button>
-          <button
-            onClick={() => {
-              setActiveView("orders");
-            }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "orders" ? "bg-amber-500 text-gray-900 dark:text-white shadow-lg" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"}`}
-          >
-            Purchase Orders
-          </button>
-          <button
-            onClick={() => {
-              setActiveView("purchases");
-            }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5 ${activeView === "purchases" ? "bg-amber-500 text-gray-900 dark:text-white shadow-lg" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"}`}
-          >
-            <ShoppingCart size={14} />
-            Purchases
-          </button>
-          <button
-            onClick={() => {
-              setActiveView("contracts");
-            }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "contracts" ? "bg-amber-500 text-gray-900 dark:text-white shadow-lg" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"}`}
-          >
-            Contracts
-          </button>
-          <button
-            onClick={() => {
-              setActiveView("scorecard");
-            }}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${activeView === "scorecard" ? "bg-amber-500 text-gray-900 dark:text-white shadow-lg" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"}`}
-          >
-            Scorecard
-          </button>
-          <button
             onClick={() => switchToTab("delivery")}
             className="px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5 bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
           >
             <Truck size={14} />
-            Deliveries
+            Fuel Statements
           </button>
           <button
             onClick={() => switchToTab("offloading")}
@@ -566,6 +534,13 @@ export default function SupplierManagement() {
           </button>
         </div>
       </div>
+
+      <SubTabBar
+        host="suppliers"
+        tabs={SUPPLIER_TABS}
+        active={activeView}
+        onChange={(id) => setActiveView(id as typeof activeView)}
+      />
 
       {activeView === "purchases" ? (
         <PurchasesSuppliers />
@@ -845,7 +820,7 @@ export default function SupplierManagement() {
             </div>
           )}
         </>
-      ) : (
+      ) : activeView === "orders" ? (
         <>
           {/* Orders view */}
           <div className="flex gap-2">
@@ -971,7 +946,7 @@ export default function SupplierManagement() {
             )}
           </div>
         </>
-      )}
+      ) : null}
 
       {/* Supplier Form Modal */}
       {showForm && (

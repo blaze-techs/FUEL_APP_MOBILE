@@ -175,7 +175,6 @@ const AdjustmentForm = ({
     { productId: string; newQuantity: number; reason: string }[]
   >([]);
   const [search, setSearch] = useState("");
-  const [selectedProduct, setSelectedProduct] = useState<any>(null);
 
   const filteredProducts = products.filter(
     (p) =>
@@ -183,19 +182,17 @@ const AdjustmentForm = ({
       p.sku?.toLowerCase().includes(search.toLowerCase()),
   );
 
-  const addAdjustment = () => {
-    if (!selectedProduct) return;
-    if (adjustments.some((a) => a.productId === selectedProduct.id)) return;
+  const addAdjustment = (product: any) => {
+    setSearch("");
+    if (adjustments.some((a) => a.productId === product.id)) return;
     setAdjustments([
       ...adjustments,
       {
-        productId: selectedProduct.id,
-        newQuantity: selectedProduct.stock_quantity || 0,
+        productId: product.id,
+        newQuantity: product.stock_quantity || 0,
         reason: "",
       },
     ]);
-    setSelectedProduct(null);
-    setSearch("");
   };
 
   const updateAdjustment = (index: number, field: string, value: any) => {
@@ -232,7 +229,7 @@ const AdjustmentForm = ({
                 {filteredProducts.slice(0, 10).map((product) => (
                   <button
                     key={product.id}
-                    onClick={() => setSelectedProduct(product)}
+                    onClick={() => addAdjustment(product)}
                     className="w-full px-4 py-3 text-left hover:bg-gray-50 dark:bg-white/5 border-b border-white/5 last:border-0"
                   >
                     <p className="text-gray-900 dark:text-white text-sm">
@@ -246,27 +243,7 @@ const AdjustmentForm = ({
               </div>
             )}
           </div>
-          <button
-            onClick={addAdjustment}
-            disabled={!selectedProduct}
-            className="px-4 py-3 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-600 text-gray-900 dark:text-white rounded-xl fp-icon-only"
-            title="Add"
-            aria-label="Add"
-          >
-            <Plus size={20} />
-          </button>
         </div>
-        {selectedProduct && (
-          <div className="mt-3 p-3 bg-amber-500/10 border border-amber-500/20 rounded-lg">
-            <p className="text-gray-900 dark:text-white text-sm">
-              Selected:{" "}
-              <span className="font-medium">{selectedProduct.name}</span>
-            </p>
-            <p className="text-gray-500 dark:text-gray-400 text-xs">
-              Current: {selectedProduct.stock_quantity || 0}
-            </p>
-          </div>
-        )}
       </div>
 
       {adjustments.length > 0 ? (
@@ -593,25 +570,22 @@ const CountForm = ({
     { productId: string; countedQuantity: number }[]
   >([]);
   const [search, setSearch] = useState("");
-  const [selectedProduct, setSelectedProduct] = useState<any>(null);
   const filteredProducts = products.filter(
     (p) =>
       p.name?.toLowerCase().includes(search.toLowerCase()) ||
       p.sku?.toLowerCase().includes(search.toLowerCase()),
   );
 
-  const addCount = () => {
-    if (!selectedProduct) return;
-    if (counts.some((c) => c.productId === selectedProduct.id)) return;
+  const addCount = (product: any) => {
+    setSearch("");
+    if (counts.some((c) => c.productId === product.id)) return;
     setCounts([
       ...counts,
       {
-        productId: selectedProduct.id,
-        countedQuantity: selectedProduct.stock_quantity || 0,
+        productId: product.id,
+        countedQuantity: product.stock_quantity || 0,
       },
     ]);
-    setSelectedProduct(null);
-    setSearch("");
   };
 
   const updateCount = (index: number, qty: number) =>
@@ -647,7 +621,7 @@ const CountForm = ({
                 {filteredProducts.slice(0, 10).map((p) => (
                   <button
                     key={p.id}
-                    onClick={() => setSelectedProduct(p)}
+                    onClick={() => addCount(p)}
                     className="w-full px-4 py-3 text-left hover:bg-gray-50 dark:bg-white/5 border-b border-white/5 last:border-0"
                   >
                     <p className="text-gray-900 dark:text-white text-sm">
@@ -661,15 +635,6 @@ const CountForm = ({
               </div>
             )}
           </div>
-          <button
-            onClick={addCount}
-            disabled={!selectedProduct}
-            className="px-4 py-3 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-600 text-gray-900 dark:text-white rounded-xl fp-icon-only"
-            title="Add"
-            aria-label="Add"
-          >
-            <Plus size={20} />
-          </button>
         </div>
       </div>
 

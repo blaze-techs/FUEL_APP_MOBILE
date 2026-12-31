@@ -116,7 +116,7 @@ export default function FeatureWorkspaceShell({
 
           {contract.subTabs?.length || related.length ? (
             <div
-              className="flex max-w-full flex-wrap gap-1"
+              className="hidden max-w-full flex-wrap gap-1 sm:flex"
               aria-label="Related modules and workflow stages"
             >
               {(contract.subTabs || []).map((subTab) => (

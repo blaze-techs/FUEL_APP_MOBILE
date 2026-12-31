@@ -46,7 +46,12 @@ export default function CustomerStatement() {
   // The station's saved invoices, so the customer's page can list what they
   // owe. FuelContext is already mounted app-wide, so this is not a new fetch.
   const invoices = useMemo(
-    () => Object.values(state.invoices || {}),
+    () =>
+      // Invoices are keyed by number and do not carry it themselves.
+      Object.entries(state.invoices || {}).map(([number, invoice]) => ({
+        number,
+        ...(invoice as object),
+      })),
     [state.invoices],
   );
 
@@ -118,8 +123,8 @@ export default function CustomerStatement() {
             Customer Statement
           </h4>
           <p className="text-xs text-gray-500">
-            Period statement for any credit account (Codelab statement
-            generation). Itemised purchases/payments with running balance.
+            Period statement for any credit account. Itemised purchases/payments
+            with running balance.
           </p>
         </div>
       </div>

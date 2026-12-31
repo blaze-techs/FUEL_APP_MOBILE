@@ -181,9 +181,8 @@ export default function TankTelemetry() {
               Telemetry Ingest (ATG / GPS telematics)
             </h3>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Client-side ingest of ATG/telematics JSON payloads — the
-              telematics vector behind tank visibility (e-telematica/karooooo
-              reverse-engineer).
+              Paste readings exported from your automatic tank gauge (JSON) to
+              update tank levels.
             </p>
           </div>
         </div>

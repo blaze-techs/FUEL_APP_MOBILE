@@ -63,6 +63,7 @@ import {
   isOperatingExpense,
 } from "@/react-app/lib/fuel-cost";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
+import { isDeliverySale } from "@/react-app/lib/delivery-ledger";
 
 type ReportType =
   | "overall"
@@ -642,10 +643,10 @@ export default function ReportsCenter() {
         .filter((exp: any) => isOperatingExpense(exp, fuelCosts))
         .reduce((sum, exp: any) => sum + (exp.amount || 0), 0);
 
-    // POS adds a row here for a customer sale ("POS" as the reg); that fuel is
-    // already in sales revenue.
+    // Only fuel supplied to customers. Payments, carried-over debt and POS
+    // sales also sit in this ledger but are not new revenue.
     const totalDeliveryRevenue = deliveryRecords
-      .filter((delivery) => delivery.reg !== "POS")
+      .filter((delivery) => isDeliverySale(delivery))
       .reduce((sum, delivery) => sum + (delivery.amount || 0), 0);
     const totalOffloadingCosts = offloadingRecords.reduce(
       (sum, offload) => sum + (offload.totalAmount || 0),

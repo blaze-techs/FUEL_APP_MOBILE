@@ -121,8 +121,8 @@ export default function StockValuationReport({
               Stock Valuation (Purchase vs Sale Rate)
             </h4>
             <p className="text-xs text-gray-500">
-              Closing stock valued at cost and selling rates (Codelab dual-rate
-              stock report). Computed live from products.
+              Closing stock valued at cost and selling rates. Computed live from
+              products.
             </p>
           </div>
         </div>

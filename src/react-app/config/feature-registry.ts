@@ -165,7 +165,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "delivery",
-    "stock-supply",
+    "sales-payments",
     "Reconcile supplier deliveries",
     "Review delivery",
     "transaction",
@@ -189,7 +189,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "price-finder",
-    "stock-supply",
+    "forecourt",
     "Reference current fuel pricing",
     "Find price",
     "station",
@@ -414,7 +414,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "news",
-    "business",
+    "utilities",
     "Manage station news and media",
     "Publish update",
     "content",
@@ -428,7 +428,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "integration",
-    "connected",
+    "administration",
     "Connect external services",
     "Test integration",
     "system",
@@ -440,7 +440,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "automation",
-    "connected",
+    "administration",
     "Manage scheduled and event automations",
     "Review automations",
     "system",
@@ -452,7 +452,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "terminal",
-    "connected",
+    "forecourt",
     "Manage station terminal sessions",
     "Open terminal session",
     "system",
@@ -465,7 +465,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "fueltypes",
-    "administration",
+    "forecourt",
     "Configure fuel products and pricing rules",
     "Manage fuel type",
     "station",

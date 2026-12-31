@@ -17410,3 +17410,12 @@ and `sw.js` `CACHE_VERSION` both carry the sha.
 
 PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 (`_redirects`) merged, #104 (version stamp) merged.
+
+## 2026-12-31: customer records, full form test, faults fixed
+
+- **Customer records**: `lib/customer-records.ts` builds them, `customer-record-files.ts` makes PDF/CSV/print, `CustomerRecordsList.tsx` shows them in Credit > Customer Portal and on the customer's own page. Links are snapshots; "Update page" republishes the same link. Records matched by name are withheld when two accounts share that name.
+- **Row ids** are `<key>__<owner>` or `<key>__<owner>__<station>`. `getAll()` returns `<key>` or `<key>__<station>`; split names with `parseBackupKey` (`lib/stored-key.ts`). Backup, restore and erase all go through `lib/cloud-backup.ts`.
+- **Automation**: `initAutomationEngine` runs on every session refresh, so built-in reactions must be registered through `react(...)`, never `on(...)`.
+- **Ledger**: use `isDeliverySale(row)` for delivery revenue. `debt` is a running balance; never sum it.
+- **Tabs**: `config/navigation-config.ts` owns workspaces, `config/subtab-groups.ts` owns headings. Use `SubTabBar`, not hand-made button rows.
+- **On-screen text** must not name products we studied or claim an action that did not happen (agreements open an email draft; the pump board is only a status board).

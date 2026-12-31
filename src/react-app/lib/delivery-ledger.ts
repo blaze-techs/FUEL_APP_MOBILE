@@ -43,3 +43,25 @@ export function markPosSalesPaid(data: DeliveryData): DeliveryData {
     ),
   });
 }
+
+/**
+ * True for fuel supplied to the customer. The ledger also holds payments
+ * (negative), debt carried from an earlier period, and POS sales that are
+ * already counted by the pump meters.
+ */
+export function isDeliverySale(row: {
+  reg?: unknown;
+  amount?: unknown;
+}): boolean {
+  const reg = String(row.reg ?? "")
+    .trim()
+    .toUpperCase();
+  return (
+    ![
+      "PAYMENT",
+      "CARRIED OVER DEBT",
+      POS_REG,
+      POS_PAID_REG.toUpperCase(),
+    ].includes(reg) && Number(row.amount) > 0
+  );
+}

@@ -40,6 +40,7 @@ import {
   type CustomerPortalDocument,
 } from "@/react-app/lib/customer-portal-service";
 import { SUPPORT_EMAIL } from "@/react-app/config/support-contact";
+import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
 
 type LoadState = "loading" | "missing" | "ready";
 
@@ -305,6 +306,18 @@ export default function CustomerAccount() {
           </section>
         )}
 
+        {(doc.records || []).length > 0 && (
+          <CustomerRecordsList
+            records={doc.records || []}
+            party={{
+              stationName: doc.stationName || "Station",
+              customerName: doc.customerName,
+              currencySymbol: doc.currencySymbol,
+              asAt: doc.asAt,
+            }}
+          />
+        )}
+
         {/* Invoices — which ones are outstanding, and for how much. */}
         {doc.invoices.length > 0 && (
           <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5">
@@ -452,7 +465,7 @@ export default function CustomerAccount() {
               {doc.stationPhone && (
                 <a
                   href={`tel:${doc.stationPhone.replace(/[^\d+]/g, "")}`}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-emerald-600 text-white text-sm"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-emerald-700 !text-white text-sm"
                   aria-label="Call the station"
                 >
                   <Phone className="w-4 h-4" /> Call station

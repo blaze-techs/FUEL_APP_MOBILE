@@ -24,8 +24,11 @@ import {
 } from "@/react-app/lib/connectivity";
 import { clearScopedLocalForOwner } from "@/react-app/lib/scoped-local-storage";
 import { withRetry } from "@/react-app/lib/retry";
+import { joinStoredKey, parseRowId } from "./stored-key";
 
 const COLLECTION = "fuel_data";
+/** Rows per request in getAll(); must not exceed the API's own limit. */
+const GET_ALL_PAGE = 500;
 const CACHE_PREFIX = "fuelpro_cloud_";
 
 type Json =
@@ -1445,32 +1448,34 @@ class CloudStorageService {
 
   /**
    * Get all cloud rows for the current user (optionally filtered by collection
-   * prefix on the key). Returns a { key: value } map.
+   * prefix on the key). Returns a map of `<key>` or `<key>__<stationId>` to
+   * value; split the names with `parseBackupKey`.
    */
   async getAll<T = Json>(prefix?: string): Promise<Record<string, T>> {
     const ownerId = await currentUserId();
     if (!ownerId) return {};
 
-    const suffix = `__${ownerId}`;
     try {
       const client = getSupabaseClient();
-      // Only rows owned by this user (RLS also enforces this). The prefix is
-      // matched against the logical key, so scope it to the user's rows.
-      let query = client
-        .from("app_kv")
-        .select("id, data")
-        .eq("owner_id", ownerId);
-      if (prefix) query = query.like("id", `${prefix}%`);
-      const { data, error } = await query;
-      if (error) throw error;
-
       const out: Record<string, T> = {};
-      for (const row of data ?? []) {
-        // Strip the user-scope suffix to recover the logical key callers use.
-        const logicalKey = row.id.endsWith(suffix)
-          ? row.id.slice(0, -suffix.length)
-          : row.id;
-        out[logicalKey] = decodeRow<T>(row.data) as T;
+      // The API returns at most 1,000 rows per request, so page until a short
+      // page: a single request silently cut large accounts' backups off.
+      for (let from = 0; ; from += GET_ALL_PAGE) {
+        // Only rows owned by this user (RLS also enforces this).
+        let query = client
+          .from("app_kv")
+          .select("id, data")
+          .eq("owner_id", ownerId);
+        if (prefix) query = query.like("id", `${prefix}%`);
+        const { data, error } = await query
+          .order("id", { ascending: true })
+          .range(from, from + GET_ALL_PAGE - 1);
+        if (error) throw error;
+        for (const row of data ?? [])
+          out[joinStoredKey(parseRowId(row.id, ownerId))] = decodeRow<T>(
+            row.data,
+          ) as T;
+        if ((data?.length ?? 0) < GET_ALL_PAGE) break;
       }
       return out;
     } catch (err) {

@@ -141,8 +141,8 @@ export default function GeneratorFuelTracker() {
               Generator / Power Fuel Tracker
             </h3>
             <p className="text-xs text-gray-500">
-              Backup generator unit registry + fuel stock (pergamongroup
-              reverse-engineer). Runtime burns ~0.8 L/h.
+              Backup generators, their fuel and running hours. Assumes about 0.8
+              litres an hour.
             </p>
           </div>
         </div>
