@@ -28,14 +28,14 @@ is only an optional backup target in `lib/cloudStorage.ts`.
 
 ## Faults listed here in July 2026
 
-| Listed fault                 | State on 2026-12-31                                                                                                                 |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 61 TypeScript errors         | None left                                                                                                                           |
-| 46 npm vulnerabilities       | 18 left, none critical, all in build tools except two moderate ones in the desktop updater                                          |
-| "Rotate exposed API keys"    | No real key found in the code or its git history, only placeholders. Keys once shared elsewhere must still be replaced by the owner |
-| Vercel environment variables | Set by the owner in Vercel. The photo reader needs `GEMINI_API_KEY`                                                                 |
-| CI/CD pipeline               | In place: checks on every pull request, deploy and exact-version check after a merge                                                |
-| Automated tests              | In place: Vitest and Playwright                                                                                                     |
+| Listed fault                 | State on 2026-12-31                                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 61 TypeScript errors         | None left                                                                                                                                                                             |
+| 46 npm vulnerabilities       | 18 left, none critical, all in build tools except two moderate ones in the desktop updater                                                                                            |
+| "Rotate exposed API keys"    | A Railway token was published in the git history in June 2026 and must be deleted in Railway. No other known key was found there. Keys shared in chats or files must also be replaced |
+| Vercel environment variables | Set by the owner in Vercel. The photo reader needs `GEMINI_API_KEY`                                                                                                                   |
+| CI/CD pipeline               | In place: checks on every pull request, deploy and exact-version check after a merge                                                                                                  |
+| Automated tests              | In place: Vitest and Playwright                                                                                                                                                       |
 
 ## ⚠ Wrapper Freshness / Update Guarantee (non-negotiable)
 

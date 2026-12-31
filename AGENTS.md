@@ -17445,3 +17445,4 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Continuity**: use `lastReadShift()` / `stationNozzles()`, never "one shift back": a skipped shift must not lose the openings or a nozzle. `totalsOnly` entries come from a pasted monthly table and have no readings.
 - **`openShift()`** in FuelContext loads a saved shift; it used to keep the previous shift's pumps on screen, and Save wrote them over it.
 - **This repository is public.** Chat exports and notebook photos contain staff names, pay and real sales. Use invented names and figures in tests, commits and pull requests.
+- **Photo reader backups**: `_lib/vision-fallback.ts` reads the same page with OpenRouter, Anthropic, OpenAI or Qwen when Gemini has no key or fails. Error text lists the service and HTTP status, never a key.

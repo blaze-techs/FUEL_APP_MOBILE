@@ -1,3 +1,8 @@
+import {
+  VISION_KEYS,
+  readWithOtherServices,
+  visionServices,
+} from "../src/server/vercel-api/_lib/vision-fallback.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 // Vercel's Node runtime exposes a standard ServerResponse. Use it directly
@@ -343,22 +348,14 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     );
   const apiKey =
     process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || "";
-  if (!apiKey)
-    return json(
-      res,
-      503,
-      {
-        success: false,
-        error:
-          "Gemini is not configured on the server. Set GEMINI_API_KEY in Vercel/Cloudflare secrets.",
-      },
-      origin,
-    );
   const body =
     req.body && typeof req.body === "object"
       ? (req.body as Record<string, unknown>)
       : {};
   const requestedModel = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+  const noKey = `The photo reader is not configured. Set one of these in Vercel: ${VISION_KEYS.join(", ")}.`;
+  if (!apiKey && (Array.isArray(body.contents) || !visionServices().length))
+    return json(res, 503, { success: false, error: noKey }, origin);
   if (Array.isArray(body.contents)) {
     const generationConfig = {
       ...(body.generationConfig && typeof body.generationConfig === "object"
@@ -495,6 +492,27 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         }),
       },
     );
+  /** Another service's reading, or the reason there is none. */
+  const others = async (reason: string) => {
+    const { result, failures } = await readWithOtherServices({
+      mimeType,
+      data,
+      prompt: text,
+      schema,
+    });
+    if (result)
+      return json(res, 200, { success: true, task, ...result }, origin);
+    return json(
+      res,
+      502,
+      {
+        success: false,
+        error: [reason, ...failures].filter(Boolean).join("; "),
+      },
+      origin,
+    );
+  };
+  if (!apiKey) return others("");
   try {
     // Try the configured model, then known-good fallbacks. Any model/config
     // rejection (404 unknown model, 400 unsupported thinking/schema option, 429
@@ -530,42 +548,18 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     }
     if (!upstream) throw new Error("No Gemini model available.");
     const raw = await upstream.text();
-    if (!upstream.ok)
-      return json(
-        res,
-        502,
-        {
-          success: false,
-          error: `Gemini upstream ${upstream.status}`,
-          detail: raw.slice(0, 1200),
-        },
-        origin,
-      );
+    if (!upstream.ok) return others(`Gemini upstream ${upstream.status}`);
     const response = JSON.parse(raw);
     const output =
       response.candidates?.[0]?.content?.parts
         ?.map((p: { text?: string }) => p.text || "")
         .join("") || "";
-    if (!output)
-      return json(
-        res,
-        502,
-        { success: false, error: "Gemini returned no structured OCR result." },
-        origin,
-      );
+    if (!output) return others("Gemini returned no structured OCR result.");
     let extracted: unknown;
     try {
       extracted = JSON.parse(output);
     } catch {
-      return json(
-        res,
-        502,
-        {
-          success: false,
-          error: "Gemini returned invalid structured OCR JSON.",
-        },
-        origin,
-      );
+      return others("Gemini returned invalid structured OCR JSON.");
     }
     return json(
       res,
@@ -574,14 +568,6 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       origin,
     );
   } catch (error) {
-    return json(
-      res,
-      502,
-      {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      },
-      origin,
-    );
+    return others(error instanceof Error ? error.message : String(error));
   }
 }

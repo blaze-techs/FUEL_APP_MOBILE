@@ -389,7 +389,7 @@ export default function ShiftCloser({
       const text = e instanceof Error ? e.message : String(e);
       setError(
         /not configured/i.test(text)
-          ? "The photo reader has no Gemini key. Add GEMINI_API_KEY in Vercel, or type the readings below."
+          ? "The photo reader has no key yet. Add GEMINI_API_KEY in Vercel and redeploy (OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY or QWEN_API_KEY also work), or type the readings below."
           : `${text} You can also type the figures below.`,
       );
     } finally {
