@@ -6,7 +6,10 @@ import {
   draftFromRecord,
   emptyDraft,
   isFinalised,
+  addNozzle,
+  completeReading,
   mergeRead,
+  placeBlocks,
   monthReport,
   shiftRecord,
   skippedShifts,
@@ -25,6 +28,7 @@ import {
 import {
   applyMessage,
   nozzlesFromText,
+  nozzlesToStart,
   parseExpense,
   parseMonthTable,
   parseShiftName,
@@ -192,12 +196,16 @@ describe("the 30 December page", () => {
       "- _Reading movement 46.20 / 0.20 L not included in total_",
       "- _Petrol Total - 77,800.02 Ksh - 336.32 Litres_",
       "- _Grand Total - 124,000.02 Ksh - 536.32 Litres_",
-      "Previous - 29th Night Closing:",
-      "- _Petrol - 8,400 - 8,100 = *300.00*_",
-      "- _Diesel - Pump 200.00 - Dip 150.00 = *+50.00 ⚠️*_",
+      "- Previous 29th Night: Petrol *8,400*, Diesel *7,300*",
+      "- Current 30th Day: Petrol *8,100*, Diesel *7,150*",
+      "- _Dipstick Sold: Petrol *300.00 L*, Diesel *150.00 L*_",
+      "- _Pump vs Dip: Petrol 336.32 - 300.00 = *+36.32 ⚠️*, Diesel 200.00 - 150.00 = *+50.00 ⚠️*_",
+      "*December 2026 — Monthly Fuel Sales Report*",
+      "30 Day | 77,800.02 | 46,200.00 | 124,000.02 | 336.32 | 200.00",
+      "- *Missing shifts up to 30 Day: 01 Day to 29 Night*",
+      "- *Pending: 30 Night*",
       "_Continuity Forward, 30th Night Bottom should equal these 30th Day Tops:_",
       "- No.7: 190,880,640.90 - 1,240,505.60",
-      "*December 2026 Monthly Update, 01 to 30 Day*",
       "30 Day closed ✅",
     ])
       expect(text.split("\n")).toContain(line);
@@ -231,6 +239,90 @@ describe("the 30 December page", () => {
     expect(nozzleFormat(r)).toContain(
       "*No.2 - DIESEL*\n- Top - 148,376,700.10 - 911,620.15",
     );
+  });
+});
+
+describe("a page photographed with its edge cut off", () => {
+  // First digits missing: 1|33…, 6|1… with a zero after it, 1|48….
+  const cut = () =>
+    read({
+      nozzles: [
+        [33069700.4, 870199.62, 33050200.4, 870115.3, 19500.02],
+        [1262410.25, 402370.4, 1204110.25, 402118.4, 58300],
+        [48376700.1, 911620.15, 48330500.1, 911420.15, 46200],
+      ].map(([a, b, c, d, e]) => ({
+        top_money: a,
+        top_litres: b,
+        bottom_money: c,
+        bottom_litres: d,
+        written_sales: e,
+        uncertain: ["top_money"],
+      })),
+    });
+  it("completes the readings from the last shift and says so", () => {
+    const { draft } = draftFromPages("2026-12-30", "Day", nozzles(), [cut()]);
+    expect(draft.unplaced).toEqual([]);
+    const r = close(draft);
+    expect(r.ksh).toBe(124000.02);
+    expect(r.nozzles[0].topKsh).toBe(61262410.25);
+    expect(r.nozzles[1].topKsh).toBe(148376700.1);
+    expect(r.nozzles[3].bottomKsh).toBe(133050200.4);
+    expect(draft.nozzles[0].uncertain).toEqual([]);
+    expect(r.flags.filter((f) => /cut off/.test(f.text))).toHaveLength(3);
+    expect(r.canFinalise).toBe(true);
+  });
+  it("is not fooled when the cut leaves less shillings than litres", () => {
+    // 60,204,110.25 read as 204,110.25, below its litres.
+    const n = [{ ...nozzles()[0], lastKsh: 60154110.25, lastL: 402154.2 }];
+    const { lines } = placeBlocks(n, [
+      {
+        number: null,
+        fuel: null,
+        topKsh: 204110.25,
+        topL: 402370.4,
+        bottomKsh: 154110.25,
+        bottomL: 402154.2,
+        writtenKsh: 50000,
+        writtenL: null,
+      },
+    ]);
+    expect(lines[0]).toMatchObject({
+      topKsh: 60204110.25,
+      topL: 402370.4,
+      bottomKsh: 60154110.25,
+    });
+  });
+  it("never invents digits for a reading that fits nothing", () => {
+    expect(completeReading(1012345.67, 61204110.25)).toBe(1012345.67);
+    expect(completeReading(9204110.25, 61204110.25)).toBe(9204110.25);
+    expect(completeReading(null, 61204110.25)).toBeNull();
+  });
+  it("reads the page typed as it stands, with spaces and no nozzle numbers", () => {
+    const { draft, ignored } = applyMessage(
+      emptyDraft("2026-12-30", "Day", nozzles()),
+      [
+        "33 069 700.40 - 870199.62",
+        "33 050 200.40 - 870115.30",
+        "19,500.02",
+        "61 262 410.25 - 402370.40",
+        "61 204 110.25 - 402118.40",
+        "58,300",
+        "48 376 700.10 - 911620.15",
+        "48 330 500.10 - 911420.15",
+        "46,200",
+        "Total sales = 124,000.02",
+        "Expenses",
+        "- Lunch - 200",
+        "- Till - 50,000 + 3500",
+        "- Cash - 70,300",
+      ].join("\n"),
+    );
+    expect(ignored).toEqual([]);
+    const r = close(draft);
+    expect(r.ksh).toBe(124000.02);
+    expect(draft.tills).toEqual([50000, 3500]);
+    expect(r.cashDiff).toBe(-0.02);
+    expect(draft.expenses).toEqual([{ name: "Lunch", amount: 200 }]);
   });
 });
 
@@ -612,7 +704,7 @@ describe("a report pasted from WhatsApp", () => {
     expect(r.dips[0].closing).toBe(8100);
     expect(r.byFuel.diesel.ksh).toBe(46200);
     expect(r.nozzles[4].status).toBe("reading_only");
-    expect(r.nozzles[3]).toMatchObject({ topKsh: 133069700.4, ksh: 19500 });
+    expect(r.nozzles[3]).toMatchObject({ topKsh: 133069700.4, ksh: 19500.02 });
   });
   it("takes a correct reading after an earlier one was misread", () => {
     const list = nozzles().map((n) =>
@@ -626,6 +718,31 @@ describe("a report pasted from WhatsApp", () => {
       topKsh: 133069700.4,
       topL: 870199.62,
     });
+  });
+  it("starts an empty app from the shift itself, without false warnings", () => {
+    const none = nozzlesToStart(text, KEY).reduce(
+      addNozzle,
+      emptyDraft("2026-12-30", "Day", []),
+    );
+    const { draft, ignored } = applyMessage(none, text);
+    expect(ignored).toEqual([]);
+    const r = close(draft, {});
+    expect(r.nozzles).toHaveLength(7);
+    expect(r.byFuel.petrol).toEqual({ ksh: 77800.02, litres: 336.32 });
+    expect(r.dips.map((d) => [d.previous, d.sold])).toEqual([
+      [8400, 300],
+      [7300, 150],
+    ]);
+    expect(
+      r.flags.filter((f) => f.level === "error" || /Bottom/.test(f.text)),
+    ).toEqual([]);
+  });
+  it("does not count a till sum and its parts twice", () => {
+    const till = (line: string) => applyMessage(page30(), line).draft.tills;
+    expect(till("Till - *62,000.00* _(58,500 + 3,500)_")).toEqual([
+      58500, 3500,
+    ]);
+    expect(till("Till - 58,500 + 3,500 = 62,000")).toEqual([58500, 3500]);
   });
   it("reads the older layout with remarks after the readings", () => {
     const { draft } = applyMessage(

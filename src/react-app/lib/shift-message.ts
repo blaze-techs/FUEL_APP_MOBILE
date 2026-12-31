@@ -12,6 +12,7 @@
 import {
   fmt,
   nozzleNumber,
+  placeBlocks,
   plainNumber,
   r2,
   readFuel,
@@ -21,6 +22,7 @@ import {
   type Nozzle,
   type NozzleLine,
   type PastedRow,
+  type ReadBlock,
   type ShiftDraft,
 } from "@/react-app/lib/shift-close";
 
@@ -209,6 +211,34 @@ export function nozzlesFromText(text: string): Nozzle[] {
   return out.filter((n) => n.lastKsh !== null).sort((a, b) => a.no - b.no);
 }
 
+/**
+ * The nozzles of a pasted report, to begin `target` with. When the report IS
+ * that shift, its Bottoms are the previous Tops.
+ */
+export function nozzlesToStart(text: string, target: string): Nozzle[] {
+  const list = nozzlesFromText(text);
+  if (list[0]?.lastKey !== target) return list;
+  const bottoms = nozzlesFromText(
+    text.replace(/\btop\b/gi, "-").replace(/\bbottom\b/gi, "Top"),
+  );
+  return list.map((n) => {
+    const b = bottoms.find((x) => x.id === n.id);
+    return {
+      ...n,
+      lastKsh: b?.lastKsh ?? null,
+      lastL: b?.lastL ?? null,
+      lastKey: null,
+    };
+  });
+}
+
+/** "133 069 700.40" is one number, the way it is written by hand. */
+const joinGroups = (line: string) =>
+  line.replace(
+    /(?<![\d.,])\d{1,3}(?: \d{3})+\.\d+|(?<![\d.,])\d{1,3}(?: \d{3}){2,}(?![\d.])/g,
+    (m) => m.replace(/ /g, ""),
+  );
+
 /** Apply a typed message to a draft. Everything is recalculated afterwards. */
 export function applyMessage(input: ShiftDraft, text: string): MessageResult {
   const draft: ShiftDraft = {
@@ -225,6 +255,10 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
   // A pasted report repeats its figures further down in sums and checks. From
   // its nozzle list on, only the readings are taken.
   let report = false;
+  let summary = false;
+  // The page typed as it stands: "33 069 700.40 - 870199.62", without saying
+  // which nozzle it is.
+  const typed: ReadBlock[] = [];
 
   const setDip = (fuel: string, litres: number, delivered: boolean) => {
     const d = (draft.dips[fuel] ??= { closing: null, delivered: 0 });
@@ -290,12 +324,27 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
         .replace(/\s+/g, " ")
         .trim(),
     )
-    .map((l) => l.replace(/^[-•]\s*/, ""))
+    .map((l) => joinGroups(l.replace(/^[-•]\s*/, "")))
     .filter(Boolean);
   const priced = /\bprice/i.test(text);
 
   for (const line of lines) {
-    if (/^totals$/i.test(line)) break;
+    if (/^totals$/i.test(line)) summary = true;
+    if (summary) {
+      // "Previous 30th Night: Petrol 8,400, Diesel 7,300"
+      if (/^previous\b/i.test(line))
+        for (const m of line.matchAll(
+          /(petrol|diesel)\W*([\d,]+(?:\.\d+)?)/gi,
+        )) {
+          const litres = Number(m[2].replace(/,/g, ""));
+          if (litres > 0)
+            (draft.dips[m[1].toLowerCase()] ??= {
+              closing: null,
+              delivered: 0,
+            }).opening = litres;
+        }
+      continue;
+    }
     if (/^-{3,}$|^cash check|\bnozzles\b/i.test(line)) report = true;
     if (parseShiftName(line) || !/[a-z0-9]/i.test(line)) continue;
     const label = line.replace(/[:=].*$/, "");
@@ -338,11 +387,65 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
       }
     }
 
+    if (nozzle && /^not listed in photo/i.test(line)) {
+      if (nozzle.topKsh !== null && nozzle.topKsh === nozzle.lastKsh)
+        Object.assign(nozzle, {
+          topKsh: null,
+          topL: null,
+          bottomKsh: null,
+          bottomL: null,
+        });
+      continue;
+    }
     if (nozzle && /not included in|\bnot counted\b/i.test(line)) {
       nozzle.countMovement = false;
       continue;
     }
+    // The report's own sales check its readings.
+    const sold = /^(ksh sales|litres)\b[^\d]*([\d,]+(?:\.\d+)?)$/i.exec(line);
+    if (nozzle && sold) {
+      const x = Number(sold[2].replace(/,/g, ""));
+      if (x > 0) nozzle[/^k/i.test(sold[1]) ? "writtenKsh" : "writtenL"] = x;
+      continue;
+    }
     if (report) continue;
+
+    const two = /^([\d,.]+)\s*[-–—]\s*([\d,.]+)$/.exec(line);
+    if (two && all(line).length === 2) {
+      const [a, b] = all(line).map(Math.abs);
+      const open = typed[typed.length - 1];
+      // The second line of a pair is the same meter a little earlier.
+      if (
+        open &&
+        open.bottomKsh === null &&
+        open.writtenKsh === null &&
+        Math.abs(open.topL! - b) / open.topL! < 0.02
+      ) {
+        open.bottomKsh = a;
+        open.bottomL = b;
+      } else
+        typed.push({
+          number: null,
+          fuel: null,
+          topKsh: a,
+          topL: b,
+          bottomKsh: null,
+          bottomL: null,
+          writtenKsh: null,
+          writtenL: null,
+        });
+      continue;
+    }
+    const waiting = typed[typed.length - 1];
+    if (
+      waiting &&
+      waiting.writtenKsh === null &&
+      v !== null &&
+      /^=?>?\s*[\d,.]+$/.test(line)
+    ) {
+      waiting.writtenKsh = v;
+      continue;
+    }
 
     if (v === null) {
       if (!NOT_EXPENSE.test(line) && !/^(petrol|diesel)\b/i.test(line))
@@ -371,7 +474,11 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
       continue;
     }
     if (/^till\b/i.test(line)) {
-      const values = all(line.split("=")[0].replace(/^till\W*/i, ""));
+      let values = all(line.split("=")[0].replace(/^till\W*/i, ""));
+      // "62,000.00 (58,500 + 3,500)": the sum, then its parts.
+      const partsSum = values.slice(1).reduce((x, y) => x + y, 0);
+      if (values.length > 2 && Math.abs(values[0] - partsSum) < 0.01)
+        values = values.slice(1);
       draft.tills = values.length > 1 && line.includes("+") ? values : [v];
       applied.push(`Till ${draft.tills.map(plainNumber).join(" + ")}`);
       continue;
@@ -418,6 +525,20 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
     if (same >= 0) draft.expenses[same] = expense;
     else draft.expenses.push(expense);
     applied.push(`${expense.name} ${plainNumber(expense.amount ?? 0)}`);
+  }
+  if (typed.length) {
+    const { lines: placed, unplaced } = placeBlocks(draft.nozzles, typed);
+    for (const n of placed) {
+      if (n.topKsh === null && n.topL === null) continue;
+      const i = draft.nozzles.findIndex((x) => x.id === n.id);
+      draft.nozzles[i] = {
+        ...n,
+        testL: draft.nozzles[i].testL,
+        countMovement: draft.nozzles[i].countMovement,
+      };
+      applied.push(`No.${n.no} ${fmt(n.topKsh ?? 0)}`);
+    }
+    draft.unplaced = [...draft.unplaced, ...unplaced];
   }
   return { draft, applied, ignored };
 }

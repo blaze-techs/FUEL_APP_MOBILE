@@ -255,6 +255,11 @@ export default function SalesTracking() {
   /** Shift picked in History, to open in Close Shift. */
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
+  /** From the page: its total and the cash counted. Null when not written. */
+  const [counted, setCounted] = useState<{
+    total: number | null;
+    cash: number | null;
+  }>({ total: null, cash: null });
   const [scanStep, setScanStep] = useState<ScanStep>("idle");
   const [scanProgress, setScanProgress] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResultData | null>(null);
@@ -1633,10 +1638,15 @@ export default function SalesTracking() {
     return { needsReview: pumpsNeedingReview > 0 };
   };
 
-  const showTillOf = (date: string, shift: string) =>
-    setTillBreakdown(
-      state.salesHistory?.[`${date}_${shift}`]?.tillBreakdown || [],
-    );
+  /** The page's own figures of a saved shift, kept outside the shared state. */
+  const showTillOf = (date: string, shift: string) => {
+    const saved = state.salesHistory?.[`${date}_${shift}`];
+    setTillBreakdown(saved?.tillBreakdown || []);
+    setCounted({
+      total: saved?.shiftClose?.totalSales ?? saved?.writtenTotal ?? null,
+      cash: saved?.shiftClose?.cash ?? saved?.cashCounted ?? null,
+    });
+  };
 
   const pumpsForType = (type: CanonicalFuelType): typeof state.pmsPumps => {
     if (type === "petrol") return state.pmsPumps;
@@ -1859,6 +1869,7 @@ export default function SalesTracking() {
       dispatch({ type: "SET_EXPENSES", payload: [] });
       dispatch({ type: "SET_TILL_PAYMENT", payload: 0 });
       setTillBreakdown([]);
+      setCounted({ total: null, cash: null });
       // Keep the station's configured prices — do NOT reset to hardcoded
       // Kenya base prices (that would silently overwrite a user's custom
       // per-litre price on every "Clear" click and confuse cross-device
@@ -1939,6 +1950,8 @@ export default function SalesTracking() {
       expenses: [...state.expenses],
       tillPayment: state.tillPayment,
       tillBreakdown: [...tillBreakdown],
+      writtenTotal: counted.total,
+      cashCounted: counted.cash,
       pmsPrice: state.pmsPrice,
       agoPrice: state.agoPrice,
       pmsTankOpening: state.pmsTankOpening,
@@ -2015,11 +2028,7 @@ export default function SalesTracking() {
       });
     dispatch({ type: "SET_EXPENSES", payload: data.expenses || [] });
     dispatch({ type: "SET_TILL_PAYMENT", payload: data.tillPayment || 0 });
-    setTillBreakdown(
-      Array.isArray((data as any).tillBreakdown)
-        ? (data as any).tillBreakdown
-        : [],
-    );
+    showTillOf(data.date, data.shift);
     dispatch({
       type: "SET_PRICES",
       payload: {
@@ -2246,6 +2255,8 @@ export default function SalesTracking() {
             expenses: state.expenses,
             tillPayment: state.tillPayment,
             tillBreakdown,
+            writtenTotal: counted.total,
+            cashCounted: counted.cash,
             pmsTankClosing: state.pmsTankClosing,
             agoTankClosing: state.agoTankClosing,
             fuelTankValuesByType: state.fuelTankValuesByType,
@@ -2269,6 +2280,7 @@ export default function SalesTracking() {
     state.fuelTankValuesByType,
     state.salesHistory,
     tillBreakdown,
+    counted,
   ]);
 
   const scannedCashProjection = editableResult
@@ -4043,7 +4055,7 @@ export default function SalesTracking() {
                   </h4>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="form-group">
-                      <label>Opening Meter (L)</label>
+                      <label>Opening dipstick (L)</label>
                       <input
                         type="number"
                         value={tankVal.opening ?? ""}
@@ -4059,7 +4071,7 @@ export default function SalesTracking() {
                             tankVal.closing,
                           )
                         }
-                        step="0.1"
+                        step="0.01"
                         placeholder="0"
                         className={
                           continuityLocked
@@ -4069,7 +4081,7 @@ export default function SalesTracking() {
                       />
                     </div>
                     <div className="form-group">
-                      <label>Closing Meter (L)</label>
+                      <label>Closing dipstick (L)</label>
                       <input
                         type="number"
                         value={tankVal.closing ?? ""}
@@ -4079,7 +4091,7 @@ export default function SalesTracking() {
                             parseInputNumber(e.target.value) ?? 0,
                           )
                         }
-                        step="0.1"
+                        step="0.01"
                         placeholder="0"
                       />
                     </div>
@@ -4113,7 +4125,7 @@ export default function SalesTracking() {
                           parseInputNumber(e.target.value) ?? 0,
                         )
                       }
-                      step="0.1"
+                      step="0.01"
                     />
                   </div>
                 );
@@ -4185,7 +4197,7 @@ export default function SalesTracking() {
                                   parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
-                              step="0.1"
+                              step="0.01"
                               className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
                             />
                           </td>
@@ -4201,7 +4213,7 @@ export default function SalesTracking() {
                                   parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
-                              step="0.1"
+                              step="0.01"
                               className="w-full bg-transparent border-none outline-none"
                             />
                           </td>
@@ -4223,7 +4235,7 @@ export default function SalesTracking() {
                                   parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
-                              step="0.1"
+                              step="0.01"
                               className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
                             />
                           </td>
@@ -4239,7 +4251,7 @@ export default function SalesTracking() {
                                   parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
-                              step="0.1"
+                              step="0.01"
                               className="w-full bg-transparent border-none outline-none"
                             />
                           </td>
@@ -4302,7 +4314,7 @@ export default function SalesTracking() {
                           onChange={(e) =>
                             updateExpense(index, "amount", e.target.value)
                           }
-                          step="0.1"
+                          step="0.01"
                           className="w-full bg-transparent border-none outline-none"
                         />
                       </td>
@@ -4370,6 +4382,48 @@ export default function SalesTracking() {
             >
               + Add another Till
             </button>
+          </div>
+
+          {/* The page's own figures, to check the readings and the cash */}
+          <div className="mb-6" data-section="cash-check">
+            <h3 className="mb-3 text-lg font-semibold">Cash check</h3>
+            <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+              {(
+                [
+                  ["total", "Total sales on the page"],
+                  ["cash", "Cash counted"],
+                ] as const
+              ).map(([field, label]) => (
+                <div className="form-group" key={field}>
+                  <label htmlFor={`counted-${field}`}>
+                    {label} ({currencySymbol})
+                  </label>
+                  <input
+                    id={`counted-${field}`}
+                    type="number"
+                    step="0.01"
+                    placeholder="Leave empty if not written"
+                    value={counted[field] ?? ""}
+                    onChange={(e) =>
+                      setCounted({
+                        ...counted,
+                        [field]: parseInputNumber(e.target.value) ?? null,
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+            <p className="text-sm" role="status">
+              {counted.cash === null
+                ? `Cash should be ${formatNumber(formShift.result.expectedCash, 2)}.`
+                : formShift.result.cashDiff === 0
+                  ? "Cash agrees exactly."
+                  : `Cash is ${formShift.result.cashDiff < 0 ? "short" : "over"} by ${formatNumber(Math.abs(formShift.result.cashDiff), 2)}.`}
+              {formShift.result.salesDiff !== null &&
+                Math.abs(formShift.result.salesDiff) > 1 &&
+                ` The page's total and the readings differ by ${formatNumber(Math.abs(formShift.result.salesDiff), 2)}.`}
+            </p>
           </div>
 
           {/* Daily Summary — per-fuel-type sales + totals */}
@@ -4605,17 +4659,23 @@ export default function SalesTracking() {
                       >
                         Open
                       </button>
-                      <button
-                        onClick={() => {
-                          loadSalesData(key);
-                          setView("form");
-                        }}
-                        className="btn btn-outline text-xs flex items-center gap-1"
-                        title="Load this record into the form"
-                      >
-                        <Edit3 size={12} />
-                        Load
-                      </button>
+                      {data.totalsOnly ? (
+                        <span className="self-center text-xs text-gray-600 dark:text-gray-300">
+                          Totals only
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            loadSalesData(key);
+                            setView("form");
+                          }}
+                          className="btn btn-outline text-xs flex items-center gap-1"
+                          title="Load this record into the form"
+                        >
+                          <Edit3 size={12} />
+                          Load
+                        </button>
+                      )}
                       <button
                         onClick={() => deleteSalesData(key)}
                         className="btn btn-outline text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
