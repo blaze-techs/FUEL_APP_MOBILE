@@ -18,6 +18,9 @@ const ALLOWED_MIME = new Set([
   "image/heif",
   "application/pdf",
 ]);
+// Google's `responseSchema` takes ONE type per field and `nullable: true`.
+// A list of types ("number" or "null") is refused with HTTP 400, which failed every
+// structured read and left handwriting to the on-device fallback.
 const GENERIC_SCHEMA = {
   type: "object",
   properties: {
@@ -30,22 +33,22 @@ const GENERIC_SCHEMA = {
 const FUEL_SCHEMA = {
   type: "object",
   properties: {
-    date: { type: ["string", "null"] },
-    shift: { type: ["string", "null"] },
+    date: { type: "string", nullable: true },
+    shift: { type: "string", nullable: true },
     confidence: { type: "string", enum: ["high", "medium", "low"] },
     pumps: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          visiblePumpId: { type: ["string", "null"] },
-          fuelType: { type: ["string", "null"] },
-          openingReading: { type: ["number", "null"] },
-          closingReading: { type: ["number", "null"] },
-          openingLitres: { type: ["number", "null"] },
-          closingLitres: { type: ["number", "null"] },
-          writtenSalesAmount: { type: ["number", "null"] },
-          writtenSalesLitres: { type: ["number", "null"] },
+          visiblePumpId: { type: "string", nullable: true },
+          fuelType: { type: "string", nullable: true },
+          openingReading: { type: "number", nullable: true },
+          closingReading: { type: "number", nullable: true },
+          openingLitres: { type: "number", nullable: true },
+          closingLitres: { type: "number", nullable: true },
+          writtenSalesAmount: { type: "number", nullable: true },
+          writtenSalesLitres: { type: "number", nullable: true },
           evidence: { type: "string" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
         },
@@ -69,7 +72,7 @@ const FUEL_SCHEMA = {
         type: "object",
         properties: {
           name: { type: "string" },
-          amount: { type: ["number", "null"] },
+          amount: { type: "number", nullable: true },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
           evidence: { type: "string" },
         },
@@ -82,8 +85,8 @@ const FUEL_SCHEMA = {
         type: "object",
         properties: {
           fuelType: { type: "string" },
-          opening: { type: ["number", "null"] },
-          closing: { type: ["number", "null"] },
+          opening: { type: "number", nullable: true },
+          closing: { type: "number", nullable: true },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
           evidence: { type: "string" },
         },
@@ -91,9 +94,9 @@ const FUEL_SCHEMA = {
       },
     },
     tillAmounts: { type: "array", items: { type: "number" } },
-    tillAmount: { type: ["number", "null"] },
-    cashAmount: { type: ["number", "null"] },
-    totalSalesWritten: { type: ["number", "null"] },
+    tillAmount: { type: "number", nullable: true },
+    cashAmount: { type: "number", nullable: true },
+    totalSalesWritten: { type: "number", nullable: true },
     notes: { type: "array", items: { type: "string" } },
   },
   required: [
@@ -110,26 +113,115 @@ const FUEL_SCHEMA = {
     "notes",
   ],
 };
+const nullableNumber = { type: "number", nullable: true };
+const nullableText = { type: "string", nullable: true };
+/** A notebook page, exactly as written. No sums, no guesses, no matching. */
+const NOTEBOOK_SCHEMA = {
+  type: "object",
+  properties: {
+    date: nullableText,
+    shift: nullableText,
+    nozzles: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          nozzle: nullableText,
+          fuel: nullableText,
+          top_money: nullableNumber,
+          top_litres: nullableNumber,
+          bottom_money: nullableNumber,
+          bottom_litres: nullableNumber,
+          written_sales: nullableNumber,
+          written_litres: nullableNumber,
+          uncertain: { type: "array", items: { type: "string" } },
+        },
+        required: [
+          "nozzle",
+          "fuel",
+          "top_money",
+          "top_litres",
+          "bottom_money",
+          "bottom_litres",
+          "written_sales",
+          "written_litres",
+          "uncertain",
+        ],
+      },
+    },
+    written_total_sales: nullableNumber,
+    till_amounts: { type: "array", items: { type: "number" } },
+    cash: nullableNumber,
+    expenses: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          amount: nullableNumber,
+          quantity: nullableNumber,
+          unit_price: nullableNumber,
+        },
+        required: ["name", "amount", "quantity", "unit_price"],
+      },
+    },
+    dipstick_petrol: nullableNumber,
+    dipstick_diesel: nullableNumber,
+    uncertain_fields: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "date",
+    "shift",
+    "nozzles",
+    "written_total_sales",
+    "till_amounts",
+    "cash",
+    "expenses",
+    "dipstick_petrol",
+    "dipstick_diesel",
+    "uncertain_fields",
+  ],
+};
+const NOTEBOOK_PROMPT = `Read this photo of a fuel station's shift notebook. Copy what is written. Never calculate, correct, complete or guess.
+
+HOW THE PAGE IS LAID OUT
+- Each nozzle is a pair of lines. Each line is "money reading - litres reading", for example 61,262,410.25 - 402,370.40.
+- The FIRST line of a pair is the Top (closing) reading. The line under it is the Bottom (opening) reading. The nozzle's sales may be written under or beside the pair, often after "=>" or "=".
+- The money reading is always the larger number of a line. It normally has 8 or 9 digits before the point, the litres reading 6 or 7. Both have two decimals.
+- A nozzle with only ONE line written has only a Top: put null in both bottom fields. Do not take the next nozzle's line as its Bottom. The two lines of a pair start with the same digits; lines of different nozzles do not.
+- After the nozzles come: Total sales, Expenses, Till (sometimes several amounts added together), Cash, and sometimes a Deepstick (dipstick) for petrol and diesel.
+
+RULES
+1. Return every pair on the page, in page order. Never invent a nozzle and never leave one out.
+2. nozzle and fuel: only when written beside the pair ("4 petrol", "Pump A Diesel"). Otherwise null.
+3. Read every digit separately. Compare 1/7, 0/6, 3/8, 5/6 and 4/9 with the same digit elsewhere on the page. Count the digits. "2,000" and "200" are different: check where the comma and the last zero are.
+4. If a digit is doubtful, still give your best reading and add that field's name to that nozzle's "uncertain" list (or to uncertain_fields for the rest of the page). If it cannot be read at all, return null and list it.
+5. Crossed-out numbers do not count. Use the number written over or beside them.
+6. written_sales, written_litres, written_total_sales, cash: only when they are written. Never work them out.
+7. Expenses: one entry for each line, with the name as written, including notes in brackets such as (Advance). For "20 x 234.10 = 4,682" give quantity 20, unit_price 234.10 and amount 4682. Till, Cash, Total sales, a deduction written as "Less", and the sum of the expenses are not expenses.
+8. till_amounts: every till amount that is written separately. "44,870 + 8,000" is [44870, 8000].
+9. date as YYYY-MM-DD and shift as Day or Night, only when written on the page.
+Return JSON only.`;
 const MPESA_SCHEMA = {
   type: "object",
   properties: {
-    statementName: { type: ["string", "null"] },
-    accountOrTill: { type: ["string", "null"] },
+    statementName: { type: "string", nullable: true },
+    accountOrTill: { type: "string", nullable: true },
     confidence: { type: "string", enum: ["high", "medium", "low"] },
     transactions: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          date: { type: ["string", "null"] },
-          time: { type: ["string", "null"] },
-          receipt: { type: ["string", "null"] },
+          date: { type: "string", nullable: true },
+          time: { type: "string", nullable: true },
+          receipt: { type: "string", nullable: true },
           details: { type: "string" },
-          paidIn: { type: ["number", "null"] },
-          balance: { type: ["number", "null"] },
+          paidIn: { type: "number", nullable: true },
+          balance: { type: "number", nullable: true },
           transactionType: { type: "string" },
           includeAsInflow: { type: "boolean" },
-          exclusionReason: { type: ["string", "null"] },
+          exclusionReason: { type: "string", nullable: true },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
           evidence: { type: "string" },
         },
@@ -206,6 +298,9 @@ async function requireSupabaseUser(req: RequestLike): Promise<boolean> {
   }
 }
 function promptFor(task: string, context?: Record<string, unknown>) {
+  if (task === "shift_notebook")
+    // No context on purpose: told the earlier readings, a model copies them.
+    return { schema: NOTEBOOK_SCHEMA, text: NOTEBOOK_PROMPT };
   const ctx = context ? JSON.stringify(context).slice(0, 30000) : "{}";
   if (task === "generic_document")
     return {
@@ -355,7 +450,14 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       { success: false, error: "Document exceeds the AI proxy size limit." },
       origin,
     );
-  if (!["generic_document", "fuel_sales", "mpesa_statement"].includes(task))
+  if (
+    ![
+      "generic_document",
+      "fuel_sales",
+      "mpesa_statement",
+      "shift_notebook",
+    ].includes(task)
+  )
     return json(
       res,
       400,
@@ -403,7 +505,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       responseMimeType: "application/json",
       responseSchema: schema,
     };
-    for (const m of [requestedModel, "gemini-2.5-flash", "gemini-2.0-flash"]) {
+    for (const m of [requestedModel, "gemini-3.6-flash", "gemini-2.5-flash"]) {
       if (candidates.some(([name]) => name === m)) continue;
       candidates.push([
         m,
@@ -415,6 +517,8 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
         },
       ]);
       candidates.push([m, { ...base }]);
+      // Plain JSON, should a model refuse the schema itself.
+      candidates.push([m, { responseMimeType: "application/json" }]);
     }
     let model = requestedModel;
     let upstream: Response | undefined;

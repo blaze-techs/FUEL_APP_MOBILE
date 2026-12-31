@@ -39,7 +39,8 @@ import {
 import { recordPriceChange } from "@/react-app/lib/price-history";
 import type { PriceSchedule } from "@/react-app/lib/forecourt-features";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
-import { todayLocalISO, previousShiftKey } from "@/react-app/lib/dates";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { lastReadShift } from "@/react-app/lib/shift-close";
 
 // Operational prices start unknown (0). They are supplied ONLY by the station's
 // own fuel_types_config (Fuel Type Manager / DeliveryTracker / SetupWizard
@@ -1104,23 +1105,62 @@ export function sanitizeFuelPricesByType(
 /**
  * System-wide shift continuity:
  * Date Day -> Date Night -> next Date Day -> next Date Night.
- * When a target shift does not already have a saved record, all sequential
- * meter/tank readings inherit the immediately preceding shift's closing values.
- * Existing saved records are never overwritten by this convenience layer.
+ *
+ * Opening a shift that is already saved shows that shift. It used to keep the
+ * pumps of whatever shift was open before, and Save then wrote those over it.
+ *
+ * A new shift opens on the closing values of the last shift that was saved.
+ * That is normally the one just before it; when a shift was skipped, looking
+ * only one shift back found nothing and the openings were lost.
  */
-function inheritPreviousShiftContinuity(
+export function openShift(
   state: FuelState,
   date: string,
   shift: string,
 ): FuelState {
   const targetKey = `${date}_${shift}`;
-  if (state.salesHistory?.[targetKey]) {
-    return { ...state, salesDate: date, shift };
+  const saved = state.salesHistory?.[targetKey] as any;
+  if (saved && !saved.totalsOnly) {
+    const tanks = saved.fuelTankValuesByType || {};
+    return {
+      ...state,
+      salesDate: date,
+      shift,
+      pmsPumps: saved.pmsPumps || [],
+      agoPumps: saved.agoPumps || [],
+      fuelPumpsByType: saved.fuelPumpsByType || {},
+      fuelTankValuesByType: tanks,
+      pmsTankOpening: Number(
+        saved.pmsTankOpening ?? tanks.petrol?.opening ?? 0,
+      ),
+      pmsTankClosing: Number(
+        saved.pmsTankClosing ?? tanks.petrol?.closing ?? 0,
+      ),
+      agoTankOpening: Number(
+        saved.agoTankOpening ?? tanks.diesel?.opening ?? 0,
+      ),
+      agoTankClosing: Number(
+        saved.agoTankClosing ?? tanks.diesel?.closing ?? 0,
+      ),
+      expenses: saved.expenses || [],
+      tillPayment: Number(saved.tillPayment) || 0,
+    };
   }
 
-  const previousKey = previousShiftKey(date, shift);
-  const previous = state.salesHistory?.[previousKey] as any;
-  if (!previous) return { ...state, salesDate: date, shift };
+  // The expenses and till of a shift that is already saved belong to it. Only
+  // unsaved typing is kept, for a date corrected after filling the form.
+  const leaving = state.salesHistory?.[`${state.salesDate}_${state.shift}`];
+  const opened: FuelState = {
+    ...state,
+    salesDate: date,
+    shift,
+    ...(leaving ? { expenses: [], tillPayment: 0 } : {}),
+  };
+  const previousKey = lastReadShift(state.salesHistory, targetKey);
+  const previous = previousKey
+    ? (state.salesHistory?.[previousKey] as any)
+    : undefined;
+  if (!previous) return opened;
 
   const inheritPumps = (pumps: any[] | undefined) =>
     Array.isArray(pumps)
@@ -1172,9 +1212,7 @@ function inheritPreviousShiftContinuity(
   };
 
   return {
-    ...state,
-    salesDate: date,
-    shift,
+    ...opened,
     pmsPumps: inheritPumps(previous.pmsPumps),
     agoPumps: inheritPumps(previous.agoPumps),
     fuelPumpsByType: inheritedDynamic,
@@ -1299,13 +1337,9 @@ function fuelReducer(state: FuelState, action: FuelAction): FuelState {
     case "SET_TILL_PAYMENT":
       return { ...state, tillPayment: action.payload };
     case "SET_SALES_DATE":
-      return inheritPreviousShiftContinuity(state, action.payload, state.shift);
+      return openShift(state, action.payload, state.shift);
     case "SET_SHIFT":
-      return inheritPreviousShiftContinuity(
-        state,
-        state.salesDate,
-        action.payload,
-      );
+      return openShift(state, state.salesDate, action.payload);
     case "SET_TANK_VALUES": {
       const p = action.payload;
       const nextTanks = { ...state.fuelTankValuesByType };

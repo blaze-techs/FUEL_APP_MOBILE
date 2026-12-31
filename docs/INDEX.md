@@ -12,7 +12,7 @@ Start with the [project README](../README.md). Everything else lives here.
 | [QUICK_START](setup/QUICK_START.md)                                                              | 5-minute Firebase to Supabase setup                                     |
 | [SUPABASE_QUICKSTART](setup/SUPABASE_QUICKSTART.md)                                              | Supabase migration quick-start card                                     |
 | [FIREBASE_SETUP](setup/FIREBASE_SETUP.md), [FIREBASE_SETUP_GUIDE](setup/FIREBASE_SETUP_GUIDE.md) | Firebase setup guides (two documents with the same title)               |
-| [FIREBASE_CLIENT_SETUP](setup/FIREBASE_CLIENT_SETUP.md)                                          | Firebase client SDK setup (the SDK is still present in `src/firebase/`) |
+| [FIREBASE_CLIENT_SETUP](setup/FIREBASE_CLIENT_SETUP.md)                                          | Firebase client SDK setup (history: only an optional backup target still uses the SDK) |
 
 ## Architecture and data
 

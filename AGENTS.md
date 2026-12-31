@@ -17435,3 +17435,13 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Till**: the cart is locked while a payment is awaited and the wait survives a reload (`fuelpro_pos_pending_payment_<station>`). Finish the sale through `processPaymentRef`, never an old closure.
 - **Files**: `fuelpro-files` is private. Read with `lib/private-files.ts`; never `getPublicUrl`.
 - **Shop orders**: receiving (`operations/suppliers?action=receive`) claims quantities first, then raises `products.stock_quantity`.
+
+## 2026-12-31: closing a shift from a notebook photo
+
+- **Split of work**: Gemini only reads the page (`shift_notebook` in `api/gemini-ocr.ts`). It gets no earlier readings, because it copies them. All matching, sums and checks are in `lib/shift-close.ts`; the five report texts in `lib/shift-formats.ts`; typed messages and pasted reports in `lib/shift-message.ts`. Never let the model calculate.
+- **Gemini schema**: `responseSchema` takes one `type` per field and `nullable: true`. A list of types is refused with HTTP 400; that had broken every photo and M-PESA statement read.
+- **Formats** are the owner's own wording. Change them only when asked.
+- **Record**: a closed shift is the usual `salesHistory` entry plus `shiftClose` (written total, counted cash, dips, nozzle lines, photo paths, audit trail). `isFinalised()` locks it; the manual form and delete refuse it until it is reopened with a reason.
+- **Continuity**: use `lastReadShift()` / `stationNozzles()`, never "one shift back": a skipped shift must not lose the openings or a nozzle. `totalsOnly` entries come from a pasted monthly table and have no readings.
+- **`openShift()`** in FuelContext loads a saved shift; it used to keep the previous shift's pumps on screen, and Save wrote them over it.
+- **This repository is public.** Chat exports and notebook photos contain staff names, pay and real sales. Use invented names and figures in tests, commits and pull requests.

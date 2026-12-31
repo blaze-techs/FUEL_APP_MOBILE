@@ -1,7 +1,8 @@
 import { getAccessToken } from "@/react-app/lib/auth-token";
+import { type PageReading, type ReadBlock } from "@/react-app/lib/shift-close";
 
 export type GeminiOcrTask =
-  "generic_document" | "fuel_sales" | "mpesa_statement";
+  "generic_document" | "fuel_sales" | "mpesa_statement" | "shift_notebook";
 
 export interface GeminiGenericOcrResult {
   text: string;
@@ -144,7 +145,7 @@ async function callGemini<T>(
   const attempt = async (url: string): Promise<T> => {
     const signal =
       typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-        ? AbortSignal.timeout(45_000)
+        ? AbortSignal.timeout(90_000)
         : undefined;
     const response = await fetch(url, {
       method: "POST",
@@ -265,6 +266,75 @@ export async function geminiExtractMpesaStatement(
   );
 }
 
+const asNumber = (v: unknown): number | null => {
+  if (typeof v === "string") v = v.replace(/,/g, "").trim();
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const asText = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() ? v.trim() : null;
+const asList = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+
+const UNCERTAIN: Record<string, string> = {
+  top_money: "topKsh",
+  top_litres: "topL",
+  bottom_money: "bottomKsh",
+  bottom_litres: "bottomL",
+  written_sales: "writtenKsh",
+  written_litres: "writtenL",
+};
+
+/** The model's JSON as numbers this app can use. Never trusts its shape. */
+export function normalizeNotebook(raw: any): PageReading {
+  const blocks: ReadBlock[] = asList(raw?.nozzles).map((n) => ({
+    number: asText(n?.nozzle),
+    fuel: asText(n?.fuel),
+    topKsh: asNumber(n?.top_money),
+    topL: asNumber(n?.top_litres),
+    bottomKsh: asNumber(n?.bottom_money),
+    bottomL: asNumber(n?.bottom_litres),
+    writtenKsh: asNumber(n?.written_sales),
+    writtenL: asNumber(n?.written_litres),
+    uncertain: asList(n?.uncertain).map(
+      (f) => UNCERTAIN[String(f)] ?? "topKsh",
+    ),
+  }));
+  const shift = asText(raw?.shift);
+  return {
+    date: /^\d{4}-\d{2}-\d{2}$/.test(raw?.date) ? raw.date : null,
+    shift: shift ? (/night/i.test(shift) ? "Night" : "Day") : null,
+    blocks,
+    totalSales: asNumber(raw?.written_total_sales),
+    tills: asList(raw?.till_amounts)
+      .map(asNumber)
+      .filter((x): x is number => x !== null),
+    cash: asNumber(raw?.cash),
+    expenses: asList(raw?.expenses)
+      .filter((e) => asText(e?.name))
+      .map((e) => ({
+        name: asText(e.name)!,
+        amount: asNumber(e.amount),
+        quantity: asNumber(e.quantity),
+        unitPrice: asNumber(e.unit_price),
+      })),
+    dips: {
+      petrol: asNumber(raw?.dipstick_petrol),
+      diesel: asNumber(raw?.dipstick_diesel),
+    },
+    uncertain: asList(raw?.uncertain_fields).map(String),
+  };
+}
+
+/** Read one photo of the shift notebook. Reads only; nothing is calculated. */
+export async function readShiftNotebook(
+  file: File,
+  accessToken?: string | null,
+): Promise<PageReading> {
+  return normalizeNotebook(
+    await callGemini<unknown>(file, "shift_notebook", undefined, accessToken),
+  );
+}
 export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   const lines: string[] = [];
   if (result.date) lines.push(`Date: ${result.date}`);

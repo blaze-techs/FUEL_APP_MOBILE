@@ -1,0 +1,1450 @@
+/**
+ * Closing a shift from a photographed notebook page.
+ *
+ * The AI only reads what is written. Everything else is decided here: which
+ * nozzle a pair of readings belongs to, what a missing reading is, every sum
+ * and every check. Nothing in this file touches the network or the screen.
+ *
+ * Vocabulary follows the notebook: "Top" is the closing reading, "Bottom" is
+ * the opening one, and a shift's Bottoms are the previous shift's Tops.
+ */
+import {
+  shiftFuelTotals,
+  shiftPumpsByFuel,
+} from "@/react-app/lib/shift-totals";
+
+export type Num = number | null;
+
+/** One pair of readings exactly as read from the page. */
+export interface ReadBlock {
+  number: string | null;
+  fuel: string | null;
+  topKsh: Num;
+  topL: Num;
+  bottomKsh: Num;
+  bottomL: Num;
+  writtenKsh: Num;
+  writtenL: Num;
+  uncertain?: string[];
+}
+
+export interface ReadExpense {
+  name: string;
+  amount: Num;
+  quantity?: Num;
+  unitPrice?: Num;
+}
+
+export interface PageReading {
+  date: string | null;
+  shift: string | null;
+  blocks: ReadBlock[];
+  totalSales: Num;
+  tills: number[];
+  cash: Num;
+  expenses: ReadExpense[];
+  dips: Record<string, Num>;
+  uncertain: string[];
+}
+
+/** A nozzle the station owns, with the last reading anyone recorded for it. */
+export interface Nozzle {
+  id: string;
+  no: number;
+  fuel: string;
+  name?: string;
+  lastKsh: Num;
+  lastL: Num;
+  /** The shift that reading came from, e.g. "2026-12-29_Night". */
+  lastKey: string | null;
+}
+
+export interface NozzleLine extends Nozzle {
+  topKsh: Num;
+  topL: Num;
+  bottomKsh: Num;
+  bottomL: Num;
+  writtenKsh: Num;
+  writtenL: Num;
+  /** Only a Top was written: count its movement as sales? */
+  countMovement?: boolean;
+  /** Litres pumped as a test and poured back into the tank. */
+  testL: number;
+  uncertain: string[];
+}
+
+export interface DraftExpense {
+  name: string;
+  amount: Num;
+  quantity?: Num;
+  unitPrice?: Num;
+}
+
+export interface ShiftDraft {
+  date: string;
+  shift: "Day" | "Night";
+  nozzles: NozzleLine[];
+  /** Readings that match no nozzle: the operator says whose they are. */
+  unplaced: ReadBlock[];
+  totalSales: Num;
+  tills: number[];
+  cash: Num;
+  expenses: DraftExpense[];
+  dips: Record<string, { closing: Num; delivered: number }>;
+}
+
+export const r2 = (n: number): number =>
+  Math.round((n + Number.EPSILON * Math.sign(n || 1)) * 100) / 100;
+
+const has = (n: Num | undefined): n is number =>
+  typeof n === "number" && Number.isFinite(n);
+
+const num = (v: unknown): Num => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/* ------------------------------------------------------------------ */
+/* Shifts                                                              */
+/* ------------------------------------------------------------------ */
+
+/** Sorts shifts in the order they happened. "Night" follows "Day". */
+export const shiftOrder = (key: string): string =>
+  key.replace(/_day$/i, "_0").replace(/_night$/i, "_1");
+
+const isShiftKey = (key: string) =>
+  /^\d{4}-\d{2}-\d{2}_(day|night)$/i.test(key);
+
+/** Saved shifts before `key`, latest first. */
+export function shiftsBefore(
+  history: Record<string, any> | undefined,
+  key: string,
+): string[] {
+  const at = shiftOrder(key);
+  return Object.keys(history || {})
+    .filter((k) => isShiftKey(k) && shiftOrder(k) < at)
+    .sort((a, b) => (shiftOrder(a) < shiftOrder(b) ? 1 : -1));
+}
+
+/**
+ * The last shift before `key` that has meter readings. Shifts filled in from a
+ * pasted monthly table only have totals, so nothing can continue from them.
+ */
+export const lastReadShift = (
+  history: Record<string, any> | undefined,
+  key: string,
+): string | undefined =>
+  shiftsBefore(history, key).find((k) => !history![k]?.totalsOnly);
+
+export function nextShift(key: string): string {
+  const [date, shift] = key.split("_");
+  if (/day/i.test(shift)) return `${date}_Night`;
+  const [y, m, d] = date.split("-").map(Number);
+  return `${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}_Day`;
+}
+
+/** Shifts between `from` and `to` that were never saved. */
+export function skippedShifts(from: string | null, to: string): string[] {
+  const out: string[] = [];
+  if (!from) return out;
+  for (
+    let k = nextShift(from);
+    shiftOrder(k) < shiftOrder(to) && out.length < 400;
+    k = nextShift(k)
+  )
+    out.push(k);
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* The station's nozzles                                               */
+/* ------------------------------------------------------------------ */
+
+/** "No.4", "4", "Nozzle 4" and "4 petrol" are all nozzle 4. */
+export function nozzleNumber(label: unknown): number | null {
+  const m = /^\s*(?:no\.?|nozzle|pump|n)?\s*#?\s*0*(\d{1,2})\b/i.exec(
+    String(label ?? ""),
+  );
+  return m ? Number(m[1]) : null;
+}
+
+/** Only rows whose meters were really read tell us a nozzle's last reading. */
+const wasRead = (p: any) => (num(p?.closingKsh) ?? 0) > 0;
+
+/**
+ * Every nozzle the station has before `key`, with its last known readings.
+ *
+ * A nozzle that was not used, or not written down, for many shifts must not
+ * disappear, so older shifts are searched until each one is found. Once a
+ * shift was closed here it lists all nozzles, and is trusted as the full set.
+ */
+export function stationNozzles(
+  history: Record<string, any> | undefined,
+  key: string,
+): Nozzle[] {
+  const found = new Map<string, Nozzle & { pinned: boolean }>();
+  for (const k of shiftsBefore(history, key)) {
+    const entry = history![k];
+    for (const [fuel, pumps] of Object.entries(shiftPumpsByFuel(entry)))
+      for (const p of pumps as any[]) {
+        const id = String(p?.id || "").trim();
+        if (!id || found.has(id) || !wasRead(p)) continue;
+        const pinned = num(p.nozzleNo);
+        found.set(id, {
+          id,
+          no: pinned ?? nozzleNumber(p.name) ?? 0,
+          pinned: pinned !== null,
+          fuel,
+          name: p.name || undefined,
+          lastKsh: num(p.closingKsh),
+          lastL: num(p.closingL),
+          lastKey: k,
+        });
+      }
+    if (entry?.shiftClose) break;
+  }
+  return numbered([...found.values()]);
+}
+
+/** Give every nozzle its own number, keeping the ones already decided. */
+function numbered(list: Array<Nozzle & { pinned?: boolean }>): Nozzle[] {
+  const used = new Set<number>();
+  const order = [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  for (const n of order) {
+    if (!n.no || used.has(n.no)) n.no = 0;
+    else used.add(n.no);
+  }
+  for (const n of list) {
+    if (n.no) continue;
+    let next = 1;
+    while (used.has(next)) next += 1;
+    n.no = next;
+    used.add(next);
+  }
+  return list
+    .map(({ pinned: _pinned, ...n }) => n as Nozzle)
+    .sort((a, b) => a.no - b.no);
+}
+
+/** Last recorded closing dip per fuel before `key`. */
+export function previousDips(
+  history: Record<string, any> | undefined,
+  key: string,
+): Record<string, { litres: number; key: string }> {
+  const out: Record<string, { litres: number; key: string }> = {};
+  for (const k of shiftsBefore(history, key)) {
+    for (const [fuel, litres] of Object.entries(closingDips(history![k])))
+      if (!out[fuel] && litres > 0) out[fuel] = { litres, key: k };
+    if (out.petrol && out.diesel) break;
+  }
+  return out;
+}
+
+/** Closing dips of a saved shift. A dip nobody took is left out. */
+export function closingDips(entry: any): Record<string, number> {
+  const out: Record<string, number> = {};
+  const taken = entry?.shiftClose?.dips as
+    Record<string, { closing: Num }> | undefined;
+  if (taken) {
+    for (const [fuel, d] of Object.entries(taken))
+      if (has(d?.closing)) out[fuel] = d.closing;
+    return out;
+  }
+  for (const [fuel, v] of Object.entries(entry?.fuelTankValuesByType || {})) {
+    const n = num((v as any)?.closing);
+    if (n) out[fuel] = n;
+  }
+  const petrol = num(entry?.pmsTankClosing);
+  const diesel = num(entry?.agoTankClosing);
+  if (petrol) out.petrol = petrol;
+  if (diesel) out.diesel = diesel;
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Placing what was read                                               */
+/* ------------------------------------------------------------------ */
+
+const fuelOf = (raw: string | null | undefined): string | null => {
+  const s = String(raw || "").toLowerCase();
+  if (/petrol|pms|super|\bp\b/.test(s)) return "petrol";
+  if (/diesel|ago|\bd\b/.test(s)) return "diesel";
+  if (/kero|dpk|\bik\b/.test(s)) return "kerosene";
+  return null;
+};
+export const readFuel = fuelOf;
+
+/**
+ * The meters have hardly moved since the last shift, so a reading belongs to
+ * the nozzle it is closest to. Half a percent is many shifts of sales on a
+ * totalizer, and far less than the distance between two nozzles.
+ */
+const NEAR = 0.005;
+
+function distance(block: ReadBlock, n: Nozzle): number {
+  const away = (read: Num, last: Num) =>
+    has(read) && has(last) && last > 0 ? Math.abs(read - last) / last : 9;
+  const ksh = away(block.bottomKsh ?? block.topKsh, n.lastKsh);
+  const litres = away(block.bottomL ?? block.topL, n.lastL);
+  // One misread digit in either counter must not lose the nozzle.
+  return Math.min(ksh, litres);
+}
+
+/** Bigger is closing; shillings are always more than litres. */
+export function tidyBlock(raw: ReadBlock): ReadBlock {
+  const b = { ...raw };
+  if (has(b.topKsh) && has(b.topL) && b.topKsh < b.topL)
+    [b.topKsh, b.topL] = [b.topL, b.topKsh];
+  if (has(b.bottomKsh) && has(b.bottomL) && b.bottomKsh < b.bottomL)
+    [b.bottomKsh, b.bottomL] = [b.bottomL, b.bottomKsh];
+  // A single reading is a Top.
+  if (!has(b.topKsh) && !has(b.topL)) {
+    b.topKsh = b.bottomKsh;
+    b.topL = b.bottomL;
+    b.bottomKsh = null;
+    b.bottomL = null;
+  }
+  if (
+    has(b.topKsh) &&
+    has(b.bottomKsh) &&
+    b.topKsh < b.bottomKsh &&
+    !(has(b.topL) && has(b.bottomL) && b.topL > b.bottomL)
+  ) {
+    [b.topKsh, b.bottomKsh] = [b.bottomKsh, b.topKsh];
+    [b.topL, b.bottomL] = [b.bottomL, b.topL];
+  }
+  return b;
+}
+
+const blank = (n: Nozzle): NozzleLine => ({
+  ...n,
+  topKsh: null,
+  topL: null,
+  bottomKsh: null,
+  bottomL: null,
+  writtenKsh: null,
+  writtenL: null,
+  testL: 0,
+  uncertain: [],
+});
+
+export function setBlock(line: NozzleLine, b: ReadBlock): NozzleLine {
+  return {
+    ...line,
+    topKsh: b.topKsh,
+    topL: b.topL,
+    bottomKsh: b.bottomKsh,
+    bottomL: b.bottomL,
+    writtenKsh: b.writtenKsh,
+    writtenL: b.writtenL,
+    uncertain: b.uncertain || [],
+  };
+}
+
+const FIELDS = [
+  "topKsh",
+  "topL",
+  "bottomKsh",
+  "bottomL",
+  "writtenKsh",
+  "writtenL",
+] as const;
+
+/** Put the readings of one or more photos of the same shift on the nozzles. */
+export function placeBlocks(
+  nozzles: Nozzle[],
+  blocks: ReadBlock[],
+): { lines: NozzleLine[]; unplaced: ReadBlock[]; conflicts: string[] } {
+  const lines = new Map(nozzles.map((n) => [n.id, blank(n)]));
+  const taken = new Set<string>();
+  const unplaced: ReadBlock[] = [];
+  const conflicts: string[] = [];
+
+  const matchOf = (b: ReadBlock): Nozzle | null => {
+    const no = nozzleNumber(b.number);
+    const fuel = fuelOf(b.fuel) ?? fuelOf(b.number);
+    const byNear = nozzles
+      .map((n) => ({ n, d: distance(b, n) }))
+      .sort((x, y) => x.d - y.d);
+    const best = byNear[0];
+    // The meters decide first: a label can be misread, two totalizers with
+    // the same reading do not happen.
+    if (
+      best &&
+      best.d <= NEAR &&
+      (byNear.length < 2 || byNear[1].d > best.d * 4 || byNear[1].d > NEAR)
+    )
+      return best.n;
+    // A nozzle with no earlier reading can only be known by its number.
+    const named = nozzles.find(
+      (n) => n.no === no && (!fuel || n.fuel === fuel) && !has(n.lastKsh),
+    );
+    return named || null;
+  };
+
+  for (const raw of blocks) {
+    const b = tidyBlock(raw);
+    if (!has(b.topKsh) && !has(b.topL)) continue;
+    const n = matchOf(b);
+    if (!n) {
+      unplaced.push(b);
+      continue;
+    }
+    if (!taken.has(n.id)) {
+      lines.set(n.id, setBlock(lines.get(n.id)!, b));
+      taken.add(n.id);
+      continue;
+    }
+    // The same nozzle again: another photo of the page, or a second page.
+    const line = { ...lines.get(n.id)! };
+    for (const f of FIELDS) {
+      if (!has(b[f])) continue;
+      if (!has(line[f])) line[f] = b[f];
+      else if (Math.abs(line[f]! - b[f]!) > 0.005) {
+        conflicts.push(
+          `No.${n.no}: the photos show two different values, ${fmt(line[f]!)} and ${fmt(b[f]!)}.`,
+        );
+        line.uncertain = [...new Set([...line.uncertain, f])];
+      }
+    }
+    lines.set(n.id, line);
+  }
+  return { lines: [...lines.values()], unplaced, conflicts };
+}
+
+/** One draft from everything read for this shift. */
+export function draftFromPages(
+  date: string,
+  shift: "Day" | "Night",
+  nozzles: Nozzle[],
+  pages: PageReading[],
+): { draft: ShiftDraft; conflicts: string[] } {
+  const { lines, unplaced, conflicts } = placeBlocks(
+    nozzles,
+    pages.flatMap((p) => p.blocks),
+  );
+  const once = (label: string, values: Num[]): Num => {
+    const seen = [...new Set(values.filter(has))];
+    if (seen.length > 1)
+      conflicts.push(
+        `${label}: the photos show ${seen.map(fmt).join(" and ")}. The first is used.`,
+      );
+    return seen[0] ?? null;
+  };
+  const expenses: DraftExpense[] = [];
+  for (const page of pages) {
+    // A second photo of the same page repeats its lines; the same line twice
+    // on ONE page is two payments.
+    const before = [...expenses];
+    for (const e of page.expenses) {
+      const i = before.findIndex(
+        (x) =>
+          x.name.trim().toLowerCase() === e.name.trim().toLowerCase() &&
+          x.amount === e.amount,
+      );
+      if (i >= 0) before.splice(i, 1);
+      else expenses.push(tidyExpense(e));
+    }
+  }
+  const tillPages = pages.filter((p) => p.tills.length);
+  const sum = (a: number[]) => r2(a.reduce((s, x) => s + x, 0));
+  once(
+    "Till",
+    tillPages.map((p) => sum(p.tills)),
+  );
+  const dips: ShiftDraft["dips"] = {};
+  for (const fuel of new Set([
+    "petrol",
+    "diesel",
+    ...pages.flatMap((p) => Object.keys(p.dips)),
+  ]))
+    dips[fuel] = {
+      closing: once(
+        `${title(fuel)} dipstick`,
+        pages.map((p) => p.dips[fuel] ?? null),
+      ),
+      delivered: 0,
+    };
+  return {
+    conflicts,
+    draft: {
+      date,
+      shift,
+      nozzles: lines,
+      unplaced,
+      totalSales: once(
+        "Total sales",
+        pages.map((p) => p.totalSales),
+      ),
+      tills: tillPages[0]?.tills ?? [],
+      cash: once(
+        "Cash",
+        pages.map((p) => p.cash),
+      ),
+      expenses,
+      dips,
+    },
+  };
+}
+
+/**
+ * Add what a later photo shows to a shift that was already read or typed.
+ * What is there stays, because the operator may have corrected it.
+ */
+export function mergeRead(
+  now: ShiftDraft,
+  read: ShiftDraft,
+): { draft: ShiftDraft; conflicts: string[] } {
+  const conflicts: string[] = [];
+  const keep = (label: string, a: Num, b: Num): Num => {
+    if (has(a) && has(b) && Math.abs(a - b) > 0.005)
+      conflicts.push(
+        `${label}: the new photo shows ${fmt(b)}, but ${fmt(a)} is entered. ${fmt(a)} is kept.`,
+      );
+    return a ?? b;
+  };
+  const nozzles = now.nozzles.map((n) => {
+    const r = read.nozzles.find((x) => x.id === n.id);
+    if (!r) return n;
+    const out = { ...n };
+    for (const f of FIELDS) {
+      if (n[f] === null && r[f] !== null && r.uncertain.includes(f))
+        out.uncertain = [...out.uncertain, f];
+      out[f] = keep(`No.${n.no}`, n[f], r[f]);
+    }
+    return out;
+  });
+  const rest = [...now.expenses];
+  const added = read.expenses.filter((e) => {
+    const i = rest.findIndex(
+      (x) => x.name.trim().toLowerCase() === e.name.trim().toLowerCase(),
+    );
+    if (i < 0) return true;
+    keep(e.name, rest[i].amount, e.amount);
+    rest.splice(i, 1);
+    return false;
+  });
+  const total = (t: number[]) => r2(t.reduce((s, x) => s + x, 0));
+  if (now.tills.length && read.tills.length)
+    keep("Till", total(now.tills), total(read.tills));
+  const dips = { ...now.dips };
+  for (const [fuel, d] of Object.entries(read.dips)) {
+    const mine = dips[fuel] ?? { closing: null, delivered: 0 };
+    dips[fuel] = {
+      closing: keep(`${title(fuel)} dipstick`, mine.closing, d.closing),
+      delivered: mine.delivered || d.delivered,
+    };
+  }
+  return {
+    conflicts,
+    draft: {
+      ...now,
+      nozzles,
+      unplaced: [...now.unplaced, ...read.unplaced],
+      totalSales: keep("Total sales", now.totalSales, read.totalSales),
+      tills: now.tills.length ? now.tills : read.tills,
+      cash: keep("Cash", now.cash, read.cash),
+      expenses: [...now.expenses, ...added],
+      dips,
+    },
+  };
+}
+
+/** "20 x 234.10 = 4,682": the app multiplies, it does not trust the page. */
+export function tidyExpense(e: ReadExpense): DraftExpense {
+  const priced = has(e.quantity) && has(e.unitPrice);
+  return {
+    name: e.name.trim() || "Expense",
+    amount:
+      priced && !has(e.amount) ? r2(e.quantity! * e.unitPrice!) : e.amount,
+    ...(priced ? { quantity: e.quantity, unitPrice: e.unitPrice } : {}),
+  };
+}
+
+export function emptyDraft(
+  date: string,
+  shift: "Day" | "Night",
+  nozzles: Nozzle[],
+): ShiftDraft {
+  return draftFromPages(date, shift, nozzles, []).draft;
+}
+
+/** A nozzle as an empty line of a draft. */
+export const addNozzle = (draft: ShiftDraft, n: Nozzle): ShiftDraft => ({
+  ...draft,
+  nozzles: [...draft.nozzles, blank(n)].sort((a, b) => a.no - b.no),
+});
+
+/** Previous Tops as they are saved now, in case an earlier shift changed. */
+export function withPreviousTops(
+  draft: ShiftDraft,
+  history: Record<string, any> | undefined,
+): ShiftDraft {
+  const now = new Map(
+    stationNozzles(history, `${draft.date}_${draft.shift}`).map((n) => [
+      n.id,
+      n,
+    ]),
+  );
+  return {
+    ...draft,
+    nozzles: draft.nozzles.map((n) => {
+      const p = now.get(n.id);
+      return p
+        ? { ...n, lastKsh: p.lastKsh, lastL: p.lastL, lastKey: p.lastKey }
+        : n;
+    }),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* The sums and the checks                                             */
+/* ------------------------------------------------------------------ */
+
+export type NozzleStatus =
+  "sold" | "reading_only" | "carried" | "no_reading" | "error";
+
+export interface NozzleResult {
+  id: string;
+  no: number;
+  fuel: string;
+  name?: string;
+  status: NozzleStatus;
+  topKsh: number;
+  topL: number;
+  bottomKsh: number;
+  bottomL: number;
+  /** Counted as sold. */
+  ksh: number;
+  litres: number;
+  /** What the meters moved, counted or not. */
+  movedKsh: number;
+  movedL: number;
+  testL: number;
+  price: Num;
+  bottomFromPrevious: boolean;
+}
+
+export interface Flag {
+  level: "error" | "warn" | "info" | "ask";
+  text: string;
+  nozzleId?: string;
+  /** A correction the operator can accept with one tap. */
+  fix?: { label: string; field: (typeof FIELDS)[number]; value: number };
+}
+
+export interface FuelDip {
+  fuel: string;
+  previous: Num;
+  previousKey: string | null;
+  delivered: number;
+  closing: Num;
+  sold: Num;
+  pump: number;
+  variance: Num;
+}
+
+export interface ShiftResult {
+  key: string;
+  nozzles: NozzleResult[];
+  byFuel: Record<string, { ksh: number; litres: number }>;
+  ksh: number;
+  litres: number;
+  /** The total on the page when it agrees, otherwise the calculated one. */
+  totalSales: number;
+  salesDiff: Num;
+  till: number;
+  expenses: number;
+  expectedCash: number;
+  cash: number;
+  cashWritten: boolean;
+  /** Till + expenses + cash minus total sales. Negative is a shortage. */
+  cashDiff: number;
+  cashLevel: "ok" | "warn" | "bad";
+  dips: FuelDip[];
+  flags: Flag[];
+  canFinalise: boolean;
+}
+
+export interface CheckContext {
+  history: Record<string, any> | undefined;
+  /** Station price per litre, by fuel. */
+  prices?: Record<string, number>;
+  conflicts?: string[];
+}
+
+const TOLERANCE = 1;
+
+/** True when the two numbers differ in exactly one digit: a likely misread. */
+export function oneDigitApart(a: number, b: number): boolean {
+  const x = a.toFixed(2);
+  const y = b.toFixed(2);
+  if (x.length !== y.length) return false;
+  let n = 0;
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) n += 1;
+  return n === 1;
+}
+
+export const fmt = (n: number): string =>
+  n.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+/** "8,100", or "81,400.50" when there are cents. */
+export const plainNumber = (n: number): string =>
+  Number.isInteger(n) ? n.toLocaleString("en-US") : fmt(n);
+
+export const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
+  const flag = (
+    level: Flag["level"],
+    text: string,
+    fix?: Flag["fix"],
+  ): number =>
+    flags.push({
+      level,
+      text: `No.${line.no} ${title(line.fuel)}: ${text}`,
+      nozzleId: line.id,
+      fix,
+    });
+  const base = {
+    id: line.id,
+    no: line.no,
+    fuel: line.fuel,
+    name: line.name,
+    ksh: 0,
+    litres: 0,
+    movedKsh: 0,
+    movedL: 0,
+    testL: 0,
+    price: null as Num,
+    bottomFromPrevious: false,
+  };
+  const last = has(line.lastKsh) && has(line.lastL);
+  const read = has(line.topKsh) || has(line.topL);
+
+  if (!read) {
+    if (!last) {
+      flag("error", "no reading yet. Enter its Top to start it.");
+      return {
+        ...base,
+        status: "no_reading",
+        topKsh: 0,
+        topL: 0,
+        bottomKsh: 0,
+        bottomL: 0,
+      };
+    }
+    return {
+      ...base,
+      status: "carried",
+      topKsh: line.lastKsh!,
+      topL: line.lastL!,
+      bottomKsh: line.lastKsh!,
+      bottomL: line.lastL!,
+      bottomFromPrevious: true,
+    };
+  }
+
+  const bottomWritten = has(line.bottomKsh) || has(line.bottomL);
+  const bottomKsh = line.bottomKsh ?? line.lastKsh;
+  const bottomL = line.bottomL ?? line.lastL;
+  const topKsh = line.topKsh;
+  const topL = line.topL;
+  if (!has(topKsh) || !has(topL) || !has(bottomKsh) || !has(bottomL)) {
+    flag(
+      "error",
+      !has(topKsh) || !has(topL)
+        ? `the Top ${has(topKsh) ? "litres" : "Ksh"} could not be read. Type it from the page.`
+        : "no Bottom on the page and no earlier shift to take it from. Type it in.",
+    );
+    return {
+      ...base,
+      status: "error",
+      topKsh: topKsh ?? 0,
+      topL: topL ?? 0,
+      bottomKsh: bottomKsh ?? 0,
+      bottomL: bottomL ?? 0,
+    };
+  }
+
+  const movedKsh = r2(topKsh - bottomKsh);
+  const movedL = r2(topL - bottomL);
+  const out = {
+    ...base,
+    topKsh,
+    topL,
+    bottomKsh,
+    bottomL,
+    movedKsh,
+    movedL,
+    bottomFromPrevious: !bottomWritten,
+  };
+
+  // Continuity: a Bottom is the previous Top.
+  if (bottomWritten && last)
+    for (const [f, read_, prev, unit] of [
+      ["bottomKsh", bottomKsh, line.lastKsh!, "Ksh"],
+      ["bottomL", bottomL, line.lastL!, "litres"],
+    ] as const)
+      if (Math.abs(read_ - prev) > 0.005)
+        flag(
+          "warn",
+          `Bottom ${unit} ${fmt(read_)} is not the previous Top ${fmt(prev)}${
+            oneDigitApart(read_, prev)
+              ? ". Only one digit differs, so it is probably a misread"
+              : ` (${read_ > prev ? "+" : ""}${fmt(r2(read_ - prev))})`
+          }.`,
+          { label: "Use previous Top", field: f, value: prev },
+        );
+
+  if (movedKsh < 0 || movedL < 0) {
+    flag(
+      "error",
+      `Top ${movedKsh < 0 ? "Ksh" : "litres"} is below its Bottom. A meter cannot go backwards.`,
+    );
+    return { ...out, status: "error" };
+  }
+
+  // Only a Top was written and nobody wrote a sale for it.
+  const readingOnly =
+    (!bottomWritten || line.countMovement === false) &&
+    !has(line.writtenKsh) &&
+    !has(line.writtenL);
+  if (readingOnly && line.countMovement !== true) {
+    if (movedKsh === 0 && movedL === 0) return { ...out, status: "carried" };
+    if (line.countMovement === undefined)
+      flag(
+        "ask",
+        `only one reading is on the page. It moved ${fmt(movedKsh)} Ksh / ${fmt(movedL)} L since the last shift. Count it as sales?`,
+      );
+    return { ...out, status: "reading_only" };
+  }
+
+  // A written sale that agrees with the meters is the figure in the book.
+  let ksh = movedKsh;
+  let litres = movedL;
+  if (has(line.writtenKsh)) {
+    if (Math.abs(line.writtenKsh - movedKsh) <= TOLERANCE)
+      ksh = line.writtenKsh;
+    else {
+      const should = r2(bottomKsh + line.writtenKsh);
+      flag(
+        "warn",
+        `the page says ${fmt(line.writtenKsh)} Ksh sold, the readings give ${fmt(movedKsh)}. The readings are used.`,
+        oneDigitApart(should, topKsh)
+          ? { label: `Use Top ${fmt(should)}`, field: "topKsh", value: should }
+          : undefined,
+      );
+    }
+  }
+  if (has(line.writtenL)) {
+    if (Math.abs(line.writtenL - movedL) <= 0.05) litres = line.writtenL;
+    else {
+      const should = r2(bottomL + line.writtenL);
+      flag(
+        "warn",
+        `the page says ${fmt(line.writtenL)} litres sold, the readings give ${fmt(movedL)}. The readings are used.`,
+        oneDigitApart(should, topL)
+          ? { label: `Use Top ${fmt(should)} L`, field: "topL", value: should }
+          : undefined,
+      );
+    }
+  }
+  const price = litres > 0 ? r2(ksh / litres) : null;
+  const testL = Math.min(Math.max(line.testL || 0, 0), litres);
+  if (testL > 0 && litres > 0) {
+    // Poured back into the tank: the meters moved, nothing was sold.
+    ksh = r2(ksh - (testL * ksh) / litres);
+    litres = r2(litres - testL);
+  }
+  return { ...out, status: "sold", ksh, litres, testL, price };
+}
+
+export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
+  const key = `${draft.date}_${draft.shift}`;
+  const flags: Flag[] = (ctx.conflicts || []).map((text) => ({
+    level: "warn",
+    text,
+  }));
+  const nozzles = draft.nozzles.map((n) => closeNozzle(n, flags));
+
+  for (const b of draft.unplaced)
+    flags.push({
+      level: "error",
+      text: `${fmt(b.topKsh ?? b.topL ?? 0)} matches no nozzle. Choose which one it is.`,
+    });
+  for (const n of draft.nozzles)
+    if (n.uncertain.length)
+      flags.push({
+        level: "warn",
+        nozzleId: n.id,
+        text: `No.${n.no} ${title(n.fuel)}: hard to read on the page. Compare the marked figures with the photo.`,
+      });
+
+  // Shillings per litre: nozzles of one fuel sell at one price.
+  const checkPrice = (n: NozzleResult) => {
+    if (n.price === null || n.litres < 2) return;
+    const others = nozzles
+      .filter((o) => o.id !== n.id && o.fuel === n.fuel && o.litres >= 2)
+      .map((o) => o.price!);
+    const expected = ctx.prices?.[n.fuel] || others[0];
+    if (!expected) return;
+    if (Math.abs(n.price - expected) / expected > 0.03)
+      flags.push({
+        level: "warn",
+        nozzleId: n.id,
+        text: `No.${n.no} ${title(n.fuel)}: ${fmt(n.ksh)} / ${fmt(n.litres)} L is ${fmt(n.price)} per litre, but the price is about ${fmt(expected)}. One of its readings is probably wrong.`,
+      });
+  };
+  nozzles.forEach(checkPrice);
+
+  const byFuel: ShiftResult["byFuel"] = {};
+  for (const n of nozzles) {
+    const row = (byFuel[n.fuel] ??= { ksh: 0, litres: 0 });
+    row.ksh = r2(row.ksh + n.ksh);
+    row.litres = r2(row.litres + n.litres);
+  }
+  const ksh = r2(nozzles.reduce((s, n) => s + n.ksh, 0));
+  const litres = r2(nozzles.reduce((s, n) => s + n.litres, 0));
+
+  const salesDiff = has(draft.totalSales) ? r2(ksh - draft.totalSales) : null;
+  const agrees = salesDiff !== null && Math.abs(salesDiff) <= TOLERANCE;
+  const totalSales = agrees ? draft.totalSales! : ksh;
+  if (salesDiff !== null && !agrees) {
+    const uncounted = nozzles.find(
+      (n) =>
+        n.status === "reading_only" &&
+        Math.abs(n.movedKsh + salesDiff) <= TOLERANCE,
+    );
+    flags.push({
+      level: "warn",
+      text: `The page says total sales ${fmt(draft.totalSales!)}, the readings give ${fmt(ksh)} (difference ${fmt(salesDiff)}).${
+        uncounted ? ` Counting No.${uncounted.no} would explain it.` : ""
+      }`,
+      nozzleId: uncounted?.id,
+    });
+  }
+
+  for (const e of draft.expenses) {
+    if (!has(e.amount))
+      flags.push({
+        level: "error",
+        text: `Expense "${e.name}": the amount could not be read.`,
+      });
+    else if (
+      has(e.quantity) &&
+      has(e.unitPrice) &&
+      Math.abs(e.quantity * e.unitPrice - e.amount) > TOLERANCE
+    )
+      flags.push({
+        level: "warn",
+        text: `Expense "${e.name}": ${e.quantity} x ${fmt(e.unitPrice)} is ${fmt(r2(e.quantity * e.unitPrice))}, but ${fmt(e.amount)} is written.`,
+      });
+  }
+
+  const till = r2(draft.tills.reduce((s, t) => s + (t || 0), 0));
+  const expenses = r2(draft.expenses.reduce((s, e) => s + (e.amount || 0), 0));
+  const expectedCash = r2(totalSales - till - expenses);
+  const cashWritten = has(draft.cash);
+  const cash = cashWritten ? draft.cash! : expectedCash;
+  const cashDiff = r2(cash - expectedCash);
+  const off = Math.abs(cashDiff);
+  const cashLevel = off <= TOLERANCE ? "ok" : off <= 50 ? "warn" : "bad";
+  if (!draft.tills.length)
+    flags.push({ level: "warn", text: "No Till amount was found." });
+  if (!cashWritten)
+    flags.push({
+      level: "info",
+      text: `No Cash amount was written, so ${fmt(expectedCash)} is calculated.`,
+    });
+  else if (cashLevel === "bad")
+    flags.push({
+      level: "warn",
+      text: `Cash is ${cashDiff < 0 ? "short" : "over"} by ${fmt(off)}.`,
+    });
+
+  const prev = previousDips(ctx.history, key);
+  const dips: FuelDip[] = Object.entries(draft.dips)
+    .filter(([fuel, d]) => has(d.closing) || byFuel[fuel] || prev[fuel])
+    .map(([fuel, d]) => {
+      const previous = prev[fuel]?.litres ?? null;
+      const sold =
+        has(d.closing) && previous !== null
+          ? r2(previous + (d.delivered || 0) - d.closing)
+          : null;
+      const pump = byFuel[fuel]?.litres ?? 0;
+      if (!has(d.closing))
+        flags.push({
+          level: "warn",
+          text: `${title(fuel)} dipstick is missing.`,
+        });
+      else if (sold !== null && sold < 0)
+        flags.push({
+          level: "warn",
+          text: `${title(fuel)} dipstick rose by ${fmt(-sold)} L. If fuel was offloaded, enter the litres delivered.`,
+        });
+      return {
+        fuel,
+        previous,
+        previousKey: prev[fuel]?.key ?? null,
+        delivered: d.delivered || 0,
+        closing: d.closing,
+        sold,
+        pump,
+        variance: sold === null ? null : r2(pump - sold),
+      };
+    });
+
+  const latest = shiftsBefore(ctx.history, key)[0] ?? null;
+  const skipped = skippedShifts(latest, key);
+  if (skipped.length)
+    flags.push({
+      level: "warn",
+      text: `${skipped.length === 1 ? `${shiftName(skipped[0])} was` : `${skipped.length} shifts (${shiftName(skipped[0])} to ${shiftName(skipped[skipped.length - 1])}) were`} never saved. Sales in between appear as a difference between Bottom and previous Top.`,
+    });
+  const later = ctx.history?.[nextShift(key)];
+  if (later) {
+    const bottoms = Object.values(shiftPumpsByFuel(later)).flat() as any[];
+    for (const n of nozzles) {
+      const row = bottoms.find((p) => String(p.id) === n.id);
+      const open = num(row?.openingKsh);
+      if (open && Math.abs(open - n.topKsh) > 0.005)
+        flags.push({
+          level: "warn",
+          nozzleId: n.id,
+          text: `No.${n.no} ${title(n.fuel)}: ${shiftName(nextShift(key))} is already saved with Bottom ${fmt(open)}, but this Top is ${fmt(n.topKsh)}.`,
+        });
+    }
+  }
+
+  return {
+    key,
+    nozzles,
+    byFuel,
+    ksh,
+    litres,
+    totalSales,
+    salesDiff,
+    till,
+    expenses,
+    expectedCash,
+    cash,
+    cashWritten,
+    cashDiff,
+    cashLevel,
+    dips,
+    flags,
+    canFinalise: nozzles.length > 0 && !flags.some((f) => f.level === "error"),
+  };
+}
+
+/** "29 Dec Night" */
+export function shiftName(key: string): string {
+  const [date, shift] = key.split("_");
+  const [y, m, d] = date.split("-").map(Number);
+  const month = new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en", {
+    month: "short",
+    timeZone: "UTC",
+  });
+  return `${String(d).padStart(2, "0")} ${month} ${shift}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* The month                                                           */
+/* ------------------------------------------------------------------ */
+
+export interface MonthRow {
+  key: string;
+  petrolKsh: number;
+  petrolL: number;
+  dieselKsh: number;
+  dieselL: number;
+  otherKsh: number;
+  otherL: number;
+  ksh: number;
+}
+
+export interface MonthReport {
+  month: string;
+  rows: MonthRow[];
+  /** Shifts of the period with no saved sales. */
+  missing: string[];
+  through: string | null;
+  complete: boolean;
+  total: Omit<MonthRow, "key">;
+}
+
+/** Every shift of `month` ("2026-12") up to `through`, or to the last saved. */
+export function monthReport(
+  history: Record<string, any> | undefined,
+  month: string,
+  through?: string,
+): MonthReport {
+  const saved = Object.keys(history || {})
+    .filter((k) => isShiftKey(k) && k.startsWith(month))
+    .sort((a, b) => (shiftOrder(a) < shiftOrder(b) ? -1 : 1));
+  const rows: MonthRow[] = [];
+  for (const k of saved) {
+    const totals = shiftFuelTotals(history![k]);
+    // Opened but never filled in is not a shift that sold nothing.
+    if (
+      !history![k]?.shiftClose &&
+      !Object.values(totals).some((t) => t.amount)
+    )
+      continue;
+    const row: MonthRow = {
+      key: k,
+      petrolKsh: r2(totals.petrol?.amount ?? 0),
+      petrolL: r2(totals.petrol?.litres ?? 0),
+      dieselKsh: r2(totals.diesel?.amount ?? 0),
+      dieselL: r2(totals.diesel?.litres ?? 0),
+      otherKsh: 0,
+      otherL: 0,
+      ksh: 0,
+    };
+    for (const [fuel, t] of Object.entries(totals))
+      if (fuel !== "petrol" && fuel !== "diesel") {
+        row.otherKsh = r2(row.otherKsh + t.amount);
+        row.otherL = r2(row.otherL + t.litres);
+      }
+    row.ksh = r2(row.petrolKsh + row.dieselKsh + row.otherKsh);
+    rows.push(row);
+  }
+  const [y, m] = month.split("-").map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lastOfMonth = `${month}-${String(days).padStart(2, "0")}_Night`;
+  const end = through ?? rows[rows.length - 1]?.key ?? null;
+  const inRange = rows.filter(
+    (r) => end !== null && shiftOrder(r.key) <= shiftOrder(end),
+  );
+  const have = new Set(inRange.map((r) => r.key));
+  const missing: string[] = [];
+  if (end)
+    for (
+      let k = `${month}-01_Day`;
+      shiftOrder(k) <= shiftOrder(end) && k.startsWith(month);
+      k = nextShift(k)
+    )
+      if (!have.has(k)) missing.push(k);
+  const add = (f: keyof Omit<MonthRow, "key">) =>
+    r2(inRange.reduce((s, r) => s + r[f], 0));
+  return {
+    month,
+    rows: inRange,
+    missing,
+    through: end,
+    complete: end === lastOfMonth && missing.length === 0,
+    total: {
+      petrolKsh: add("petrolKsh"),
+      petrolL: add("petrolL"),
+      dieselKsh: add("dieselKsh"),
+      dieselL: add("dieselL"),
+      otherKsh: add("otherKsh"),
+      otherL: add("otherL"),
+      ksh: add("ksh"),
+    },
+  };
+}
+
+export interface PastedRow {
+  key: string;
+  petrolKsh: number;
+  dieselKsh: number;
+  petrolL: number;
+  dieselL: number;
+}
+
+/**
+ * A shift known only by its totals, from a monthly table. Stored as one line
+ * per fuel without readings, so every report counts it and no nozzle appears.
+ */
+export function totalsRecord(row: PastedRow, at: string): any {
+  const [date, shift] = row.key.split("_");
+  const line = (fuel: string, salesKsh: number, salesL: number) => [
+    {
+      id: `total-${fuel}`,
+      name: "From the monthly table",
+      openingKsh: 0,
+      closingKsh: 0,
+      openingL: 0,
+      closingL: 0,
+      salesKsh,
+      salesL,
+    },
+  ];
+  const petrol = line("petrol", row.petrolKsh, row.petrolL);
+  const diesel = line("diesel", row.dieselKsh, row.dieselL);
+  return {
+    date,
+    shift,
+    pmsPumps: petrol,
+    agoPumps: diesel,
+    fuelPumpsByType: { petrol, diesel },
+    expenses: [],
+    tillPayment: 0,
+    totalsOnly: true,
+    savedAt: at,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* The saved record                                                    */
+/* ------------------------------------------------------------------ */
+
+export interface AuditEntry {
+  at: string;
+  by: string;
+  reason: string;
+  changes: string[];
+}
+
+export interface ShiftCloseInfo {
+  finalisedAt: string;
+  finalisedBy: string;
+  totalSales: Num;
+  cash: Num;
+  tills: number[];
+  expenses: DraftExpense[];
+  dips: ShiftDraft["dips"];
+  nozzles: NozzleLine[];
+  audit: AuditEntry[];
+  photos?: string[];
+  /** Opened for a correction that is not finished yet. */
+  reopened?: { at: string; by: string; reason: string };
+}
+
+export const isFinalised = (entry: any): boolean =>
+  Boolean(entry?.shiftClose?.finalisedAt) && !entry.shiftClose.reopened;
+
+/** What changed between the closed shift and its correction, in plain words. */
+export function shiftChanges(before: any, draft: ShiftDraft): string[] {
+  const old = before?.shiftClose as ShiftCloseInfo | undefined;
+  if (!old) return [];
+  const out: string[] = [];
+  const say = (v: Num | undefined) => (has(v) ? fmt(v) : "not written");
+  const compare = (label: string, a: Num | undefined, b: Num | undefined) => {
+    if ((a ?? null) !== (b ?? null))
+      out.push(`${label}: ${say(a)} → ${say(b)}`);
+  };
+  compare("Total sales", old.totalSales, draft.totalSales);
+  const sum = (t: number[]) => r2((t || []).reduce((s, x) => s + x, 0));
+  compare("Till", sum(old.tills), sum(draft.tills));
+  compare("Cash", old.cash, draft.cash);
+  for (const fuel of new Set([
+    ...Object.keys(old.dips || {}),
+    ...Object.keys(draft.dips),
+  ])) {
+    const a = old.dips?.[fuel];
+    const b = draft.dips[fuel];
+    compare(`${title(fuel)} dipstick`, a?.closing, b?.closing);
+    compare(`${title(fuel)} delivered`, a?.delivered ?? 0, b?.delivered ?? 0);
+  }
+  const names: Record<(typeof FIELDS)[number], string> = {
+    topKsh: "Top",
+    topL: "Top litres",
+    bottomKsh: "Bottom",
+    bottomL: "Bottom litres",
+    writtenKsh: "written Ksh",
+    writtenL: "written litres",
+  };
+  for (const n of draft.nozzles) {
+    const o = old.nozzles?.find((x) => x.id === n.id);
+    for (const f of FIELDS) compare(`No.${n.no} ${names[f]}`, o?.[f], n[f]);
+    compare(`No.${n.no} test litres`, o?.testL ?? 0, n.testL);
+    if (Boolean(o?.countMovement) !== Boolean(n.countMovement))
+      out.push(
+        `No.${n.no} movement ${n.countMovement ? "counted" : "not counted"}`,
+      );
+  }
+  const line = (e: DraftExpense) => `${e.name} ${say(e.amount)}`;
+  const was = (old.expenses || []).map(line);
+  const now = draft.expenses.map(line);
+  for (const e of was) if (!now.includes(e)) out.push(`Expense removed: ${e}`);
+  for (const e of now) if (!was.includes(e)) out.push(`Expense added: ${e}`);
+  return out;
+}
+
+/**
+ * The shift as the rest of the app stores it. Dashboard, reports, Day Book and
+ * the manual form all read the same record, so it keeps their field names.
+ */
+export function shiftRecord(
+  draft: ShiftDraft,
+  result: ShiftResult,
+  opts: {
+    existing?: any;
+    prices?: Record<string, number>;
+    by: string;
+    at: string;
+    reason?: string;
+    thumbnails?: unknown[];
+    photos?: string[];
+  },
+): any {
+  // Real readings replace totals that were pasted from a monthly table.
+  const { totalsOnly: _totals, ...existing } = opts.existing || {};
+  const pumps: Record<string, any[]> = {};
+  for (const n of result.nozzles) {
+    if (n.status === "no_reading") continue;
+    (pumps[n.fuel] ??= []).push({
+      id: n.id,
+      name: n.name || `No.${n.no}`,
+      nozzleNo: n.no,
+      openingKsh: n.bottomKsh,
+      closingKsh: n.topKsh,
+      openingL: n.bottomL,
+      closingL: n.topL,
+      salesKsh: n.ksh,
+      salesL: n.litres,
+    });
+  }
+  const tanks: Record<string, { opening: number; closing: number }> = {};
+  for (const d of result.dips) {
+    const opening = d.previous ?? d.closing ?? 0;
+    tanks[d.fuel] = { opening, closing: d.closing ?? opening };
+  }
+  const old = existing.shiftClose as ShiftCloseInfo | undefined;
+  const changes = shiftChanges(existing, draft);
+  const info: ShiftCloseInfo = {
+    finalisedAt: opts.at,
+    finalisedBy: opts.by,
+    totalSales: draft.totalSales,
+    cash: draft.cash,
+    tills: draft.tills,
+    expenses: draft.expenses,
+    dips: draft.dips,
+    nozzles: draft.nozzles,
+    audit: [
+      ...(old?.audit || []),
+      ...(old
+        ? [
+            {
+              at: opts.at,
+              by: opts.by,
+              reason: old.reopened?.reason || opts.reason || "Correction",
+              changes,
+            },
+          ]
+        : []),
+    ],
+    photos: opts.photos?.length ? opts.photos : old?.photos,
+  };
+  return {
+    ...existing,
+    date: draft.date,
+    shift: draft.shift,
+    pmsPumps: pumps.petrol || [],
+    agoPumps: pumps.diesel || [],
+    fuelPumpsByType: pumps,
+    fuelPricesByType: {
+      ...(existing.fuelPricesByType || {}),
+      ...(opts.prices || {}),
+    },
+    fuelTankValuesByType: tanks,
+    pmsPrice: opts.prices?.petrol ?? existing.pmsPrice,
+    agoPrice: opts.prices?.diesel ?? existing.agoPrice,
+    pmsTankOpening: tanks.petrol?.opening ?? 0,
+    pmsTankClosing: tanks.petrol?.closing ?? 0,
+    agoTankOpening: tanks.diesel?.opening ?? 0,
+    agoTankClosing: tanks.diesel?.closing ?? 0,
+    expenses: draft.expenses.map((e) => ({
+      desc:
+        has(e.quantity) && has(e.unitPrice)
+          ? `${e.name} (${e.quantity} x ${fmt(e.unitPrice)})`
+          : e.name,
+      amount: e.amount || 0,
+    })),
+    tillPayment: result.till,
+    tillBreakdown: draft.tills,
+    photoThumbnails: opts.thumbnails?.length
+      ? opts.thumbnails
+      : existing.photoThumbnails,
+    savedAt: opts.at,
+    shiftClose: info,
+  };
+}
+
+/** Open a saved shift again, whether it was closed here or typed in the form. */
+export function draftFromRecord(
+  entry: any,
+  history: Record<string, any> | undefined,
+): ShiftDraft {
+  const key = `${entry.date}_${entry.shift}`;
+  const nozzles = stationNozzles(history, key);
+  const info = entry.shiftClose as ShiftCloseInfo | undefined;
+  if (info?.nozzles) {
+    return withPreviousTops(
+      {
+        date: entry.date,
+        shift: entry.shift,
+        nozzles: info.nozzles,
+        unplaced: [],
+        totalSales: info.totalSales,
+        tills: info.tills || [],
+        cash: info.cash,
+        expenses: info.expenses || [],
+        dips: info.dips,
+      },
+      history,
+    );
+  }
+  const rows = shiftPumpsByFuel(entry);
+  const known = new Map(nozzles.map((n) => [n.id, blank(n)]));
+  let next = nozzles.reduce((m, n) => Math.max(m, n.no), 0);
+  for (const [fuel, pumps] of Object.entries(rows))
+    for (const p of pumps as any[]) {
+      const id = String(p.id || "");
+      if (!id) continue;
+      const line =
+        known.get(id) ??
+        blank({
+          id,
+          no: num(p.nozzleNo) ?? nozzleNumber(p.name) ?? ++next,
+          fuel,
+          name: p.name,
+          lastKsh: null,
+          lastL: null,
+          lastKey: null,
+        });
+      if (wasRead(p)) {
+        const moved =
+          num(p.closingKsh) !== num(p.openingKsh) ||
+          num(p.closingL) !== num(p.openingL);
+        known.set(id, {
+          ...line,
+          topKsh: num(p.closingKsh),
+          topL: num(p.closingL),
+          bottomKsh: moved || line.lastKsh === null ? num(p.openingKsh) : null,
+          bottomL: moved || line.lastL === null ? num(p.openingL) : null,
+        });
+      } else known.set(id, line);
+    }
+  const dips: ShiftDraft["dips"] = {
+    petrol: { closing: null, delivered: 0 },
+    diesel: { closing: null, delivered: 0 },
+  };
+  for (const [fuel, litres] of Object.entries(closingDips(entry)))
+    dips[fuel] = { closing: litres, delivered: 0 };
+  return {
+    date: entry.date,
+    shift: entry.shift,
+    nozzles: [...known.values()].sort((a, b) => a.no - b.no),
+    unplaced: [],
+    totalSales: null,
+    tills: entry.tillBreakdown?.length
+      ? entry.tillBreakdown
+      : entry.tillPayment
+        ? [Number(entry.tillPayment)]
+        : [],
+    cash: null,
+    expenses: (entry.expenses || []).map((e: any) => ({
+      name: e.desc || e.name || "Expense",
+      amount: num(e.amount),
+    })),
+    dips,
+  };
+}
