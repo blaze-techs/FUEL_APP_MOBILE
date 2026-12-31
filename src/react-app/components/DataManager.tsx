@@ -30,12 +30,13 @@ import CloudDiagnosticsPanel from "@/react-app/components/CloudDiagnosticsPanel"
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import {
-  createCloudBackup,
+  downloadCloudBackup,
   eraseCloudData,
   readCloudBackup,
   restoreCloudBackup,
 } from "@/react-app/lib/cloud-backup";
 import { triggerSoftReload } from "@/react-app/lib/app-reloader";
+import BackupStatus from "@/react-app/components/BackupStatus";
 
 export default function DataManager() {
   const {
@@ -168,24 +169,17 @@ export default function DataManager() {
   const exportAllCloudData = async () => {
     setExportingCloud(true);
     try {
-      const payload = await createCloudBackup();
-      const keysCount = payload.keyCount;
+      const keysCount = await downloadCloudBackup(
+        `FuelPro_CloudBackup_${new Date()
+          .toISOString()
+          .replace(/[:.]/g, "-")}.json`,
+      );
       if (keysCount === 0) {
         import("@/react-app/lib/toast").then(({ toastInfo }) =>
           toastInfo("No cloud data found to export."),
         );
         return;
       }
-      const dataStr = JSON.stringify(payload, null, 2);
-      const blob = new Blob([dataStr], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `FuelPro_CloudBackup_${new Date()
-        .toISOString()
-        .replace(/[:.]/g, "-")}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
       import("@/react-app/lib/toast").then(({ toastSuccess }) =>
         toastSuccess(`Exported ${keysCount} cloud data sets!`),
       );
@@ -690,6 +684,10 @@ export default function DataManager() {
             >
               Founder Console
             </button>
+          </div>
+
+          <div className="mb-4">
+            <BackupStatus />
           </div>
 
           {/* Tab Navigation - Permission-aware */}

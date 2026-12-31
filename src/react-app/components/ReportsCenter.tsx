@@ -64,6 +64,9 @@ import {
 } from "@/react-app/lib/fuel-cost";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import { isDeliverySale } from "@/react-app/lib/delivery-ledger";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useShopSales } from "@/react-app/hooks/useShopSales";
+import { sumShopSales, type ShopSale } from "@/react-app/lib/shop-sales";
 
 type ReportType =
   | "overall"
@@ -79,13 +82,29 @@ type ReportType =
   | "kra-summary";
 type ReportPeriod = "daily" | "weekly" | "monthly" | "yearly";
 
+const POS_LABEL = "Fuel rung up at the till (included above)";
+
 export default function ReportsCenter() {
   const { state } = useFuel();
+  const { user } = useAuth();
+  const { currentStation } = useStations();
+  const stationId = currentStation?.id;
 
   // Country-aware VAT rate + label (replaces hardcoded "16%")
   const VAT_RATE = getVATRate(getDetectedCountryCode());
   const vatPercentLabel = `${(VAT_RATE * 100).toFixed(0)}%`;
   const isKenya = isKenyaStation();
+
+  // Fuel supplied on the Fuel Statement comes out of the station's own pumps,
+  // so the meters already count it. A station that supplies from a separate
+  // tanker can switch this off.
+  const { data: supplySettings, setData: setSupplySettings } = useCloudKV<{
+    separate?: boolean;
+  }>("report_supply_settings", currentStation?.id, {});
+  const suppliesAreSeparate = supplySettings?.separate === true;
+  const supplyLabel = suppliesAreSeparate
+    ? "Delivery Revenue"
+    : "Fuel supplied on account (included above)";
 
   // Fuel sold, every type, each litre counted once (see shift-totals).
   const fuelTypeApi = useStationFuelTypes();
@@ -109,6 +128,9 @@ export default function ReportsCenter() {
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>("daily");
   const [startDate, setStartDate] = useState(todayLocalISO());
   const [endDate, setEndDate] = useState(todayLocalISO());
+  const shop = useShopSales(stationId, startDate, endDate);
+  const shopByPeriod = (): Record<string, ShopSale[]> =>
+    groupByPeriod(shop.sales);
 
   // Expenses recorded via the Expenses tab live in a SEPARATE cloud store
   // (key `expenses_data`, written by ExpenseTracker), NOT inside
@@ -116,9 +138,6 @@ export default function ReportsCenter() {
   // Profit & Loss, and Overall reports reflect the real expenses a user
   // actually recorded — otherwise every cost line shows $0 even when the
   // Expenses tab has data.
-  const { user } = useAuth();
-  const { currentStation } = useStations();
-  const stationId = currentStation?.id;
   const [canonicalExporting, setCanonicalExporting] = useState<
     "csv" | "xlsx" | "pdf" | null
   >(null);
@@ -288,7 +307,13 @@ export default function ReportsCenter() {
       0,
     );
 
-    const outputVAT = calculateVAT(totalSalesRevenue);
+    const shopTotals = sumShopSales(shop.sales);
+    const fuelVAT = calculateVAT(totalSalesRevenue);
+    const outputVAT = {
+      vatAmount: fuelVAT.vatAmount + shopTotals.vat,
+      netAmount: fuelVAT.netAmount + shopTotals.amount - shopTotals.vat,
+      inclusiveAmount: fuelVAT.inclusiveAmount + shopTotals.amount,
+    };
 
     // Input VAT (Purchases - from offloading)
     const offloadingRecords = filterByDateRange(state.offloadingRecords);
@@ -316,6 +341,8 @@ export default function ReportsCenter() {
     const salesHistory = Object.values(state.salesHistory);
     const filteredSales = filterByDateRange(salesHistory);
     const groupedSales = groupByPeriod(filteredSales);
+    const shopSales = shopByPeriod();
+    for (const period of Object.keys(shopSales)) groupedSales[period] ??= [];
 
     return Object.entries(groupedSales)
       .map(([date, sales]: [string, any[]]) => {
@@ -368,13 +395,28 @@ export default function ReportsCenter() {
 
           return items;
         });
+        const goods = sumShopSales(shopSales[date] || []);
+        if (goods.amount > 0)
+          transactions.push({
+            receiptNo: `${state.companyData.etrInvoicePrefix || "ETR"}${String(receiptNo++).padStart(6, "0")}`,
+            time: "-",
+            description: `Shop sales (${goods.count})`,
+            quantity: goods.count,
+            unit: "sales",
+            unitPrice: goods.amount / goods.count,
+            grossAmount: goods.amount,
+            vatAmount: goods.vat,
+            netAmount: goods.amount - goods.vat,
+            vatRate: goods.vat > 0 ? `${(VAT_RATE * 100).toFixed(0)}%` : "0%",
+          });
 
         const totals = transactions.reduce(
           (acc, t) => ({
             grossAmount: acc.grossAmount + t.grossAmount,
             vatAmount: acc.vatAmount + t.vatAmount,
             netAmount: acc.netAmount + t.netAmount,
-            quantity: acc.quantity + t.quantity,
+            // Litres only: a count of shop sales is not a volume.
+            quantity: acc.quantity + (t.unit === "L" ? t.quantity : 0),
           }),
           { grossAmount: 0, vatAmount: 0, netAmount: 0, quantity: 0 },
         );
@@ -537,6 +579,8 @@ export default function ReportsCenter() {
     // Cloud expenses from the Expenses tab, grouped per period.
     const cloudByPeriod = cloudExpensesByPeriod();
     const cloudExpenseTotalByPeriod: Record<string, number> = {};
+    const shopSales = shopByPeriod();
+    for (const period of Object.keys(shopSales)) groupedSales[period] ??= [];
     const allFuelCosts = fuelCostFor(filteredSales);
     Object.entries(cloudByPeriod).forEach(([period, exps]: [string, any[]]) => {
       cloudExpenseTotalByPeriod[period] = exps
@@ -546,11 +590,11 @@ export default function ReportsCenter() {
 
     const profitLossData = Object.entries(groupedSales).map(
       ([period, sales]: [string, any[]]) => {
-        const totalRevenue = sales.reduce((sum, sale) => {
-          // DYNAMIC: includes ALL fuel types via fuelRevenueFor (was
-          // hardcoded PMS/AGO only, silently dropping Kerosene/LPG/etc.)
-          return sum + fuelRevenueFor(sale);
-        }, 0);
+        const goods = sumShopSales(shopSales[period] || []);
+        const totalRevenue = sales.reduce(
+          (sum, sale) => sum + fuelRevenueFor(sale),
+          goods.amount,
+        );
 
         const totalExpenses =
           sales.reduce((sum, sale) => {
@@ -568,7 +612,7 @@ export default function ReportsCenter() {
           0,
         );
         const fuelCosts = fuelCostFor(sales);
-        const grossProfit = totalRevenue - fuelCosts.cost;
+        const grossProfit = totalRevenue - fuelCosts.cost - goods.cost;
         const netProfit = grossProfit - totalExpenses;
         const profitMargin =
           totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
@@ -576,6 +620,9 @@ export default function ReportsCenter() {
         return {
           period,
           totalRevenue,
+          shopRevenue: goods.amount,
+          shopCost: goods.cost,
+          uncostedShop: goods.uncosted,
           totalExpenses,
           tillPayments,
           fuelCost: fuelCosts.cost,
@@ -593,6 +640,9 @@ export default function ReportsCenter() {
         profitLossData.push({
           period,
           totalRevenue: 0,
+          shopRevenue: 0,
+          shopCost: 0,
+          uncostedShop: 0,
           totalExpenses: expTotal,
           tillPayments: 0,
           fuelCost: 0,
@@ -668,8 +718,12 @@ export default function ReportsCenter() {
       0,
     );
 
-    const grossRevenue = totalSalesRevenue + totalDeliveryRevenue;
-    const totalCosts = totalExpenses + fuelCosts.cost;
+    const goods = sumShopSales(shop.sales);
+    const grossRevenue =
+      totalSalesRevenue +
+      goods.amount +
+      (suppliesAreSeparate ? totalDeliveryRevenue : 0);
+    const totalCosts = totalExpenses + fuelCosts.cost + goods.cost;
     const netProfit = grossRevenue - totalCosts;
     const profitMargin =
       grossRevenue > 0 ? (netProfit / grossRevenue) * 100 : 0;
@@ -679,6 +733,9 @@ export default function ReportsCenter() {
       totalSalesRevenue,
       totalPOSRevenue,
       totalDeliveryRevenue,
+      shopRevenue: goods.amount,
+      shopCost: goods.cost,
+      uncostedShop: goods.uncosted,
       totalCosts,
       totalExpenses,
       totalOffloadingCosts,
@@ -692,6 +749,7 @@ export default function ReportsCenter() {
       fuelInventoryChange: totalFuelPurchased - totalFuelSold,
       transactionCounts: {
         sales: filteredSales.length,
+        shop: goods.count,
         deliveries: deliveryRecords.length,
         offloading: offloadingRecords.length,
       },
@@ -840,8 +898,9 @@ export default function ReportsCenter() {
         head: [["Description", "Amount (" + currency + ")"]],
         body: [
           ["Fuel Sales Revenue", formatNumber(data.totalSalesRevenue)],
-          ["POS Transactions", formatNumber(data.totalPOSRevenue)],
-          ["Delivery Revenue", formatNumber(data.totalDeliveryRevenue)],
+          [POS_LABEL, formatNumber(data.totalPOSRevenue)],
+          [supplyLabel, formatNumber(data.totalDeliveryRevenue)],
+          ["Shop Sales", formatNumber(data.shopRevenue)],
           ["GROSS REVENUE", formatNumber(data.grossRevenue)],
         ],
         theme: "grid",
@@ -1115,7 +1174,9 @@ export default function ReportsCenter() {
             head: [[periodData.period, "Amount (" + currency + ")"]],
             body: [
               ["Revenue", formatNumber(periodData.totalRevenue)],
+              ["  of which shop sales", formatNumber(periodData.shopRevenue)],
               ["Cost of Fuel Sold", formatNumber(periodData.fuelCost)],
+              ["Cost of Shop Goods", formatNumber(periodData.shopCost)],
               ["Expenses", formatNumber(periodData.totalExpenses)],
               ["Net Profit", formatNumber(periodData.netProfit)],
               ["Profit Margin", formatNumber(periodData.profitMargin, 1) + "%"],
@@ -1192,14 +1253,16 @@ export default function ReportsCenter() {
       const data = calculateOverallReport();
       ws_data.push(
         ["REVENUE SUMMARY", ""],
-        ["Sales Revenue", data.totalSalesRevenue],
-        ["POS Transactions", data.totalPOSRevenue],
-        ["Delivery Revenue", data.totalDeliveryRevenue],
+        ["Fuel Sales Revenue", data.totalSalesRevenue],
+        [POS_LABEL, data.totalPOSRevenue],
+        [supplyLabel, data.totalDeliveryRevenue],
+        ["Shop Sales", data.shopRevenue],
         ["Gross Revenue", data.grossRevenue],
         [],
         ["COSTS & EXPENSES", ""],
         ["Operating Expenses", data.totalExpenses],
         ["Cost of Fuel Sold", data.fuelCost],
+        ["Cost of Shop Goods", data.shopCost],
         ["Total Costs", data.totalCosts],
         [],
         ["PROFITABILITY", ""],
@@ -1295,7 +1358,9 @@ export default function ReportsCenter() {
       ws_data.push([
         "Period",
         "Revenue",
+        "Shop Sales (in revenue)",
         "Cost of Fuel Sold",
+        "Cost of Shop Goods",
         "Expenses",
         "Net Profit",
         "Margin",
@@ -1304,7 +1369,9 @@ export default function ReportsCenter() {
         ws_data.push([
           p.period,
           p.totalRevenue,
+          p.shopRevenue,
           p.fuelCost,
+          p.shopCost,
           p.totalExpenses,
           p.netProfit,
           `${formatNumber(p.profitMargin, 1)}%`,
@@ -1362,13 +1429,15 @@ export default function ReportsCenter() {
     if (activeReport === "overall") {
       const data = calculateOverallReport();
       txt += `REVENUE SUMMARY\n`;
-      txt += `  Sales Revenue:      ${currency} ${formatNumber(data.totalSalesRevenue)}\n`;
-      txt += `  POS Transactions:   ${currency} ${formatNumber(data.totalPOSRevenue)}\n`;
-      txt += `  Delivery Revenue:   ${currency} ${formatNumber(data.totalDeliveryRevenue)}\n`;
+      txt += `  Fuel Sales Revenue: ${currency} ${formatNumber(data.totalSalesRevenue)}\n`;
+      txt += `  ${POS_LABEL}: ${currency} ${formatNumber(data.totalPOSRevenue)}\n`;
+      txt += `  ${supplyLabel}: ${currency} ${formatNumber(data.totalDeliveryRevenue)}\n`;
+      txt += `  Shop Sales:         ${currency} ${formatNumber(data.shopRevenue)}\n`;
       txt += `  GROSS REVENUE:      ${currency} ${formatNumber(data.grossRevenue)}\n\n`;
       txt += `COSTS & EXPENSES\n`;
       txt += `  Operating Expenses: ${currency} ${formatNumber(data.totalExpenses)}\n`;
       txt += `  Cost of Fuel Sold:  ${currency} ${formatNumber(data.fuelCost)}\n`;
+      txt += `  Cost of Shop Goods: ${currency} ${formatNumber(data.shopCost)}\n`;
       txt += `  TOTAL COSTS:        ${currency} ${formatNumber(data.totalCosts)}\n\n`;
       txt += `${"=".repeat(40)}\n`;
       txt += `  NET PROFIT:         ${currency} ${formatNumber(data.netProfit)}\n`;
@@ -1548,6 +1617,15 @@ export default function ReportsCenter() {
       </p>
     ) : null;
 
+  const uncostedShopNote = (amount: number) =>
+    amount > 0 ? (
+      <p className="mt-3 text-sm text-amber-700 dark:text-amber-300">
+        {currencySymbol} {formatNumber(amount)} of shop sales has no cost price,
+        so profit is overstated. Sell stocked products in the Enhanced POS and
+        set their cost price under Stock Management, Products.
+      </p>
+    ) : null;
+
   const renderProfitLossReport = () => {
     const data = calculateProfitLossReport();
 
@@ -1596,14 +1674,21 @@ export default function ReportsCenter() {
                 <div className="text-2xl font-bold text-green-600">
                   {currencySymbol} {formatNumber(periodData.totalRevenue)}
                 </div>
+                {periodData.shopRevenue > 0 && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    includes {currencySymbol}{" "}
+                    {formatNumber(periodData.shopRevenue)} shop sales
+                  </p>
+                )}
               </div>
 
               <div className="bg-white dark:bg-gray-800 p-4 rounded-lg">
                 <h6 className="text-sm font-medium text-gray-600 dark:text-gray-500 dark:text-gray-400 mb-2">
-                  Cost of Fuel Sold
+                  Cost of Goods Sold
                 </h6>
                 <div className="text-2xl font-bold text-red-600">
-                  {currencySymbol} {formatNumber(periodData.fuelCost)}
+                  {currencySymbol}{" "}
+                  {formatNumber(periodData.fuelCost + periodData.shopCost)}
                 </div>
               </div>
 
@@ -1633,6 +1718,7 @@ export default function ReportsCenter() {
               {formatNumber(periodData.tillPayments)}
             </div>
             {uncostedNote(periodData.uncostedLitres)}
+            {uncostedShopNote(periodData.uncostedShop)}
           </div>
         ))}
       </div>
@@ -1643,6 +1729,7 @@ export default function ReportsCenter() {
     const data = calculateOverallReport();
     const hasData =
       data.transactionCounts.sales > 0 ||
+      data.transactionCounts.shop > 0 ||
       data.transactionCounts.deliveries > 0 ||
       data.transactionCounts.offloading > 0;
 
@@ -1716,25 +1803,58 @@ export default function ReportsCenter() {
             </h5>
             <div className="space-y-3">
               <div className="flex justify-between items-center">
-                <span>Sales Revenue</span>
+                <span>Fuel Sales Revenue</span>
                 <span className="font-medium">
                   {currencySymbol} {formatNumber(data.totalSalesRevenue)}
                 </span>
               </div>
               {data.totalPOSRevenue > 0 && (
                 <div className="flex justify-between items-center text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400 pl-4">
-                  <span>↳ POS Transactions</span>
+                  <span>↳ {POS_LABEL}</span>
                   <span>
                     {currencySymbol} {formatNumber(data.totalPOSRevenue)}
                   </span>
                 </div>
               )}
-              <div className="flex justify-between items-center">
-                <span>Delivery Revenue</span>
-                <span className="font-medium">
+              <div
+                className={
+                  suppliesAreSeparate
+                    ? "flex justify-between items-center"
+                    : "flex justify-between items-center text-sm text-gray-500 dark:text-gray-400 pl-4"
+                }
+              >
+                <span>
+                  {suppliesAreSeparate ? "" : "↳ "}
+                  {supplyLabel}
+                </span>
+                <span>
                   {currencySymbol} {formatNumber(data.totalDeliveryRevenue)}
                 </span>
               </div>
+              <div className="flex justify-between items-center">
+                <span>Shop Sales</span>
+                <span className="font-medium">
+                  {currencySymbol} {formatNumber(data.shopRevenue)}
+                </span>
+              </div>
+              {shop.incomplete && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Some shop sales could not be loaded, so this total may be low.
+                  Check your connection and open the report again.
+                </p>
+              )}
+              <label className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-400">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={!suppliesAreSeparate}
+                  onChange={(e) =>
+                    setSupplySettings({ separate: !e.target.checked })
+                  }
+                />
+                Fuel on the Fuel Statement comes through the station's metered
+                pumps (do not count it twice)
+              </label>
               <div className="flex justify-between items-center border-t pt-2">
                 <span className="font-semibold">Total Revenue</span>
                 <span className="font-bold text-green-600">
@@ -1763,6 +1883,12 @@ export default function ReportsCenter() {
                   {currencySymbol} {formatNumber(data.fuelCost)}
                 </span>
               </div>
+              <div className="flex justify-between items-center">
+                <span>Cost of Shop Goods</span>
+                <span className="font-medium">
+                  {currencySymbol} {formatNumber(data.shopCost)}
+                </span>
+              </div>
               <div className="flex justify-between items-center border-t pt-2">
                 <span className="font-semibold">Total Costs</span>
                 <span className="font-bold text-red-600">
@@ -1770,6 +1896,7 @@ export default function ReportsCenter() {
                 </span>
               </div>
               {uncostedNote(data.uncostedLitres)}
+              {uncostedShopNote(data.uncostedShop)}
             </div>
           </div>
         </div>

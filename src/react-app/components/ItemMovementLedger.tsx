@@ -12,6 +12,7 @@ import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { fetchInventoryTransactions } from "@/react-app/lib/pos-service";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { foldRepeats } from "@/react-app/lib/stock-repeats";
 
 const KEY = "item_movement_entries";
 
@@ -82,7 +83,7 @@ export default function ItemMovementLedger() {
       const txns = await fetchInventoryTransactions(stationId, undefined, 200);
       if (cancelled) return;
       setAutoEntries(
-        txns.map((t: any) => ({
+        foldRepeats(txns).map((t: any) => ({
           id: `auto_${t.id}`,
           item: t.products?.name || "Unknown item",
           type: mapTransactionType(t.transaction_type || ""),

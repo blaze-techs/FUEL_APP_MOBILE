@@ -69,7 +69,8 @@ import {
   readScopedLocal,
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
-import { localDateISO } from "@/react-app/lib/dates";
+import { localDateISO, shiftForTime } from "@/react-app/lib/dates";
+import { archiveShopSales } from "@/react-app/lib/shop-sales";
 import { recordDay } from "@/react-app/lib/record-fields";
 import { carryPumpsForward } from "@/react-app/lib/meter-delta";
 
@@ -115,6 +116,21 @@ interface POSTransaction {
   cuSignature: string;
   fiscalCounter: number;
   qrCodeData: string;
+}
+
+/**
+ * Next number after the highest one used. Counting the saved sales instead
+ * repeated number 201 for ever, because only 200 are kept.
+ */
+export function nextFiscalNumber(
+  saved: Array<{ fiscalCounter?: number }>,
+): number {
+  return (
+    saved.reduce(
+      (max, t) => Math.max(max, Number(t?.fiscalCounter) || 0),
+      saved.length,
+    ) + 1
+  );
 }
 
 export default function PointOfSale() {
@@ -329,7 +345,7 @@ export default function PointOfSale() {
         // Seed the fiscal counter from the persisted sale history so invoice
         // numbers never collide across sessions/devices (a fresh device would
         // otherwise reset to #1 and re-generate today's invoice numbers).
-        setFiscalCounter((prev) => Math.max(prev, cloud.length + 1));
+        setFiscalCounter((prev) => Math.max(prev, nextFiscalNumber(cloud)));
       }
       if (!cancelled) cloudLoadCompleteRef.current = true;
     })();
@@ -341,7 +357,7 @@ export default function PointOfSale() {
       (val) => {
         if (!val || !Array.isArray(val) || localModifiedRef.current) return;
         setTransactions(val);
-        setFiscalCounter((prev) => Math.max(prev, val.length + 1));
+        setFiscalCounter((prev) => Math.max(prev, nextFiscalNumber(val)));
       },
     );
     return () => {
@@ -965,6 +981,10 @@ export default function PointOfSale() {
       console.warn("POS localStorage cache write failed:", cacheErr);
     }
     await cloudStorageService.set("pos_transactions", trimmed, stationId);
+    // The list above drops older sales; shop revenue has to outlive it.
+    archiveShopSales(trimmed, stationId).catch((err) =>
+      console.warn("Shop sales archive failed; retried on next sale:", err),
+    );
 
     // Sale is now persisted to cloud — notify the automation engine so
     // downstream reactions (stock adjustment, dashboard refresh, reorder
@@ -1037,8 +1057,7 @@ export default function PointOfSale() {
     timestamp: string,
     payment: string,
   ) => {
-    const date = localDateISO(new Date(timestamp));
-    const shift = new Date(timestamp).getHours() < 14 ? "Day" : "Night";
+    const { date, shift } = shiftForTime(new Date(timestamp));
     const key = `${date}_${shift}`;
 
     // Calculate fuel totals from POS items. Group by canonical fuel type so

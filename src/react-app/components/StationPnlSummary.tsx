@@ -20,6 +20,9 @@ import {
   costOfFuelSold,
   isOperatingExpense,
 } from "@/react-app/lib/fuel-cost";
+import { useShopSales } from "@/react-app/hooks/useShopSales";
+import { sumShopSales } from "@/react-app/lib/shop-sales";
+import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
 
 interface PosTxnLike {
   total?: number;
@@ -49,11 +52,6 @@ export default function StationPnlSummary() {
   const currency = getCurrencySymbol();
   const [range, setRange] = useState<"30d" | "ytd">("30d");
 
-  const { data: txns } = useCloudKV<PosTxnLike[]>(
-    "pos_transactions",
-    stationId,
-    [],
-  );
   const { data: expenses } = useCloudKV<ExpenseLike[]>(
     "expenses_data",
     stationId,
@@ -64,6 +62,12 @@ export default function StationPnlSummary() {
     if (range === "30d") return Date.now() - 30 * 86400000;
     return new Date(new Date().getFullYear(), 0, 1).getTime();
   }, [range]);
+
+  const shop = useShopSales(
+    stationId,
+    localDateISO(new Date(withinRange)),
+    todayLocalISO(),
+  );
 
   const summary = useMemo(() => {
     const inTime = (d?: string) => {
@@ -79,13 +83,7 @@ export default function StationPnlSummary() {
       (sum, shift) => sum + shiftTotals(shift).amount,
       0,
     );
-    const shopRevenue = (txns || []).reduce((sum, t) => {
-      if (!inTime(posSaleDate(t))) return sum;
-      return (t.items || []).reduce(
-        (s, item) => s + (item.fuelType ? 0 : Number(item.total) || 0),
-        sum,
-      );
-    }, 0);
+    const goods = sumShopSales(shop.sales);
     const fuelCosts = costOfFuelSold(
       shifts,
       buildUnitCost(state.offloadingRecords, fuelTypeApi.activeFuelTypes),
@@ -103,7 +101,7 @@ export default function StationPnlSummary() {
         ),
       0,
     );
-    const revenue = fuelRevenue + shopRevenue;
+    const revenue = fuelRevenue + goods.amount;
     const expTotal =
       counted.reduce((s, e) => s + (e.amount || 0), 0) + shiftExpenses;
     const expByCat = new Map<string, number>();
@@ -115,13 +113,14 @@ export default function StationPnlSummary() {
     return {
       revenue,
       expenses: expTotal,
-      fuelCost: fuelCosts.cost,
+      goodsCost: fuelCosts.cost + goods.cost,
+      uncostedShop: goods.uncosted,
       uncostedLitres: fuelCosts.uncostedLitres,
-      net: revenue - fuelCosts.cost - expTotal,
+      net: revenue - fuelCosts.cost - goods.cost - expTotal,
       expByCat: [...expByCat.entries()].sort((a, b) => b[1] - a[1]),
     };
   }, [
-    txns,
+    shop.sales,
     expenses,
     withinRange,
     state.salesHistory,
@@ -156,10 +155,10 @@ export default function StationPnlSummary() {
           </p>
         </div>
         <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-3 text-center">
-          <p className="text-xs text-gray-500">Cost of fuel sold</p>
+          <p className="text-xs text-gray-500">Cost of goods sold</p>
           <p className="text-xl font-bold text-red-500">
             {currency}
-            {formatNumber(summary.fuelCost)}
+            {formatNumber(summary.goodsCost)}
           </p>
         </div>
         <div className="rounded-lg border border-gray-200 dark:border-gray-600 p-3 text-center">
@@ -184,6 +183,13 @@ export default function StationPnlSummary() {
           {formatNumber(summary.uncostedLitres)} L sold has no purchase price,
           so net is overstated. Record the delivery in Fuel Offloading or set a
           cost price in Fuel Types.
+        </p>
+      )}
+      {summary.uncostedShop > 0 && (
+        <p className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+          {currency}
+          {formatNumber(summary.uncostedShop)} of shop sales has no cost price,
+          so net is overstated.
         </p>
       )}
       {summary.expByCat.length > 0 && (

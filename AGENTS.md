@@ -17419,3 +17419,11 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Ledger**: use `isDeliverySale(row)` for delivery revenue. `debt` is a running balance; never sum it.
 - **Tabs**: `config/navigation-config.ts` owns workspaces, `config/subtab-groups.ts` owns headings. Use `SubTabBar`, not hand-made button rows.
 - **On-screen text** must not name products we studied or claim an action that did not happen (agreements open an email draft; the pump board is only a status board).
+
+### Follow-up: shop revenue, night shift, backups
+
+- **Shop revenue**: `pos_transactions` keeps only 200 sales; never total revenue from it. `lib/shop-sales.ts` archives each till sale by month and also reads `sales_enhanced`. Use `useShopSales(stationId, from, to)`.
+- **Shift of a sale**: `shiftForTime()` in `lib/dates.ts`. Day 06:00-14:00; anything before 06:00 is the previous date's Night.
+- **Fuel Statement supplies** are treated as metered pump fuel (already in fuel sales) unless `report_supply_settings.separate` is true.
+- **Stock history**: `foldRepeats` hides copies saved by the old automation fault. Rows are not deleted.
+- **Backups**: `downloadCloudBackup()` also records `last_backup`; `BackupStatus` reminds after 30 days.
