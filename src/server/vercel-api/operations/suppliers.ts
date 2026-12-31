@@ -17,6 +17,19 @@ export async function POST(request: Request): Promise<Response> {
     if (action === "create-po") {
       await requirePermission(ctx, stationId, "purchase.create");
       const items = Array.isArray(body.items) ? body.items : [];
+      if (
+        items.length === 0 ||
+        !items.every(
+          (i: any) =>
+            Number(i.quantity) > 0 &&
+            Number.isFinite(Number(i.unitCost)) &&
+            Number(i.unitCost) >= 0,
+        )
+      )
+        throw Object.assign(
+          new Error("Every item needs a quantity above zero and a price"),
+          { status: 400 },
+        );
       const total = items.reduce(
         (s: number, i: any) =>
           s + Number(i.quantity || 0) * Number(i.unitCost || 0),
@@ -49,12 +62,20 @@ export async function POST(request: Request): Promise<Response> {
               unit_cost: Number(i.unitCost),
             })),
           );
-        if (itemError) throw new Error(itemError.message);
+        if (itemError) {
+          // Never leave an order behind with no items on it.
+          await supabaseAdmin
+            .from("purchase_order_ledger")
+            .delete()
+            .eq("id", po.id);
+          throw new Error(itemError.message);
+        }
       }
       return json({ success: true, data: po });
     }
     if (action === "receive") {
       await requirePermission(ctx, stationId, "purchase.receive");
+      await claimOrderItems(stationId, body);
       const { data: delivery, error } = await supabaseAdmin
         .from("supplier_deliveries")
         .insert({
@@ -71,24 +92,6 @@ export async function POST(request: Request): Promise<Response> {
       for (const i of body.items || []) {
         let tankMovementId: null | string = null,
           inventoryMovementId: null | string = null;
-        if (i.itemId) {
-          const { data: poItem, error: poItemError } = await supabaseAdmin
-            .from("purchase_order_items_ledger")
-            .select("received_quantity,quantity")
-            .eq("id", i.itemId)
-            .eq("purchase_order_id", body.purchaseOrderId)
-            .maybeSingle();
-          if (poItemError) throw new Error(poItemError.message);
-          if (poItem) {
-            const nextReceived =
-              Number(poItem.received_quantity || 0) + Number(i.quantity || 0);
-            const { error: receiptUpdateError } = await supabaseAdmin
-              .from("purchase_order_items_ledger")
-              .update({ received_quantity: nextReceived })
-              .eq("id", i.itemId);
-            if (receiptUpdateError) throw new Error(receiptUpdateError.message);
-          }
-        }
         if (i.fuelTypeId) {
           const { data: m, error: me } = await supabaseAdmin
             .from("tank_movements")
@@ -124,6 +127,14 @@ export async function POST(request: Request): Promise<Response> {
             .single();
           if (me) throw new Error(me.message);
           inventoryMovementId = m.id;
+          await addToStock({
+            stationId,
+            productId: i.productId,
+            quantity: Number(i.quantity),
+            unitCost: i.unitCost ?? null,
+            deliveryId: delivery.id,
+            userId: ctx.userId,
+          });
         }
         await supabaseAdmin.from("supplier_delivery_items").insert({
           delivery_id: delivery.id,
@@ -156,6 +167,116 @@ export async function POST(request: Request): Promise<Response> {
   } catch (e) {
     return errorResponse(e);
   }
+}
+
+/**
+ * Mark the quantities as received before anything else is written. Each update
+ * only succeeds against the quantity that was read, so pressing Receive twice
+ * or on two devices cannot add the same goods to stock twice.
+ */
+async function claimOrderItems(stationId: string, body: any): Promise<void> {
+  const items = Array.isArray(body.items) ? body.items : [];
+  const bad = (message: string, status = 400) =>
+    Object.assign(new Error(message), { status });
+  if (items.length === 0 || !items.every((i: any) => Number(i.quantity) > 0))
+    throw bad("Enter the quantity received");
+  if (!body.purchaseOrderId) return;
+  const { data: po, error } = await supabaseAdmin!
+    .from("purchase_order_ledger")
+    .select("id,status")
+    .eq("id", body.purchaseOrderId)
+    .eq("station_id", stationId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!po) throw bad("Order not found", 404);
+  if (po.status === "received" || po.status === "cancelled")
+    throw bad(`This order is already ${po.status}`, 409);
+
+  const { data: rows, error: rowsError } = await supabaseAdmin!
+    .from("purchase_order_items_ledger")
+    .select("id,description,quantity,received_quantity")
+    .eq("purchase_order_id", po.id);
+  if (rowsError) throw new Error(rowsError.message);
+  const byId = new Map((rows || []).map((r: any) => [r.id, r]));
+  // Check every line before changing any of them.
+  for (const i of items) {
+    if (!i.itemId) continue;
+    const row: any = byId.get(i.itemId);
+    if (!row) throw bad("An item is not on this order");
+    const left = Number(row.quantity) - Number(row.received_quantity || 0);
+    if (Number(i.quantity) > left)
+      throw bad(`${row.description}: only ${left} left to receive`, 409);
+  }
+  for (const i of items) {
+    if (!i.itemId) continue;
+    const row: any = byId.get(i.itemId);
+    const { data: claimed, error: claimError } = await supabaseAdmin!
+      .from("purchase_order_items_ledger")
+      .update({
+        received_quantity:
+          Number(row.received_quantity || 0) + Number(i.quantity),
+      })
+      .eq("id", i.itemId)
+      .eq("received_quantity", row.received_quantity)
+      .select("id");
+    if (claimError) throw new Error(claimError.message);
+    if (!claimed?.length)
+      throw bad("Someone else just received this order. Reload it.", 409);
+  }
+}
+
+/** Raise a product's stock and write the line shown in Stock History. */
+async function addToStock(input: {
+  stationId: string;
+  productId: string;
+  quantity: number;
+  unitCost: number | null;
+  deliveryId: string;
+  userId: string;
+}): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { data: product, error } = await supabaseAdmin!
+      .from("products")
+      .select("stock_quantity,owner_id")
+      .eq("id", input.productId)
+      .eq("station_id", input.stationId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!product) throw new Error("Product not found at this station");
+    const before = Number(product.stock_quantity || 0);
+    const after = before + input.quantity;
+    let update = supabaseAdmin!
+      .from("products")
+      .update({ stock_quantity: after })
+      .eq("id", input.productId);
+    // Only against the quantity just read: a sale may happen meanwhile.
+    update =
+      product.stock_quantity == null
+        ? update.is("stock_quantity", null)
+        : update.eq("stock_quantity", product.stock_quantity);
+    const { data: changed, error: updateError } = await update.select("id");
+    if (updateError) throw new Error(updateError.message);
+    if (!changed?.length) continue;
+    const { error: logError } = await supabaseAdmin!
+      .from("inventory_transactions")
+      .insert({
+        station_id: input.stationId,
+        product_id: input.productId,
+        transaction_type: "purchase",
+        quantity_change: input.quantity,
+        previous_quantity: before,
+        new_quantity: after,
+        unit_cost: input.unitCost,
+        reference_id: input.deliveryId,
+        reference_type: "supplier_delivery",
+        notes: "Shop order received",
+        performed_by: input.userId,
+        owner_id: product.owner_id,
+      });
+    if (logError) throw new Error(logError.message);
+    return;
+  }
+  throw new Error("Stock is changing too quickly. Try again.");
 }
 
 export async function GET(request: Request): Promise<Response> {

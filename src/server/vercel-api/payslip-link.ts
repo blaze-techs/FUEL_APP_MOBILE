@@ -51,6 +51,33 @@ function htmlPage(res: ApiResponse, code: number, title: string): void {
   );
 }
 
+/**
+ * Payslips are in a private bucket, and the saved address is the old public
+ * form, which no longer opens. Sign it for five minutes at the moment it is
+ * used, so revoking or expiring the short link really ends access.
+ */
+async function openableUrl(
+  saved: string,
+  supabaseUrl: string,
+  serviceKey: string,
+): Promise<string> {
+  const prefix = `${supabaseUrl}/storage/v1/object/public/fuelpro-files/payslips/`;
+  if (!saved.startsWith(prefix)) return saved;
+  const path = saved.slice(`${supabaseUrl}/storage/v1/object/public/`.length);
+  const res = await fetch(`${supabaseUrl}/storage/v1/object/sign/${path}`, {
+    method: "POST",
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ expiresIn: 300 }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { signedURL?: string };
+  if (!res.ok || !body.signedURL) return "";
+  return `${supabaseUrl}/storage/v1${body.signedURL}`;
+}
+
 export default async function handler(
   req: IncomingMessage,
   res: ServerResponse,
@@ -148,7 +175,11 @@ export default async function handler(
       htmlPage(wrapRes, 410, "This payslip link has expired");
       return;
     }
-    const target = record.url || "";
+    const target = await openableUrl(
+      record.url || "",
+      SUPABASE_URL,
+      SERVICE_KEY,
+    );
     // STRICT redirect allow-list: only resolve URLs belonging to our storage
     // bucket (avoids open-redirect abuse if app_kv is tampered with).
     if (!target.startsWith(`${SUPABASE_URL}/storage/`)) {

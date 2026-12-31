@@ -42,6 +42,33 @@ function htmlPage(code: number, title: string): Response {
   });
 }
 
+/**
+ * Payslips are in a private bucket, and the saved address is the old public
+ * form, which no longer opens. Sign it for five minutes at the moment it is
+ * used, so revoking or expiring the short link really ends access.
+ */
+async function openableUrl(
+  saved: string,
+  supabaseUrl: string,
+  serviceKey: string,
+): Promise<string> {
+  const prefix = `${supabaseUrl}/storage/v1/object/public/fuelpro-files/payslips/`;
+  if (!saved.startsWith(prefix)) return saved;
+  const path = saved.slice(`${supabaseUrl}/storage/v1/object/public/`.length);
+  const res = await fetch(`${supabaseUrl}/storage/v1/object/sign/${path}`, {
+    method: "POST",
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ expiresIn: 300 }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { signedURL?: string };
+  if (!res.ok || !body.signedURL) return "";
+  return `${supabaseUrl}/storage/v1${body.signedURL}`;
+}
+
 export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   const url = new URL(ctx.request.url);
   const code = url.searchParams.get("code") || "";
@@ -108,7 +135,11 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     if (record.expiresAt && Date.parse(record.expiresAt) < Date.now()) {
       return htmlPage(410, "This payslip link has expired");
     }
-    const target = record.url || "";
+    const target = await openableUrl(
+      record.url || "",
+      SUPABASE_URL,
+      SERVICE_KEY,
+    );
     // STRICT redirect allow-list: storage URLs only (no open redirects).
     if (!target.startsWith(`${SUPABASE_URL}/storage/`)) {
       return htmlPage(502, "Link resolution unavailable");

@@ -43,6 +43,9 @@ export interface UnifiedTransaction {
   date?: string;
   time?: string;
   account_reference?: string;
+  /** The provider's id for this request, to check its result later. */
+  checkout_request_id?: string;
+  provider?: "mpesa" | "payhero";
 }
 
 export interface MpesaIntegrationConfig {
@@ -54,6 +57,8 @@ export interface MpesaIntegrationConfig {
   initiatorName: string;
   initiatorPassword: string;
   shortcode: string;
+  /** Head-office number of a till, when it differs from the till number. */
+  storeNumber?: string;
   accountReference: string;
   environment: "sandbox" | "production";
   enabled: boolean;

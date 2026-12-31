@@ -55,6 +55,7 @@ import {
   mpesaStkPush,
   mpesaStkQuery,
   payheroStkPush,
+  paymentOutcome,
   payheroQueryStatus,
   payheroConfigured,
 } from "@/react-app/lib/integrations-client";
@@ -73,6 +74,7 @@ import { localDateISO, shiftForTime } from "@/react-app/lib/dates";
 import { archiveShopSales } from "@/react-app/lib/shop-sales";
 import { recordDay } from "@/react-app/lib/record-fields";
 import { carryPumpsForward } from "@/react-app/lib/meter-delta";
+import { toastError, toastInfo, toastWarning } from "@/react-app/lib/toast";
 
 const EnhancedPOSView = lazy(() =>
   import("@/react-app/features/pos-enhanced/EnhancedPOS").then((m) => ({
@@ -117,6 +119,26 @@ interface POSTransaction {
   fiscalCounter: number;
   qrCodeData: string;
 }
+
+/** An M-PESA request the customer has not answered yet. */
+interface PendingPosPayment {
+  provider: "mpesa" | "payhero";
+  reference: string;
+  items: CartItem[];
+  phone: string;
+  total: number;
+}
+
+const pendingKey = (stationId?: string) =>
+  `fuelpro_pos_pending_payment_${stationId || "default"}`;
+
+const readPending = (stationId?: string) =>
+  readScopedLocal<PendingPosPayment | null>(pendingKey(stationId), null);
+
+const writePending = (
+  stationId: string | undefined,
+  p: PendingPosPayment | null,
+) => writeScopedLocal(pendingKey(stationId), p);
 
 /**
  * Next number after the highest one used. Counting the saved sales instead
@@ -276,8 +298,17 @@ export default function PointOfSale() {
   const [customItemName, setCustomItemName] = useState("");
   const [customItemPrice, setCustomItemPrice] = useState("");
   const [stkPushStatus, setStkPushStatus] = useState<
-    "idle" | "pending" | "success" | "failed"
+    "idle" | "pending" | "unknown" | "failed"
   >("idle");
+  const [awaitingPayment, setAwaitingPayment] =
+    useState<PendingPosPayment | null>(null);
+  const mountedRef = useRef(true);
+  const sendingRef = useRef(false);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resumeSaleRef = useRef<{ receipt?: string } | null>(null);
+  const processPaymentRef = useRef<
+    (items?: CartItem[], receipt?: string) => Promise<void>
+  >(async () => {});
   const [qrCodeUrl, setQrCodeUrl] = useState("");
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -543,6 +574,7 @@ export default function PointOfSale() {
   };
 
   const addFuelToCart = () => {
+    if (cartLocked()) return;
     const litres = parseFloat(quickSaleLitres) || 0;
     if (litres <= 0) return;
 
@@ -606,6 +638,7 @@ export default function PointOfSale() {
   };
 
   const addCustomItem = () => {
+    if (cartLocked()) return;
     if (!customItemName || !customItemPrice) return;
 
     const price = parseFloat(customItemPrice) || 0;
@@ -624,6 +657,7 @@ export default function PointOfSale() {
   };
 
   const updateQuantity = (itemId: string, delta: number) => {
+    if (cartLocked()) return;
     setCart(
       cart.map((item) => {
         if (item.id === itemId) {
@@ -636,10 +670,12 @@ export default function PointOfSale() {
   };
 
   const removeItem = (itemId: string) => {
+    if (cartLocked()) return;
     setCart(cart.filter((item) => item.id !== itemId));
   };
 
   const clearCart = () => {
+    if (cartLocked()) return;
     setCart([]);
   };
 
@@ -676,175 +712,165 @@ export default function PointOfSale() {
   const totalVat = vatA;
   const total = subtotal;
 
+  /** The cart must stay exactly what the customer was asked to pay for. */
+  const cartLocked = () => {
+    if (!awaitingPayment) return false;
+    toastWarning(
+      "This cart is waiting for an M-PESA payment. Finish or cancel the request first.",
+    );
+    return true;
+  };
+
+  const finishWaiting = (status: "idle" | "failed") => {
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    writePending(stationId, null);
+    setAwaitingPayment(null);
+    setStkPushStatus(status);
+  };
+
+  /**
+   * Ask the provider how the request ended, until it gives a definite answer.
+   * The request is also saved on this device, so a refresh or a visit to
+   * another tab picks the wait up again instead of losing a paid sale.
+   */
+  const waitForPayment = (pending: PendingPosPayment) => {
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    setAwaitingPayment(pending);
+    setStkPushStatus("pending");
+    let attempts = 0;
+    const poll = async (): Promise<void> => {
+      attempts++;
+      try {
+        const q =
+          pending.provider === "payhero"
+            ? await payheroQueryStatus(
+                await getPayheroConfig(stationId),
+                pending.reference,
+                stationId,
+              )
+            : await mpesaStkQuery(
+                await getMpesaConfig(stationId),
+                pending.reference,
+                stationId,
+              );
+        if (!mountedRef.current) return;
+        const outcome = paymentOutcome(q);
+        if (outcome === "paid") {
+          finishWaiting("idle");
+          // The latest render's version: this wait can last minutes, and an
+          // older one would save sales figures from before it began.
+          await processPaymentRef.current(
+            pending.items,
+            q.receipt ? String(q.receipt) : undefined,
+          );
+          return;
+        }
+        if (outcome === "failed") {
+          finishWaiting("failed");
+          toastError(
+            `M-PESA payment not completed: ${String(q.result_desc || q.status || "declined")}. No sale was recorded.`,
+          );
+          return;
+        }
+      } catch {
+        /* no connection: keep asking */
+      }
+      if (!mountedRef.current) return;
+      if (attempts >= 20) {
+        // Not a failure: the customer may still have paid.
+        setStkPushStatus("unknown");
+        return;
+      }
+      pollTimerRef.current = setTimeout(poll, 6000);
+    };
+    pollTimerRef.current = setTimeout(poll, 4000);
+  };
+
+  const cancelPaymentRequest = () => {
+    if (
+      window.confirm(
+        "Stop waiting for this payment? If the customer enters their PIN anyway they will be charged, so check their phone first.",
+      )
+    )
+      finishWaiting("idle");
+  };
+
   const initiateSTKPush = async () => {
+    if (sendingRef.current || awaitingPayment || cart.length === 0) return;
     if (!customerPhone) {
-      import("@/react-app/lib/toast").then(({ toastWarning }) =>
-        toastWarning("Please enter customer phone number for M-Pesa payment"),
-      );
+      toastWarning("Please enter customer phone number for M-Pesa payment");
       return;
     }
-
+    sendingRef.current = true;
     setStkPushStatus("pending");
-
-    // REAL STK Push over whichever gateway is configured: M-PESA Daraja
-    // first, then PayHero Kenya as the automatic fallback. Both are real
-    // institution calls via /api/integrations. The station's own credentials
-    // live in Integration Hub → Payment Setup (owner-scoped cloud KV).
-    // When neither is configured we do NOT fake a payment — we say exactly
-    // what to configure.
+    // The station's own gateway, from Integration Hub > Payment Setup: M-PESA
+    // Daraja first, then PayHero. Without one we say so and fake nothing.
     try {
       const cfg = await getMpesaConfig(stationId);
-      const darajaReady = !!cfg?.enabled && darajaConfigured(cfg);
       const phCfg = await getPayheroConfig(stationId);
-      const phReady = !!phCfg?.enabled && payheroConfigured(phCfg);
-
-      if (!darajaReady && !phReady) {
-        setStkPushStatus("failed");
-        import("@/react-app/lib/toast").then(({ toastError }) =>
-          toastError(
-            "No M-PESA gateway configured. Set up M-PESA Daraja, PayHero Kenya, or Kopo Kopo in Integration Hub → Payment Setup.",
-          ),
+      const useDaraja = !!cfg?.enabled && darajaConfigured(cfg);
+      const usePayhero = !!phCfg?.enabled && payheroConfigured(phCfg);
+      if (!useDaraja && !usePayhero)
+        throw new Error(
+          "No M-PESA gateway configured. Set up M-PESA Daraja or PayHero Kenya in Integration Hub → Payment Setup.",
         );
-        return;
-      }
 
-      // ── PayHero Kenya path ──────────────────────────────────────────────
-      if (!darajaReady && phReady) {
-        const ref = phCfg.accountReference || `POS-${generateInvoiceNumber()}`;
-        const res = await payheroStkPush(phCfg, {
-          phoneNumber: customerPhone,
-          amount: total,
-          transactionDesc: ref,
-        });
-        if (!res.success || !(res.reference || res.checkout_request_id)) {
-          setStkPushStatus("failed");
-          import("@/react-app/lib/toast").then(({ toastError }) =>
-            toastError(
-              `PayHero STK Push failed: ${res.error || "PayHero rejected the request"}`,
-            ),
-          );
-          return;
-        }
-        import("@/react-app/lib/toast").then(({ toastInfo }) =>
-          toastInfo(
-            "STK Push sent via PayHero — ask the customer to enter their M-PESA PIN on their phone.",
-          ),
-        );
-        const reference = String(res.reference || res.checkout_request_id);
-        let attempts = 0;
-        const pollPayhero = async (): Promise<void> => {
-          attempts++;
-          try {
-            const q = await payheroQueryStatus(phCfg, reference);
-            const status = String(q.status || "").toUpperCase();
-            if (q.success || status === "SUCCESS" || status === "COMPLETED") {
-              setStkPushStatus("success");
-              processPayment();
-              return;
-            }
-            const failed =
-              status === "FAILED" ||
-              status === "REJECTED" ||
-              status === "CANCELLED";
-            if (failed) {
-              setStkPushStatus("failed");
-              import("@/react-app/lib/toast").then(({ toastError }) =>
-                toastError(
-                  `M-PESA payment not completed via PayHero: ${String(q.result_desc || q.status || "failed")}`,
-                ),
-              );
-              return;
-            }
-          } catch {
-            /* transient — keep polling */
-          }
-          if (attempts >= 20) {
-            setStkPushStatus("failed");
-            import("@/react-app/lib/toast").then(({ toastError }) =>
-              toastError(
-                "M-PESA payment timed out waiting for the customer (PayHero). No sale was recorded.",
-              ),
-            );
-            return;
-          }
-          setTimeout(pollPayhero, 6000);
-        };
-        setTimeout(pollPayhero, 6000);
-        return;
-      }
-
-      // ── Daraja path ─────────────────────────────────────────────────────
-      const res = await mpesaStkPush(cfg, {
+      const request = {
         phoneNumber: customerPhone,
         amount: total,
-        accountReference: currentStation?.code || "FuelPro",
-        transactionDesc: `POS sale ${generateInvoiceNumber()}`,
-      });
-
-      if (!res.success || !res.checkout_request_id) {
-        setStkPushStatus("failed");
-        import("@/react-app/lib/toast").then(({ toastError }) =>
-          toastError(
-            `M-PESA STK Push failed: ${res.error || "Daraja rejected the request"}`,
-          ),
-        );
-        return;
-      }
-
-      // Daraja accepted the request — the customer's phone is now prompting
-      // for their M-PESA PIN. Poll Daraja for the REAL result.
-      import("@/react-app/lib/toast").then(({ toastInfo }) =>
-        toastInfo(
-          "STK Push sent — ask the customer to enter their M-PESA PIN on their phone.",
-        ),
-      );
-      const checkoutId = String(res.checkout_request_id);
-      let attempts = 0;
-      const poll = async (): Promise<void> => {
-        attempts++;
-        try {
-          const q = await mpesaStkQuery(cfg, checkoutId);
-          const rc = q.result_code !== undefined ? String(q.result_code) : "";
-          if (rc === "0") {
-            // REAL payment confirmed by Safaricom.
-            setStkPushStatus("success");
-            processPayment();
-            return;
-          }
-          if (rc !== "") {
-            // Final failure (1032 cancelled, 1037 timeout, 1 insufficient, etc.)
-            setStkPushStatus("failed");
-            import("@/react-app/lib/toast").then(({ toastError }) =>
-              toastError(
-                `M-PESA payment not completed: ${(q.result_desc as string) || `code ${rc}`}`,
-              ),
-            );
-            return;
-          }
-        } catch {
-          /* transient — keep polling */
-        }
-        if (attempts >= 20) {
-          setStkPushStatus("failed");
-          import("@/react-app/lib/toast").then(({ toastError }) =>
-            toastError(
-              "M-PESA payment timed out waiting for the customer. No sale was recorded.",
-            ),
-          );
-          return;
-        }
-        setTimeout(poll, 6000);
+        stationId,
+        idempotencyKey: crypto.randomUUID(),
       };
-      setTimeout(poll, 6000);
+      const res = useDaraja
+        ? await mpesaStkPush(cfg, {
+            ...request,
+            accountReference:
+              cfg.accountReference || currentStation?.code || "FuelPro",
+            transactionDesc: "Fuel sale",
+          })
+        : await payheroStkPush(phCfg, {
+            ...request,
+            transactionDesc: phCfg.accountReference || "POS sale",
+          });
+      const reference = String(
+        (useDaraja ? res.checkout_request_id : res.reference) ||
+          res.checkout_request_id ||
+          "",
+      );
+      if (!res.success || !reference)
+        throw new Error(res.error || "The payment request was not accepted");
+
+      const pending: PendingPosPayment = {
+        provider: useDaraja ? "mpesa" : "payhero",
+        reference,
+        items: [...cart],
+        phone: customerPhone,
+        total,
+      };
+      writePending(stationId, pending);
+      toastInfo(
+        "Request sent. Ask the customer to enter their M-PESA PIN on their phone.",
+      );
+      waitForPayment(pending);
     } catch (e) {
       setStkPushStatus("failed");
-      import("@/react-app/lib/toast").then(({ toastError }) =>
-        toastError(`M-PESA STK Push error: ${(e as Error).message}`),
-      );
+      toastError(`M-PESA request failed: ${(e as Error).message}`);
+    } finally {
+      sendingRef.current = false;
     }
   };
 
-  const processPayment = async () => {
+  const processPayment = async (
+    paidItems?: CartItem[],
+    mpesaReceipt?: string,
+  ) => {
+    // The cart shown is the paid one (it is locked while waiting), except
+    // straight after a reload, when it may not have been restored yet.
+    if (cart.length === 0 && paidItems?.length) {
+      setCart(paidItems);
+      resumeSaleRef.current = { receipt: mpesaReceipt };
+      return;
+    }
     if (cart.length === 0) return;
 
     const invoiceNumber = generateInvoiceNumber();
@@ -1018,7 +1044,9 @@ export default function PointOfSale() {
     if (paymentMethod === "mpesa") {
       const unified: UnifiedTransaction = {
         id: transaction.id,
-        transaction_ref: receiptNumber,
+        // Safaricom's code, so importing the statement later does not add the
+        // same payment again.
+        transaction_ref: mpesaReceipt || receiptNumber,
         origin: "stk_push",
         transaction_type: "POS M-Pesa Sale",
         amount: total,
@@ -1031,7 +1059,7 @@ export default function PointOfSale() {
         status: "completed",
         payment_method: "M-PESA",
         transaction_time: timestamp,
-        receipt: receiptNumber,
+        receipt: mpesaReceipt || receiptNumber,
         is_online: true,
         date: localDateISO(new Date(timestamp)),
         time: new Date(timestamp).toLocaleTimeString(),
@@ -1050,6 +1078,34 @@ export default function PointOfSale() {
     setStkPushStatus("idle");
     setFiscalCounter(fiscalCounter + 1);
   };
+  processPaymentRef.current = processPayment;
+
+  // Finish a paid sale whose cart had to be restored first.
+  useEffect(() => {
+    const resume = resumeSaleRef.current;
+    if (!resume || cart.length === 0) return;
+    resumeSaleRef.current = null;
+    void processPaymentRef.current(undefined, resume.receipt);
+  }, [cart]);
+
+  // Pick up a payment that was still being waited for.
+  useEffect(() => {
+    mountedRef.current = true;
+    const pending = readPending(stationId);
+    if (pending) {
+      setCart(pending.items);
+      setPaymentMethod("mpesa");
+      setCustomerPhone(pending.phone);
+      waitForPayment(pending);
+    } else {
+      setAwaitingPayment(null);
+      setStkPushStatus("idle");
+    }
+    return () => {
+      mountedRef.current = false;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    };
+  }, [stationId]);
 
   // Sync POS fuel sales to salesHistory for integrated reporting
   const syncFuelSalesToHistory = (
@@ -1768,7 +1824,7 @@ export default function PointOfSale() {
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
-                      onClick={() => setPaymentMethod("cash")}
+                      onClick={() => !cartLocked() && setPaymentMethod("cash")}
                       className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
                         paymentMethod === "cash"
                           ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30"
@@ -1779,7 +1835,7 @@ export default function PointOfSale() {
                       <span className="text-sm">Cash</span>
                     </button>
                     <button
-                      onClick={() => setPaymentMethod("mpesa")}
+                      onClick={() => !cartLocked() && setPaymentMethod("mpesa")}
                       className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
                         paymentMethod === "mpesa"
                           ? "border-green-500 bg-green-50 dark:bg-green-900/30"
@@ -1790,7 +1846,7 @@ export default function PointOfSale() {
                       <span className="text-sm">M-Pesa</span>
                     </button>
                     <button
-                      onClick={() => setPaymentMethod("card")}
+                      onClick={() => !cartLocked() && setPaymentMethod("card")}
                       className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
                         paymentMethod === "card"
                           ? "border-purple-500 bg-purple-50 dark:bg-purple-900/30"
@@ -1801,7 +1857,7 @@ export default function PointOfSale() {
                       <span className="text-sm">Card</span>
                     </button>
                     <button
-                      onClick={() => setPaymentMethod("bank")}
+                      onClick={() => !cartLocked() && setPaymentMethod("bank")}
                       className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
                         paymentMethod === "bank"
                           ? "border-orange-500 bg-orange-50 dark:bg-orange-900/30"
@@ -1826,6 +1882,7 @@ export default function PointOfSale() {
                         onClick={initiateSTKPush}
                         disabled={
                           stkPushStatus === "pending" ||
+                          !!awaitingPayment ||
                           !customerPhone ||
                           cart.length === 0
                         }
@@ -1833,22 +1890,45 @@ export default function PointOfSale() {
                         title="Confirm"
                         aria-label="Confirm"
                       >
-                        {stkPushStatus === "pending" ? (
-                          <>Processing STK Push...</>
-                        ) : stkPushStatus === "success" ? (
-                          <>
-                            <Check size={16} /> Payment Received
-                          </>
-                        ) : (
-                          <>Send STK Push</>
-                        )}
+                        {stkPushStatus === "pending"
+                          ? "Waiting for the customer..."
+                          : "Send M-PESA request"}
                       </button>
+                      {stkPushStatus === "unknown" && (
+                        <p
+                          role="alert"
+                          className="text-sm text-amber-700 dark:text-amber-300"
+                        >
+                          No answer yet. The customer may still have paid, so
+                          check before taking another payment.
+                        </p>
+                      )}
+                      {awaitingPayment && (
+                        <div className="flex gap-2">
+                          {stkPushStatus === "unknown" && (
+                            <button
+                              type="button"
+                              onClick={() => waitForPayment(awaitingPayment)}
+                              className="flex-1 btn btn-primary"
+                            >
+                              Check payment again
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={cancelPaymentRequest}
+                            className="flex-1 btn btn-outline"
+                          >
+                            Stop waiting
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
                   {paymentMethod !== "mpesa" && (
                     <button
-                      onClick={processPayment}
+                      onClick={() => processPayment()}
                       disabled={cart.length === 0}
                       className="w-full btn btn-primary text-lg py-3 disabled:opacity-50"
                     >

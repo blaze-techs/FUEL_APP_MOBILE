@@ -1,3 +1,4 @@
+import { toastError } from "@/react-app/lib/toast";
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
   Upload,
@@ -367,8 +368,11 @@ export default function DocumentCenter() {
   );
 
   const handleDownload = useCallback(async (doc: DocMetadata) => {
-    const result = await getDocument(doc.id);
-    if (!result) return;
+    const result = await getDocument(doc.id).catch(() => null);
+    if (!result) {
+      toastError(`Could not open ${doc.name}. Check your connection.`);
+      return;
+    }
     const blob = new Blob([result.data], {
       type: doc.type || "application/octet-stream",
     });
@@ -1807,6 +1811,8 @@ function DocGridCard({
               e.stopPropagation();
               onDownload(doc);
             }}
+            aria-label={`Download ${doc.name}`}
+            title="Download"
             style={{
               background: "none",
               border: "none",
@@ -1822,6 +1828,8 @@ function DocGridCard({
               e.stopPropagation();
               onDelete(doc.id);
             }}
+            aria-label={`Delete ${doc.name}`}
+            title="Delete"
             style={{
               background: "none",
               border: "none",
@@ -2009,6 +2017,8 @@ function DocListRow({
             e.stopPropagation();
             onDownload(doc);
           }}
+          aria-label={`Download ${doc.name}`}
+          title="Download"
           style={{
             background: "none",
             border: "none",
@@ -2024,6 +2034,8 @@ function DocListRow({
             e.stopPropagation();
             onDelete(doc.id);
           }}
+          aria-label={`Delete ${doc.name}`}
+          title="Delete"
           style={{
             background: "none",
             border: "none",

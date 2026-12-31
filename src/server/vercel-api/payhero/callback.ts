@@ -13,7 +13,11 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const body = payload as Record<string, unknown>;
-    const nested = (body.data || body.payment || {}) as Record<string, unknown>;
+    // PayHero nests the payment under `response`.
+    const nested = (body.response || body.data || body.payment || {}) as Record<
+      string,
+      unknown
+    >;
     const reference = String(
       body.reference ??
         body.merchant_reference ??
@@ -23,10 +27,13 @@ export async function POST(request: Request): Promise<Response> {
         nested.reference ??
         nested.merchant_reference ??
         nested.external_reference ??
+        nested.CheckoutRequestID ??
+        nested.ExternalReference ??
         "",
     ).trim();
 
-    if (!reference) {
+    // The value goes into a filter below, and anyone can call this endpoint.
+    if (!/^[\w:.-]{1,100}$/.test(reference)) {
       return json(
         { success: false, error: "Missing PayHero transaction reference" },
         400,
@@ -34,7 +41,8 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const status = String(
-      body.status ??
+      nested.Status ??
+        body.status ??
         body.transaction_status ??
         nested.status ??
         nested.transaction_status ??
@@ -51,6 +59,7 @@ export async function POST(request: Request): Promise<Response> {
       .or(
         [
           `provider_reference.eq.${reference}`,
+          `checkout_request_id.eq.${reference}`,
           `metadata->>external_reference.eq.${reference}`,
           `idempotency_key.eq.${reference}`,
         ].join(","),

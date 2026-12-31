@@ -17427,3 +17427,11 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Fuel Statement supplies** are treated as metered pump fuel (already in fuel sales) unless `report_supply_settings.separate` is true.
 - **Stock history**: `foldRepeats` hides copies saved by the old automation fault. Rows are not deleted.
 - **Backups**: `downloadCloudBackup()` also records `last_backup`; `BackupStatus` reminds after 30 days.
+
+## 2026-12-31: payments, uploads and shop orders tested end to end
+
+- **Payment results**: use `outcome` (`paid` / `failed` / `pending`) from `/api/integrations`. `success` only means the call worked; "queued" and "still processing" are never paid.
+- **Payment requests** carry `stationId` and an `idempotencyKey`; the server answers a repeat without prompting the customer again. Production requests are recorded in `payment_transactions` through `_lib/payment-ledger.ts`.
+- **Till**: the cart is locked while a payment is awaited and the wait survives a reload (`fuelpro_pos_pending_payment_<station>`). Finish the sale through `processPaymentRef`, never an old closure.
+- **Files**: `fuelpro-files` is private. Read with `lib/private-files.ts`; never `getPublicUrl`.
+- **Shop orders**: receiving (`operations/suppliers?action=receive`) claims quantities first, then raises `products.stock_quantity`.

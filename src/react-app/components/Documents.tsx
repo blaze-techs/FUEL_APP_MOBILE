@@ -31,11 +31,17 @@ import { getSupabaseClient } from "@/supabase/client";
 import {
   compressBlob,
   compressedFilePath,
+  decompressBlob,
+  isCompressedPath,
   isCompressibleMimeType,
 } from "@/react-app/lib/compression";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { shiftTotals } from "@/react-app/lib/shift-totals";
+import {
+  readPrivateFile,
+  shareablePrivateLink,
+} from "@/react-app/lib/private-files";
 
 interface DocumentFolder {
   id: number;
@@ -249,6 +255,14 @@ const buildDocument = (
   };
 };
 
+/** The original file, unpacked when it was compressed on upload. */
+const readStoredDocument = async (doc: Document): Promise<Blob> => {
+  const path = doc.file_path || doc.public_url || "";
+  const stored = await readPrivateFile(path);
+  const blob = isCompressedPath(path) ? await decompressBlob(stored) : stored;
+  return new Blob([blob], { type: doc.file_type || blob.type });
+};
+
 /**
  * Resolve a document's stored content to an object URL for preview/download.
  * New documents use the Supabase Storage public_url (binary file). Legacy
@@ -259,10 +273,7 @@ const docToObjectUrl = async (doc: Document): Promise<string> => {
   if (doc.public_url) {
     // Fetch the binary from Storage and create a revocable object URL so
     // the preview/download flow is consistent with the legacy path.
-    const res = await fetch(doc.public_url);
-    if (!res.ok) throw new Error(`Failed to fetch file (HTTP ${res.status})`);
-    const blob = await res.blob();
-    return window.URL.createObjectURL(blob);
+    return window.URL.createObjectURL(await readStoredDocument(doc));
   }
   if (doc.file_data) {
     const res = await fetch(doc.file_data);
@@ -950,14 +961,15 @@ export default function Documents() {
   const handleShare = async (doc: Document) => {
     try {
       // Prefer the Storage public URL for sharing (works cross-device).
-      const shareUrl = doc.public_url || doc.file_data;
+      const shareUrl = doc.public_url
+        ? await shareablePrivateLink(doc.file_path || doc.public_url)
+        : doc.file_data;
       if (shareUrl && navigator.share) {
         // For image/file types, try sharing as a File object when supported.
         const canShareFiles =
           navigator.canShare && typeof navigator.canShare === "function";
         if (canShareFiles && doc.public_url) {
-          const res = await fetch(doc.public_url);
-          const blob = await res.blob();
+          const blob = await readStoredDocument(doc);
           const file = new File([blob], doc.original_name, { type: blob.type });
           if (navigator.canShare({ files: [file] })) {
             await navigator.share({
@@ -976,7 +988,7 @@ export default function Documents() {
       } else if (shareUrl) {
         await navigator.clipboard.writeText(shareUrl);
         import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-          toastSuccess("Document link copied to clipboard!"),
+          toastSuccess("Link copied. It works for 7 days."),
         );
       } else {
         const message = `Document: ${doc.original_name}`;
