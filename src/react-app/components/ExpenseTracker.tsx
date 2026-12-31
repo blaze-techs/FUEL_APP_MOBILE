@@ -48,6 +48,8 @@ import {
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { isSpentExpense } from "@/react-app/lib/record-fields";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import { openPrivateFile } from "@/react-app/lib/private-files";
+import { toastError } from "@/react-app/lib/toast";
 
 interface Expense {
   id: string;
@@ -219,7 +221,7 @@ export default function ExpenseTracker() {
       if (!user) throw new Error("You must be logged in to upload receipts");
       const ext = (file.name.split(".").pop() || "png").toLowerCase();
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
-      const path = `documents/${user.id}/receipts/${Date.now()}_${safeName}.${ext}`;
+      const path = `documents/${user.id}/receipts/${Date.now()}_${safeName}${safeName.toLowerCase().endsWith(`.${ext}`) ? "" : `.${ext}`}`;
       const { error: upErr } = await client.storage
         .from("fuelpro-files")
         .upload(path, file, { cacheControl: "3600", upsert: false });
@@ -238,6 +240,10 @@ export default function ExpenseTracker() {
   };
 
   const [formError, setFormError] = useState("");
+  const viewReceipt = (address: string) =>
+    openPrivateFile(address).catch(() =>
+      toastError("Could not open the receipt. Check your connection."),
+    );
 
   // Interlink receiver: PayrollSystem and MaintenanceTracker call
   // navigateToTab("expenses", <ExpensePrefill>) to record a payroll/maintenance
@@ -745,15 +751,15 @@ export default function ExpenseTracker() {
                         <td className="px-4 py-3 text-gray-900 dark:text-gray-900 dark:text-white max-w-[200px] truncate">
                           {exp.description || ""}
                           {exp.receiptUrl && (
-                            <a
-                              href={exp.receiptUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              title="Receipt attached"
+                            <button
+                              type="button"
+                              onClick={() => viewReceipt(exp.receiptUrl!)}
+                              title="Open receipt"
+                              aria-label="Open receipt"
                               className="ml-1.5 inline-flex text-amber-500 hover:text-amber-600"
                             >
                               <Paperclip size={12} />
-                            </a>
+                            </button>
                           )}
                         </td>
                         <td className="px-4 py-3 text-right font-medium text-gray-900 dark:text-gray-900 dark:text-white">
@@ -1123,14 +1129,13 @@ export default function ExpenseTracker() {
                     </label>
                     {formData.receiptUrl ? (
                       <>
-                        <a
-                          href={formData.receiptUrl}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => viewReceipt(formData.receiptUrl!)}
                           className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1"
                         >
                           <ImageIcon size={14} /> View
-                        </a>
+                        </button>
                         <button
                           onClick={() =>
                             setFormData((f) => ({

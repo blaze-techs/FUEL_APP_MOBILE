@@ -48,7 +48,6 @@ import {
 } from "@/react-app/lib/currency";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import ImageCropper from "@/react-app/components/ImageCropper";
-import SalesFormatGenerator from "@/react-app/components/SalesFormatGenerator";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrImage, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import {
@@ -66,7 +65,23 @@ import {
   parseShiftReconciliationWorkbook,
   type ShiftReconciliationWorkbook,
 } from "@/react-app/lib/shift-reconciliation-workbook";
-import { todayLocalISO, previousShiftKey } from "@/react-app/lib/dates";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import {
+  createShiftPhotoThumbnail,
+  loadOriginalShiftPhotos,
+  rotatePhotoFile,
+  saveOriginalShiftPhotos,
+  type SavedShiftPhotoThumbnail,
+} from "@/react-app/lib/shift-photos";
+import {
+  closeShift,
+  draftFromRecord,
+  isFinalised,
+  lastReadShift,
+} from "@/react-app/lib/shift-close";
+import ShiftFormats from "@/react-app/components/ShiftFormats";
+import ShiftCloser from "@/react-app/components/ShiftCloser";
+import MonthlySalesReport from "@/react-app/components/MonthlySalesReport";
 
 interface ExtractedFieldEvidence {
   field: string;
@@ -127,189 +142,6 @@ interface ScanResultData {
 }
 
 type ScanStep = "idle" | "uploading" | "analyzing" | "review" | "error";
-
-interface SavedShiftPhotoThumbnail {
-  name: string;
-  dataUrl: string;
-  rotation: number;
-  savedAt: string;
-}
-
-async function rotatePhotoFile(file: File, degrees: number): Promise<File> {
-  const angle = ((degrees % 360) + 360) % 360;
-  if (angle === 0) return file;
-  const bitmap = await createImageBitmap(file, {
-    imageOrientation: "from-image",
-  });
-  const swap = angle === 90 || angle === 270;
-  const canvas = document.createElement("canvas");
-  canvas.width = swap ? bitmap.height : bitmap.width;
-  canvas.height = swap ? bitmap.width : bitmap.height;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    bitmap.close();
-    throw new Error("Unable to prepare rotated photo for extraction.");
-  }
-  context.translate(canvas.width / 2, canvas.height / 2);
-  context.rotate((angle * Math.PI) / 180);
-  context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
-  bitmap.close();
-  // Rotation changes orientation only. Encode losslessly at the original
-  // pixel dimensions so handwriting detail is not softened before OCR.
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/png"),
-  );
-  if (!blob) throw new Error("Unable to encode rotated photo.");
-  return new File([blob], file.name, {
-    type: blob.type,
-    lastModified: file.lastModified,
-  });
-}
-
-async function createShiftPhotoThumbnail(
-  file: File,
-  rotation: number,
-): Promise<SavedShiftPhotoThumbnail> {
-  const oriented = await rotatePhotoFile(file, rotation);
-  const bitmap = await createImageBitmap(oriented, {
-    imageOrientation: "from-image",
-  });
-  const maxSide = 480;
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  const context = canvas.getContext("2d");
-  if (!context) {
-    bitmap.close();
-    throw new Error("Unable to create a saved photo thumbnail.");
-  }
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  return {
-    name: file.name,
-    dataUrl: canvas.toDataURL("image/jpeg", 0.62),
-    rotation,
-    savedAt: new Date().toISOString(),
-  };
-}
-
-interface StoredOriginalShiftPhoto {
-  id: string;
-  shiftKey: string;
-  index: number;
-  name: string;
-  type: string;
-  lastModified: number;
-  rotation: number;
-  blob: Blob;
-}
-
-const SALES_PHOTO_DB = "fuelpro-sales-original-photos";
-const SALES_PHOTO_STORE = "shift-photos";
-
-function openSalesPhotoDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(
-        new Error(
-          "This browser does not support local original-photo storage.",
-        ),
-      );
-      return;
-    }
-    const request = indexedDB.open(SALES_PHOTO_DB, 1);
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(SALES_PHOTO_STORE)) {
-        database.createObjectStore(SALES_PHOTO_STORE, { keyPath: "id" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () =>
-      reject(
-        request.error || new Error("Could not open original-photo storage."),
-      );
-    request.onblocked = () =>
-      reject(new Error("Original-photo storage is blocked by another tab."));
-  });
-}
-
-async function saveOriginalShiftPhotos(
-  shiftKey: string,
-  files: File[],
-  rotations: number[],
-): Promise<void> {
-  const database = await openSalesPhotoDatabase();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(SALES_PHOTO_STORE, "readwrite");
-    const store = transaction.objectStore(SALES_PHOTO_STORE);
-    const keys = store.getAllKeys();
-    keys.onsuccess = () => {
-      for (const key of keys.result) {
-        if (String(key).startsWith(`${shiftKey}:`)) store.delete(key);
-      }
-      files.forEach((file, index) => {
-        const record: StoredOriginalShiftPhoto = {
-          id: `${shiftKey}:${index}`,
-          shiftKey,
-          index,
-          name: file.name,
-          type: file.type,
-          lastModified: file.lastModified,
-          rotation: rotations[index] || 0,
-          blob: file,
-        };
-        store.put(record);
-      });
-    };
-    keys.onerror = () => transaction.abort();
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(
-        transaction.error || new Error("Could not save original shift photos."),
-      );
-    transaction.onabort = () =>
-      reject(
-        transaction.error ||
-          new Error("Original shift-photo save was aborted."),
-      );
-  }).finally(() => database.close());
-}
-
-async function loadOriginalShiftPhotos(
-  shiftKey: string,
-): Promise<Array<{ file: File; rotation: number }>> {
-  const database = await openSalesPhotoDatabase();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(SALES_PHOTO_STORE, "readonly");
-    const request = transaction.objectStore(SALES_PHOTO_STORE).getAll();
-    request.onsuccess = () => {
-      const records = (request.result as StoredOriginalShiftPhoto[])
-        .filter((record) => record.shiftKey === shiftKey)
-        .sort((a, b) => a.index - b.index);
-      resolve(
-        records.map((record) => ({
-          file: new File([record.blob], record.name, {
-            type: record.type,
-            lastModified: record.lastModified,
-          }),
-          rotation: record.rotation,
-        })),
-      );
-    };
-    request.onerror = () =>
-      reject(
-        request.error || new Error("Could not load original shift photos."),
-      );
-    transaction.oncomplete = () => database.close();
-    transaction.onerror = () => database.close();
-  });
-}
-
-function previousShiftHistoryKey(date: string, shift: string): string {
-  return previousShiftKey(date, shift);
-}
 
 /**
  * Cash in hand implied by a scan: scanned pump revenue minus scanned expenses
@@ -372,8 +204,11 @@ export default function SalesTracking() {
   // that resolves to a DIFFERENT (empty) cloud row.
   const stationId = currentStation?.id ?? state.currentStationId ?? undefined;
   const continuitySourceKey = useMemo(
-    () => previousShiftHistoryKey(state.salesDate, state.shift),
-    [state.salesDate, state.shift],
+    // The last shift that was saved, even when the one just before was skipped.
+    () =>
+      lastReadShift(state.salesHistory, `${state.salesDate}_${state.shift}`) ??
+      "",
+    [state.salesHistory, state.salesDate, state.shift],
   );
   const continuitySourceRecord = state.salesHistory?.[
     continuitySourceKey
@@ -414,9 +249,11 @@ export default function SalesTracking() {
     return Array.from(set);
   }, [fuelTypeApi]);
 
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<
-    "photos" | "sales" | "pump" | "combined" | "history"
-  >("photos");
+  const [view, setView] = useState<"close" | "month" | "form" | "history">(
+    "close",
+  );
+  /** Shift picked in History, to open in Close Shift. */
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
   const [scanStep, setScanStep] = useState<ScanStep>("idle");
   const [scanProgress, setScanProgress] = useState(0);
@@ -429,7 +266,7 @@ export default function SalesTracking() {
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [showCropper, setShowCropper] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [showScanPanel, setShowScanPanel] = useState(true);
+  const [showScanPanel, setShowScanPanel] = useState(false);
   const [textRecord, setTextRecord] = useState("");
   const [excelFile, setExcelFile] = useState<File | null>(null);
   const [excelImport, setExcelImport] =
@@ -1796,6 +1633,11 @@ export default function SalesTracking() {
     return { needsReview: pumpsNeedingReview > 0 };
   };
 
+  const showTillOf = (date: string, shift: string) =>
+    setTillBreakdown(
+      state.salesHistory?.[`${date}_${shift}`]?.tillBreakdown || [],
+    );
+
   const pumpsForType = (type: CanonicalFuelType): typeof state.pmsPumps => {
     if (type === "petrol") return state.pmsPumps;
     if (type === "diesel") return state.agoPumps;
@@ -2062,6 +1904,12 @@ export default function SalesTracking() {
       return;
     }
     const key = `${state.salesDate}_${state.shift}`;
+    if (isFinalised(state.salesHistory[key])) {
+      toastError(
+        "This shift is closed. Open it in Close Shift and choose Correct this shift, so the change is recorded.",
+      );
+      return;
+    }
     if (selectedPhotos.length) {
       void saveOriginalShiftPhotos(key, selectedPhotos, photoRotations).catch(
         () =>
@@ -2107,6 +1955,17 @@ export default function SalesTracking() {
         ? photoThumbnails
         : existing.photoThumbnails || photoThumbnails,
       savedAt: new Date().toISOString(),
+      // The correction trail stays with the shift. Its readings and dipsticks
+      // do not: the form has just replaced them.
+      ...(existing.shiftClose
+        ? {
+            shiftClose: {
+              ...existing.shiftClose,
+              nozzles: undefined,
+              dips: undefined,
+            },
+          }
+        : {}),
     };
 
     dispatch({
@@ -2194,6 +2053,12 @@ export default function SalesTracking() {
   };
 
   const deleteSalesData = (key: string) => {
+    if (isFinalised(state.salesHistory[key])) {
+      toastError(
+        "This shift is closed. Choose Correct this shift in Close Shift before deleting it.",
+      );
+      return;
+    }
     if (confirm(`Delete sales data for ${key}?`)) {
       const updatedHistory = { ...state.salesHistory };
       delete updatedHistory[key];
@@ -2361,6 +2226,51 @@ export default function SalesTracking() {
     };
   };
 
+  // The same formats as Close Shift, from what is in the form right now.
+  const formShift = useMemo(() => {
+    const saved = state.salesHistory?.[`${state.salesDate}_${state.shift}`];
+    const draft = draftFromRecord(
+      // A closed shift is locked: its report is the one it was closed with.
+      isFinalised(saved)
+        ? saved
+        : {
+            date: state.salesDate,
+            shift: state.shift,
+            pmsPumps: state.pmsPumps,
+            agoPumps: state.agoPumps,
+            fuelPumpsByType: {
+              ...state.fuelPumpsByType,
+              petrol: state.pmsPumps,
+              diesel: state.agoPumps,
+            },
+            expenses: state.expenses,
+            tillPayment: state.tillPayment,
+            tillBreakdown,
+            pmsTankClosing: state.pmsTankClosing,
+            agoTankClosing: state.agoTankClosing,
+            fuelTankValuesByType: state.fuelTankValuesByType,
+          },
+      state.salesHistory,
+    );
+    return {
+      draft,
+      result: closeShift(draft, { history: state.salesHistory }),
+    };
+  }, [
+    state.salesDate,
+    state.shift,
+    state.pmsPumps,
+    state.agoPumps,
+    state.fuelPumpsByType,
+    state.expenses,
+    state.tillPayment,
+    state.pmsTankClosing,
+    state.agoTankClosing,
+    state.fuelTankValuesByType,
+    state.salesHistory,
+    tillBreakdown,
+  ]);
+
   const scannedCashProjection = editableResult
     ? projectedCashFromScan(editableResult, state.tillPayment)
     : null;
@@ -2376,27 +2286,20 @@ export default function SalesTracking() {
       >
         {(
           [
-            ["photos", "sales-record-photos", "📷 Photos"],
-            ["sales", "sales-record-sales", "Sales"],
-            ["pump", "sales-record-pumps", "Pump Reading"],
-            ["combined", "sales-record-combined", "Combined"],
-            ["history", "sales-record-history", "History"],
+            ["close", "📷 Close Shift"],
+            ["month", "Monthly Report"],
+            ["form", "Manual Entry"],
+            ["history", "History"],
           ] as const
-        ).map(([key, target, label]) => (
+        ).map(([key, label]) => (
           <button
             key={key}
             type="button"
-            onClick={() => {
-              setActiveWorkspaceTab(key);
-              document.getElementById(target)?.scrollIntoView({
-                behavior: "smooth",
-                block: "start",
-              });
-            }}
-            aria-current={activeWorkspaceTab === key ? "page" : undefined}
+            onClick={() => setView(key)}
+            aria-current={view === key ? "page" : undefined}
             className={
               "shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition-colors " +
-              (activeWorkspaceTab === key
+              (view === key
                 ? "bg-amber-500 text-gray-950"
                 : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800")
             }
@@ -2405,6 +2308,19 @@ export default function SalesTracking() {
           </button>
         ))}
       </nav>
+
+      {view === "close" && (
+        <ShiftCloser
+          stationId={stationId}
+          prices={Object.fromEntries(
+            trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
+          )}
+          fuels={trackedFuelTypes}
+          openKey={openKey}
+          onOpenMonth={() => setView("month")}
+        />
+      )}
+      {view === "month" && <MonthlySalesReport />}
 
       {/* Image Cropper Modal */}
       {showCropper && pendingFile && (
@@ -2415,1116 +2331,1423 @@ export default function SalesTracking() {
         />
       )}
 
-      {/* Scan & Upload Panel - Collapsible */}
-      <div
-        id="sales-record-photos"
-        className="card scroll-mt-24 overflow-hidden"
-      >
-        <button
-          onClick={() => setShowScanPanel(!showScanPanel)}
-          className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-white dark:bg-gray-800/50 transition-colors"
+      <div className={view === "form" ? "space-y-3" : "hidden"}>
+        {/* Scan & Upload Panel - Collapsible */}
+        <div
+          id="sales-record-photos"
+          className="card scroll-mt-24 overflow-hidden"
         >
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-gray-900 dark:text-white">
-              <Sparkles size={24} />
-            </div>
-            <div className="text-left">
-              <h3 className="font-bold text-lg text-gray-900 dark:text-gray-900 dark:text-white">
-                AI-Powered Scan & Upload
-              </h3>
-              <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                Snap a photo of handwritten records — AI reads it for you
-              </p>
-            </div>
-          </div>
-          <div
-            className={`transform transition-transform ${showScanPanel ? "rotate-180" : ""}`}
+          <button
+            onClick={() => setShowScanPanel(!showScanPanel)}
+            className="w-full flex items-center justify-between p-4 hover:bg-gray-50 dark:hover:bg-white dark:bg-gray-800/50 transition-colors"
           >
-            <svg
-              className="w-5 h-5 text-gray-500"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-gray-900 dark:text-white">
+                <Sparkles size={24} />
+              </div>
+              <div className="text-left">
+                <h3 className="font-bold text-lg text-gray-900 dark:text-gray-900 dark:text-white">
+                  Import from Excel, PDF or text
+                </h3>
+                <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
+                  For notebook photos use Close Shift. This fills the form
+                  below.
+                </p>
+              </div>
+            </div>
+            <div
+              className={`transform transition-transform ${showScanPanel ? "rotate-180" : ""}`}
             >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M19 9l-7 7-7-7"
-              />
-            </svg>
-          </div>
-        </button>
-
-        {showScanPanel && (
-          <div className="border-t border-gray-200 dark:border-gray-700 p-4">
-            <section aria-label="Photo extraction" className="mb-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="font-semibold text-gray-900 dark:text-white">
-                    Photo extraction
-                  </h4>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Add one or multiple pump, deepstick, till or expense photos.
-                    Review extracted values before applying them.
-                  </p>
-                </div>
-                <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-                  {selectedPhotos.length} photo
-                  {selectedPhotos.length === 1 ? "" : "s"} selected
-                </span>
-              </div>
-              {photoThumbnailsPending && (
-                <p className="text-xs text-amber-700 dark:text-amber-300">
-                  Preparing compressed shift-photo thumbnails…
-                </p>
-              )}
-              {photoThumbnailError && (
-                <p
-                  role="alert"
-                  className="text-xs text-red-700 dark:text-red-300"
-                >
-                  {photoThumbnailError}
-                </p>
-              )}
-              {selectedPhotos.length === 0 && photoThumbnails.length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
-                    Saved photos for this shift
-                  </p>
-                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                    {photoThumbnails.map((photo, index) => (
-                      <div
-                        key={`${photo.name}-${index}`}
-                        className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700"
-                      >
-                        <img
-                          src={photo.dataUrl}
-                          alt={`Saved photo preview ${index + 1}`}
-                          className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
-                        />
-                        <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
-                          {photo.name}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void (async () => {
-                          try {
-                            const originals = await loadOriginalShiftPhotos(
-                              `${state.salesDate}_${state.shift}`,
-                            );
-                            if (!originals.length) {
-                              toastError(
-                                "Only preview thumbnails are available for this saved shift. Upload the original photos to re-extract at full resolution.",
-                              );
-                              return;
-                            }
-                            const prepared = await Promise.all(
-                              originals.map(({ file, rotation }) =>
-                                rotatePhotoFile(file, rotation),
-                              ),
-                            );
-                            await handleMultipleImageFiles(prepared);
-                          } catch (error) {
-                            toastError(
-                              error instanceof Error
-                                ? error.message
-                                : "Could not load the original shift photos.",
-                            );
-                          }
-                        })();
-                      }}
-                      className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
-                    >
-                      Re-extract from saved photos
-                    </button>
-                    <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                      Preview thumbnails are never used for OCR. Original files
-                      are re-used from this device when available.
-                    </span>
-                  </div>
-                </div>
-              )}
-              {selectedPhotos.length > 0 && (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-                  {selectedPhotos.map((photo, index) => (
-                    <article
-                      key={`${photo.name}-${photo.lastModified}-${index}`}
-                      className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900"
-                    >
-                      <div className="aspect-[4/5] overflow-hidden bg-gray-100 dark:bg-gray-800">
-                        {photoPreviewUrls[index] && (
-                          <img
-                            src={photoPreviewUrls[index]}
-                            alt={`Selected sales record photo ${index + 1}`}
-                            className="h-full w-full object-contain transition-transform"
-                            style={{
-                              transform: `rotate(${photoRotations[index] || 0}deg)`,
-                            }}
-                          />
-                        )}
-                      </div>
-                      <div className="space-y-2 p-2">
-                        <p
-                          className="truncate text-xs font-medium text-gray-700 dark:text-gray-200"
-                          title={photo.name}
-                        >
-                          Photo {index + 1}: {photo.name}
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPhotoRotations((items) =>
-                                items.map((value, itemIndex) =>
-                                  itemIndex === index
-                                    ? (value + 90) % 360
-                                    : value,
-                                ),
-                              )
-                            }
-                            className="rounded-md border px-2 py-1 text-xs"
-                          >
-                            Rotate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRetakePhotoIndex(index);
-                              cameraInputRef.current?.click();
-                            }}
-                            className="rounded-md border px-2 py-1 text-xs"
-                          >
-                            Retake
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPhotos((items) =>
-                                items.filter(
-                                  (_, itemIndex) => itemIndex !== index,
-                                ),
-                              );
-                              setPhotoRotations((items) =>
-                                items.filter(
-                                  (_, itemIndex) => itemIndex !== index,
-                                ),
-                              );
-                            }}
-                            className="rounded-md border border-red-200 px-2 py-1 text-xs text-red-700 dark:border-red-900 dark:text-red-300"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRetakePhotoIndex(null);
-                    fileInputRef.current?.click();
-                  }}
-                  className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
-                >
-                  <Upload size={16} className="mr-2 inline" /> Add Photos
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRetakePhotoIndex(null);
-                    cameraInputRef.current?.click();
-                  }}
-                  className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
-                >
-                  <Camera size={16} className="mr-2 inline" /> Take Photo
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void extractSelectedPhotos()}
-                  disabled={!selectedPhotos.length || scanStep === "analyzing"}
-                  className="rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-gray-950 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {scanStep === "analyzing" ? (
-                    <Loader2 size={16} className="mr-2 inline animate-spin" />
-                  ) : (
-                    <Sparkles size={16} className="mr-2 inline" />
-                  )}
-                  Extract Data From Photos
-                </button>
-                {selectedPhotos.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedPhotos([]);
-                      setPhotoRotations([]);
-                    }}
-                    className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-600"
-                  >
-                    Clear Photos
-                  </button>
-                )}
-              </div>
-            </section>
-            {/* Step indicator */}
-            {scanStep !== "idle" && (
-              <div className="flex items-center justify-center gap-2 mb-4">
-                <div
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-                    scanStep === "uploading"
-                      ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
-                      : "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
-                  }`}
-                >
-                  {scanStep === "uploading" ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <CheckCircle2 size={12} />
-                  )}
-                  Upload
-                </div>
-                <div className="w-4 h-px bg-gray-300 dark:bg-gray-600" />
-                <div
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-                    scanStep === "analyzing"
-                      ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
-                      : scanStep === "review"
-                        ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
-                        : "bg-gray-100 text-gray-500"
-                  }`}
-                >
-                  {scanStep === "analyzing" ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : scanStep === "review" ? (
-                    <CheckCircle2 size={12} />
-                  ) : (
-                    <Sparkles size={12} />
-                  )}
-                  OCR Reading
-                </div>
-                <div className="w-4 h-px bg-gray-300 dark:bg-gray-600" />
-                <div
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
-                    scanStep === "review"
-                      ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
-                      : "bg-gray-100 text-gray-500"
-                  }`}
-                >
-                  <Pencil size={12} />
-                  Review
-                </div>
-              </div>
-            )}
-
-            {/* Idle state - Upload zone */}
-            {scanStep === "idle" && (
-              <div
-                ref={dropZoneRef}
-                onDragEnter={handleDragEnter}
-                onDragLeave={handleDragLeave}
-                onDragOver={handleDragOver}
-                onDrop={handleDrop}
-                className={`relative border-2 border-dashed rounded-2xl p-8 text-center transition-all ${
-                  isDragging
-                    ? "border-amber-500 bg-amber-50 dark:bg-amber-900/20"
-                    : "border-gray-300 dark:border-gray-600 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-900/10"
-                }`}
+              <svg
+                className="w-5 h-5 text-gray-500"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
               >
-                <div className="flex flex-col items-center gap-4">
-                  <div className="p-4 rounded-full bg-gradient-to-br from-amber-100 to-orange-100 dark:from-amber-900/30 dark:to-orange-900/30">
-                    <Image
-                      size={32}
-                      className="text-amber-600 dark:text-amber-400"
-                    />
-                  </div>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M19 9l-7 7-7-7"
+                />
+              </svg>
+            </div>
+          </button>
+
+          {showScanPanel && (
+            <div className="border-t border-gray-200 dark:border-gray-700 p-4">
+              <section aria-label="Photo extraction" className="mb-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-gray-900 dark:text-gray-900 dark:text-white mb-1">
-                      Drop your sales record here
-                    </p>
-                    <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      or use the buttons below
+                    <h4 className="font-semibold text-gray-900 dark:text-white">
+                      Photo extraction
+                    </h4>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Add one or multiple pump, deepstick, till or expense
+                      photos. Review extracted values before applying them.
                     </p>
                   </div>
-
-                  <div className="flex flex-wrap justify-center gap-3 mt-2">
-                    <button
-                      onClick={() => cameraInputRef.current?.click()}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-gray-900 dark:text-white font-medium rounded-xl shadow-lg shadow-amber-500/25 transition-all"
-                    >
-                      <Camera size={18} />
-                      Take Photo
-                    </button>
-                    <button
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:border-amber-400 text-gray-700 dark:text-gray-200 font-medium rounded-xl transition-all"
-                    >
-                      <Upload size={18} />
-                      Choose File
-                    </button>
-                  </div>
-
-                  <div className="w-full max-w-3xl mt-4 space-y-2 text-left">
-                    <label
-                      htmlFor="fuel-sales-text-record"
-                      className="block text-sm font-semibold text-gray-800 dark:text-gray-100"
-                    >
-                      Or paste / type a text record
-                    </label>
-                    <textarea
-                      id="fuel-sales-text-record"
-                      value={textRecord}
-                      onChange={(event) => setTextRecord(event.target.value)}
-                      rows={7}
-                      placeholder={
-                        "Paste SMS reports, shift summaries, sales records or expense notes here...\nExample: Date: 22/11/2026\nShift: Day\nTotal Sales: KSh 125,000\nTill: KSh 20,000\nCash: KSh 100,000\nGenerator: 5,000"
-                      }
-                      className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
-                    />
-                    <div className="flex flex-wrap items-center gap-3">
+                  <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+                    {selectedPhotos.length} photo
+                    {selectedPhotos.length === 1 ? "" : "s"} selected
+                  </span>
+                </div>
+                {photoThumbnailsPending && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    Preparing compressed shift-photo thumbnails…
+                  </p>
+                )}
+                {photoThumbnailError && (
+                  <p
+                    role="alert"
+                    className="text-xs text-red-700 dark:text-red-300"
+                  >
+                    {photoThumbnailError}
+                  </p>
+                )}
+                {selectedPhotos.length === 0 && photoThumbnails.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                      Saved photos for this shift
+                    </p>
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                      {photoThumbnails.map((photo, index) => (
+                        <div
+                          key={`${photo.name}-${index}`}
+                          className="overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700"
+                        >
+                          <img
+                            src={photo.dataUrl}
+                            alt={`Saved photo preview ${index + 1}`}
+                            className="aspect-[4/5] w-full object-contain bg-gray-100 dark:bg-gray-800"
+                          />
+                          <p className="truncate px-1 py-1 text-[10px] text-gray-600 dark:text-gray-300">
+                            {photo.name}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={handleTextRecordImport}
-                        disabled={!textRecord.trim()}
-                        className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-semibold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              const originals = await loadOriginalShiftPhotos(
+                                `${state.salesDate}_${state.shift}`,
+                              );
+                              if (!originals.length) {
+                                toastError(
+                                  "Only preview thumbnails are available for this saved shift. Upload the original photos to re-extract at full resolution.",
+                                );
+                                return;
+                              }
+                              const prepared = await Promise.all(
+                                originals.map(({ file, rotation }) =>
+                                  rotatePhotoFile(file, rotation),
+                                ),
+                              );
+                              await handleMultipleImageFiles(prepared);
+                            } catch (error) {
+                              toastError(
+                                error instanceof Error
+                                  ? error.message
+                                  : "Could not load the original shift photos.",
+                              );
+                            }
+                          })();
+                        }}
+                        className="rounded-lg border border-amber-400 px-3 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200"
                       >
-                        <Sparkles size={17} />
-                        Analyse text &amp; fill fields
+                        Re-extract from saved photos
                       </button>
-                      <span className="text-xs text-gray-500 dark:text-gray-400">
-                        Analysed on this device. Extracted data opens in Review
-                        before it is applied.
+                      <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                        Preview thumbnails are never used for OCR. Original
+                        files are re-used from this device when available.
                       </span>
                     </div>
                   </div>
-                  {excelImporting && (
-                    <p className="mb-3 text-sm text-amber-700 dark:text-amber-300">
-                      Reading Excel workbook…
-                    </p>
-                  )}
-                  {excelImport && (
-                    <div className="mt-5 w-full max-w-3xl rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 text-left dark:border-emerald-800 dark:bg-emerald-950/20">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <h4 className="font-semibold text-gray-900 dark:text-gray-100">
-                            Excel reconciliation preview
-                          </h4>
-                          <p className="text-xs text-gray-600 dark:text-gray-400">
-                            {excelImport.fileName} · {excelImport.rows.length}{" "}
-                            rows · {excelImport.skippedRows} skipped
+                )}
+                {selectedPhotos.length > 0 && (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                    {selectedPhotos.map((photo, index) => (
+                      <article
+                        key={`${photo.name}-${photo.lastModified}-${index}`}
+                        className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900"
+                      >
+                        <div className="aspect-[4/5] overflow-hidden bg-gray-100 dark:bg-gray-800">
+                          {photoPreviewUrls[index] && (
+                            <img
+                              src={photoPreviewUrls[index]}
+                              alt={`Selected sales record photo ${index + 1}`}
+                              className="h-full w-full object-contain transition-transform"
+                              style={{
+                                transform: `rotate(${photoRotations[index] || 0}deg)`,
+                              }}
+                            />
+                          )}
+                        </div>
+                        <div className="space-y-2 p-2">
+                          <p
+                            className="truncate text-xs font-medium text-gray-700 dark:text-gray-200"
+                            title={photo.name}
+                          >
+                            Photo {index + 1}: {photo.name}
                           </p>
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPhotoRotations((items) =>
+                                  items.map((value, itemIndex) =>
+                                    itemIndex === index
+                                      ? (value + 90) % 360
+                                      : value,
+                                  ),
+                                )
+                              }
+                              className="rounded-md border px-2 py-1 text-xs"
+                            >
+                              Rotate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRetakePhotoIndex(index);
+                                cameraInputRef.current?.click();
+                              }}
+                              className="rounded-md border px-2 py-1 text-xs"
+                            >
+                              Retake
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedPhotos((items) =>
+                                  items.filter(
+                                    (_, itemIndex) => itemIndex !== index,
+                                  ),
+                                );
+                                setPhotoRotations((items) =>
+                                  items.filter(
+                                    (_, itemIndex) => itemIndex !== index,
+                                  ),
+                                );
+                              }}
+                              className="rounded-md border border-red-200 px-2 py-1 text-xs text-red-700 dark:border-red-900 dark:text-red-300"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </div>
-                        <select
-                          aria-label="Workbook sheet"
-                          value={excelImport.selectedSheet}
-                          onChange={(event) =>
-                            excelFile &&
-                            void handleExcelWorkbook(
-                              excelFile,
-                              event.target.value,
-                            )
-                          }
-                          className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-900"
+                      </article>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetakePhotoIndex(null);
+                      fileInputRef.current?.click();
+                    }}
+                    className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
+                  >
+                    <Upload size={16} className="mr-2 inline" /> Add Photos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetakePhotoIndex(null);
+                      cameraInputRef.current?.click();
+                    }}
+                    className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-semibold dark:border-gray-600"
+                  >
+                    <Camera size={16} className="mr-2 inline" /> Take Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void extractSelectedPhotos()}
+                    disabled={
+                      !selectedPhotos.length || scanStep === "analyzing"
+                    }
+                    className="rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-gray-950 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {scanStep === "analyzing" ? (
+                      <Loader2 size={16} className="mr-2 inline animate-spin" />
+                    ) : (
+                      <Sparkles size={16} className="mr-2 inline" />
+                    )}
+                    Extract Data From Photos
+                  </button>
+                  {selectedPhotos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPhotos([]);
+                        setPhotoRotations([]);
+                      }}
+                      className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-600"
+                    >
+                      Clear Photos
+                    </button>
+                  )}
+                </div>
+              </section>
+              {/* Step indicator */}
+              {scanStep !== "idle" && (
+                <div className="flex items-center justify-center gap-2 mb-4">
+                  <div
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
+                      scanStep === "uploading"
+                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
+                        : "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
+                    }`}
+                  >
+                    {scanStep === "uploading" ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <CheckCircle2 size={12} />
+                    )}
+                    Upload
+                  </div>
+                  <div className="w-4 h-px bg-gray-300 dark:bg-gray-600" />
+                  <div
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
+                      scanStep === "analyzing"
+                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
+                        : scanStep === "review"
+                          ? "bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-300"
+                          : "bg-gray-100 text-gray-500"
+                    }`}
+                  >
+                    {scanStep === "analyzing" ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : scanStep === "review" ? (
+                      <CheckCircle2 size={12} />
+                    ) : (
+                      <Sparkles size={12} />
+                    )}
+                    OCR Reading
+                  </div>
+                  <div className="w-4 h-px bg-gray-300 dark:bg-gray-600" />
+                  <div
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium ${
+                      scanStep === "review"
+                        ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+                        : "bg-gray-100 text-gray-500"
+                    }`}
+                  >
+                    <Pencil size={12} />
+                    Review
+                  </div>
+                </div>
+              )}
+
+              {/* Idle state - Upload zone */}
+              {scanStep === "idle" && (
+                <div
+                  ref={dropZoneRef}
+                  onDragEnter={handleDragEnter}
+                  onDragLeave={handleDragLeave}
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
+                  className={`relative border-2 border-dashed rounded-2xl p-8 text-center transition-all ${
+                    isDragging
+                      ? "border-amber-500 bg-amber-50 dark:bg-amber-900/20"
+                      : "border-gray-300 dark:border-gray-600 hover:border-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-900/10"
+                  }`}
+                >
+                  <div className="flex flex-col items-center gap-4">
+                    <div className="p-4 rounded-full bg-gradient-to-br from-amber-100 to-orange-100 dark:from-amber-900/30 dark:to-orange-900/30">
+                      <Image
+                        size={32}
+                        className="text-amber-600 dark:text-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-gray-900 dark:text-gray-900 dark:text-white mb-1">
+                        Drop your sales record here
+                      </p>
+                      <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
+                        or use the buttons below
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap justify-center gap-3 mt-2">
+                      <button
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-gray-900 dark:text-white font-medium rounded-xl shadow-lg shadow-amber-500/25 transition-all"
+                      >
+                        <Camera size={18} />
+                        Take Photo
+                      </button>
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex items-center gap-2 px-5 py-2.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:border-amber-400 text-gray-700 dark:text-gray-200 font-medium rounded-xl transition-all"
+                      >
+                        <Upload size={18} />
+                        Choose File
+                      </button>
+                    </div>
+
+                    <div className="w-full max-w-3xl mt-4 space-y-2 text-left">
+                      <label
+                        htmlFor="fuel-sales-text-record"
+                        className="block text-sm font-semibold text-gray-800 dark:text-gray-100"
+                      >
+                        Or paste / type a text record
+                      </label>
+                      <textarea
+                        id="fuel-sales-text-record"
+                        value={textRecord}
+                        onChange={(event) => setTextRecord(event.target.value)}
+                        rows={7}
+                        placeholder={
+                          "Paste SMS reports, shift summaries, sales records or expense notes here...\nExample: Date: 22/11/2026\nShift: Day\nTotal Sales: KSh 125,000\nTill: KSh 20,000\nCash: KSh 100,000\nGenerator: 5,000"
+                        }
+                        className="w-full rounded-xl border border-gray-300 bg-white p-3 text-sm text-gray-900 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
+                      />
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={handleTextRecordImport}
+                          disabled={!textRecord.trim()}
+                          className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-semibold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {excelImport.sheetNames.map((name) => (
-                            <option key={name} value={name}>
-                              {name}
-                            </option>
-                          ))}
-                        </select>
+                          <Sparkles size={17} />
+                          Analyse text &amp; fill fields
+                        </button>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                          Analysed on this device. Extracted data opens in
+                          Review before it is applied.
+                        </span>
                       </div>
-                      <div className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-                        <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
-                          <span className="block text-xs text-gray-500">
-                            Shift records
-                          </span>
-                          <strong>{excelImport.rows.length}</strong>
+                    </div>
+                    {excelImporting && (
+                      <p className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+                        Reading Excel workbook…
+                      </p>
+                    )}
+                    {excelImport && (
+                      <div className="mt-5 w-full max-w-3xl rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 text-left dark:border-emerald-800 dark:bg-emerald-950/20">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h4 className="font-semibold text-gray-900 dark:text-gray-100">
+                              Excel reconciliation preview
+                            </h4>
+                            <p className="text-xs text-gray-600 dark:text-gray-400">
+                              {excelImport.fileName} · {excelImport.rows.length}{" "}
+                              rows · {excelImport.skippedRows} skipped
+                            </p>
+                          </div>
+                          <select
+                            aria-label="Workbook sheet"
+                            value={excelImport.selectedSheet}
+                            onChange={(event) =>
+                              excelFile &&
+                              void handleExcelWorkbook(
+                                excelFile,
+                                event.target.value,
+                              )
+                            }
+                            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-900"
+                          >
+                            {excelImport.sheetNames.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
-                          <span className="block text-xs text-gray-500">
-                            Distinct shifts
-                          </span>
-                          <strong>
+                        <div className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                          <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
+                            <span className="block text-xs text-gray-500">
+                              Shift records
+                            </span>
+                            <strong>{excelImport.rows.length}</strong>
+                          </div>
+                          <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
+                            <span className="block text-xs text-gray-500">
+                              Distinct shifts
+                            </span>
+                            <strong>
+                              {
+                                new Set(
+                                  excelImport.rows.map(
+                                    (row) => `${row.date}_${row.shift}`,
+                                  ),
+                                ).size
+                              }
+                            </strong>
+                          </div>
+                          <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
+                            <span className="block text-xs text-gray-500">
+                              With audit flags
+                            </span>
+                            <strong>
+                              {
+                                excelImport.rows.filter((row) => row.auditFlags)
+                                  .length
+                              }
+                            </strong>
+                          </div>
+                          <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
+                            <span className="block text-xs text-gray-500">
+                              Original SMS
+                            </span>
+                            <strong>
+                              {
+                                excelImport.rows.filter(
+                                  (row) => row.originalMessage,
+                                ).length
+                              }
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="mt-3 max-h-64 overflow-auto rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
+                          <table className="w-full text-xs">
+                            <thead className="sticky top-0 bg-gray-100 dark:bg-gray-800">
+                              <tr>
+                                <th className="p-2 text-left">Shift</th>
+                                <th className="p-2 text-right">Sales</th>
+                                <th className="p-2 text-right">Till</th>
+                                <th className="p-2 text-right">
+                                  Deductions/Credit
+                                </th>
+                                <th className="p-2 text-right">Cash</th>
+                                <th className="p-2 text-right">Variance</th>
+                                <th className="p-2 text-left">
+                                  Expenses / Credit
+                                </th>
+                                <th className="p-2 text-left">Audit</th>
+                                <th className="p-2 text-left">Original SMS</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {excelImport.rows.slice(0, 100).map((row) => (
+                                <tr
+                                  key={`${row.sourceSheet}-${row.sourceRow}`}
+                                  className="border-t border-gray-100 dark:border-gray-800"
+                                >
+                                  <td className="p-2">
+                                    {row.date} {row.shift}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {row.totalSales?.toLocaleString("en-KE", {
+                                      minimumFractionDigits: 2,
+                                    }) ?? "—"}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {row.till?.toLocaleString("en-KE") ?? "—"}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {row.deductionsAndCredit?.toLocaleString(
+                                      "en-KE",
+                                    ) ?? "—"}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {row.reportedCash?.toLocaleString(
+                                      "en-KE",
+                                    ) ?? "—"}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {row.variance?.toLocaleString("en-KE", {
+                                      minimumFractionDigits: 2,
+                                    }) ?? "—"}
+                                  </td>
+                                  <td
+                                    className="max-w-xs p-2"
+                                    title={row.expensesAndCreditDescriptions}
+                                  >
+                                    {row.expensesAndCreditDescriptions.slice(
+                                      0,
+                                      90,
+                                    ) || "—"}
+                                  </td>
+                                  <td
+                                    className="max-w-xs p-2"
+                                    title={row.auditFlags}
+                                  >
+                                    {row.auditFlags.slice(0, 60) || "—"}
+                                  </td>
+                                  <td className="p-2">
+                                    {row.originalMessage ? (
+                                      <details>
+                                        <summary className="cursor-pointer text-blue-600">
+                                          View SMS
+                                        </summary>
+                                        <pre className="max-w-sm whitespace-pre-wrap">
+                                          {row.originalMessage}
+                                        </pre>
+                                      </details>
+                                    ) : (
+                                      "—"
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {excelImport.rows.length > 100 && (
+                            <p className="p-2 text-center text-gray-500">
+                              Showing first 100 rows of{" "}
+                              {excelImport.rows.length}.
+                            </p>
+                          )}
+                        </div>
+                        <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
+                          Import adds reconciliation evidence to shift history.
+                          It does not invent pump readings or post
+                          expenses/credits to ledgers. Existing pump and POS
+                          data is preserved; repeat imports are deduplicated by
+                          source content.
+                        </p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={applyExcelReconciliation}
+                            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Import{" "}
                             {
                               new Set(
                                 excelImport.rows.map(
                                   (row) => `${row.date}_${row.shift}`,
                                 ),
                               ).size
-                            }
-                          </strong>
-                        </div>
-                        <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
-                          <span className="block text-xs text-gray-500">
-                            With audit flags
-                          </span>
-                          <strong>
-                            {
-                              excelImport.rows.filter((row) => row.auditFlags)
-                                .length
-                            }
-                          </strong>
-                        </div>
-                        <div className="rounded-lg bg-white/80 p-2 dark:bg-gray-900/60">
-                          <span className="block text-xs text-gray-500">
-                            Original SMS
-                          </span>
-                          <strong>
-                            {
-                              excelImport.rows.filter(
-                                (row) => row.originalMessage,
-                              ).length
-                            }
-                          </strong>
+                            }{" "}
+                            shifts
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExcelImport(null);
+                              setExcelFile(null);
+                            }}
+                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm dark:border-gray-600"
+                          >
+                            Clear preview
+                          </button>
                         </div>
                       </div>
-                      <div className="mt-3 max-h-64 overflow-auto rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
-                        <table className="w-full text-xs">
-                          <thead className="sticky top-0 bg-gray-100 dark:bg-gray-800">
-                            <tr>
-                              <th className="p-2 text-left">Shift</th>
-                              <th className="p-2 text-right">Sales</th>
-                              <th className="p-2 text-right">Till</th>
-                              <th className="p-2 text-right">
-                                Deductions/Credit
-                              </th>
-                              <th className="p-2 text-right">Cash</th>
-                              <th className="p-2 text-right">Variance</th>
-                              <th className="p-2 text-left">
-                                Expenses / Credit
-                              </th>
-                              <th className="p-2 text-left">Audit</th>
-                              <th className="p-2 text-left">Original SMS</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {excelImport.rows.slice(0, 100).map((row) => (
-                              <tr
-                                key={`${row.sourceSheet}-${row.sourceRow}`}
-                                className="border-t border-gray-100 dark:border-gray-800"
-                              >
-                                <td className="p-2">
-                                  {row.date} {row.shift}
-                                </td>
-                                <td className="p-2 text-right">
-                                  {row.totalSales?.toLocaleString("en-KE", {
-                                    minimumFractionDigits: 2,
-                                  }) ?? "—"}
-                                </td>
-                                <td className="p-2 text-right">
-                                  {row.till?.toLocaleString("en-KE") ?? "—"}
-                                </td>
-                                <td className="p-2 text-right">
-                                  {row.deductionsAndCredit?.toLocaleString(
-                                    "en-KE",
-                                  ) ?? "—"}
-                                </td>
-                                <td className="p-2 text-right">
-                                  {row.reportedCash?.toLocaleString("en-KE") ??
-                                    "—"}
-                                </td>
-                                <td className="p-2 text-right">
-                                  {row.variance?.toLocaleString("en-KE", {
-                                    minimumFractionDigits: 2,
-                                  }) ?? "—"}
-                                </td>
-                                <td
-                                  className="max-w-xs p-2"
-                                  title={row.expensesAndCreditDescriptions}
-                                >
-                                  {row.expensesAndCreditDescriptions.slice(
-                                    0,
-                                    90,
-                                  ) || "—"}
-                                </td>
-                                <td
-                                  className="max-w-xs p-2"
-                                  title={row.auditFlags}
-                                >
-                                  {row.auditFlags.slice(0, 60) || "—"}
-                                </td>
-                                <td className="p-2">
-                                  {row.originalMessage ? (
-                                    <details>
-                                      <summary className="cursor-pointer text-blue-600">
-                                        View SMS
-                                      </summary>
-                                      <pre className="max-w-sm whitespace-pre-wrap">
-                                        {row.originalMessage}
-                                      </pre>
-                                    </details>
-                                  ) : (
-                                    "—"
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        {excelImport.rows.length > 100 && (
-                          <p className="p-2 text-center text-gray-500">
-                            Showing first 100 rows of {excelImport.rows.length}.
-                          </p>
-                        )}
-                      </div>
-                      <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
-                        Import adds reconciliation evidence to shift history. It
-                        does not invent pump readings or post expenses/credits
-                        to ledgers. Existing pump and POS data is preserved;
-                        repeat imports are deduplicated by source content.
-                      </p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={applyExcelReconciliation}
-                          className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
-                        >
-                          Import{" "}
-                          {
-                            new Set(
-                              excelImport.rows.map(
-                                (row) => `${row.date}_${row.shift}`,
-                              ),
-                            ).size
-                          }{" "}
-                          shifts
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setExcelImport(null);
-                            setExcelFile(null);
-                          }}
-                          className="rounded-lg border border-gray-300 px-4 py-2 text-sm dark:border-gray-600"
-                        >
-                          Clear preview
-                        </button>
-                      </div>
+                    )}
+                    <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
+                      Supports: pasted text, Excel workbooks (.xls, .xlsx),
+                      photos (JPG, PNG), PDFs and documents
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Uploading state */}
+              {scanStep === "uploading" && (
+                <div className="flex flex-col items-center justify-center py-12">
+                  <div className="relative">
+                    <div className="w-16 h-16 rounded-full border-4 border-amber-200 dark:border-amber-800" />
+                    <div className="absolute inset-0 w-16 h-16 rounded-full border-4 border-amber-500 border-t-transparent animate-spin" />
+                  </div>
+                  <p className="mt-4 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
+                    Uploading document...
+                  </p>
+                </div>
+              )}
+
+              {/* Analyzing state */}
+              {scanStep === "analyzing" && (
+                <div className="flex flex-col items-center justify-center py-12">
+                  <div className="relative">
+                    <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-amber-100 to-orange-100 dark:from-amber-900/30 dark:to-orange-900/30 flex items-center justify-center">
+                      <Sparkles
+                        size={32}
+                        className="text-amber-600 dark:text-amber-400 animate-pulse"
+                      />
+                    </div>
+                  </div>
+                  <p className="mt-4 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
+                    Reading your document visually (OCR)...
+                  </p>
+                  <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400 mt-1">
+                    Extracting pump readings, expenses, and totals
+                    {scanProgress > 0 ? ` — ${scanProgress}%` : ""}
+                  </p>
+                  {scanProgress > 0 && (
+                    <div className="w-56 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full mt-3 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-500 transition-all"
+                        style={{ width: `${scanProgress}%` }}
+                      />
                     </div>
                   )}
-                  <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-                    Supports: pasted text, Excel workbooks (.xls, .xlsx), photos
-                    (JPG, PNG), PDFs and documents
-                  </p>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Uploading state */}
-            {scanStep === "uploading" && (
-              <div className="flex flex-col items-center justify-center py-12">
-                <div className="relative">
-                  <div className="w-16 h-16 rounded-full border-4 border-amber-200 dark:border-amber-800" />
-                  <div className="absolute inset-0 w-16 h-16 rounded-full border-4 border-amber-500 border-t-transparent animate-spin" />
-                </div>
-                <p className="mt-4 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                  Uploading document...
-                </p>
-              </div>
-            )}
-
-            {/* Analyzing state */}
-            {scanStep === "analyzing" && (
-              <div className="flex flex-col items-center justify-center py-12">
-                <div className="relative">
-                  <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-amber-100 to-orange-100 dark:from-amber-900/30 dark:to-orange-900/30 flex items-center justify-center">
-                    <Sparkles
-                      size={32}
-                      className="text-amber-600 dark:text-amber-400 animate-pulse"
+              {/* Error state */}
+              {scanStep === "error" && (
+                <div className="bg-amber-50 dark:bg-amber-900/20 rounded-xl p-6 text-center">
+                  <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center mx-auto mb-3">
+                    <AlertCircle
+                      size={24}
+                      className="text-amber-600 dark:text-amber-400"
                     />
                   </div>
-                </div>
-                <p className="mt-4 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                  Reading your document visually (OCR)...
-                </p>
-                <p className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400 mt-1">
-                  Extracting pump readings, expenses, and totals
-                  {scanProgress > 0 ? ` — ${scanProgress}%` : ""}
-                </p>
-                {scanProgress > 0 && (
-                  <div className="w-56 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full mt-3 overflow-hidden">
-                    <div
-                      className="h-full bg-amber-500 transition-all"
-                      style={{ width: `${scanProgress}%` }}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Error state */}
-            {scanStep === "error" && (
-              <div className="bg-amber-50 dark:bg-amber-900/20 rounded-xl p-6 text-center">
-                <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center mx-auto mb-3">
-                  <AlertCircle
-                    size={24}
-                    className="text-amber-600 dark:text-amber-400"
-                  />
-                </div>
-                <p className="font-medium text-amber-900 dark:text-amber-200 mb-1">
-                  {scanError}
-                </p>
-                {scanSuggestion && (
-                  <p className="text-sm text-amber-700 dark:text-amber-300 mb-3">
-                    {scanSuggestion}
+                  <p className="font-medium text-amber-900 dark:text-amber-200 mb-1">
+                    {scanError}
                   </p>
-                )}
-                <p className="text-xs text-gray-500 dark:text-gray-500 dark:text-gray-400 mb-4">
-                  AI service may be temporarily busy. You can try again or enter
-                  data manually below.
-                </p>
-                <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                  <button
-                    onClick={resetScan}
-                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
-                  >
-                    Try Again
-                  </button>
-                  <button
-                    onClick={() => {
-                      resetScan();
-                      setShowScanPanel(false);
-                      // Scroll to manual entry section
-                      setTimeout(() => {
-                        const dateSection = document.querySelector(
-                          '[data-section="date-shift"]',
-                        );
-                        if (dateSection)
-                          dateSection.scrollIntoView({ behavior: "smooth" });
-                      }, 100);
-                    }}
-                    className="px-4 py-2 bg-gray-600 hover:bg-gray-700 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
-                  >
-                    Enter Manually Instead
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Review state - Editable preview */}
-            {scanStep === "review" && editableResult && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    {editableResult.pumps?.length ||
-                    editableResult.expenses?.length ||
-                    Object.keys(editableResult.fuelPricing || {}).length ||
-                    editableResult.tanks?.length ? (
-                      <CheckCircle2 size={20} className="text-green-600" />
-                    ) : (
-                      <AlertTriangle size={20} className="text-amber-600" />
-                    )}
-                    <span
-                      className={`font-medium ${
-                        editableResult.pumps?.length ||
-                        editableResult.expenses?.length ||
-                        Object.keys(editableResult.fuelPricing || {}).length ||
-                        editableResult.tanks?.length
-                          ? "text-green-700 dark:text-green-300"
-                          : "text-amber-700 dark:text-amber-300"
-                      }`}
+                  {scanSuggestion && (
+                    <p className="text-sm text-amber-700 dark:text-amber-300 mb-3">
+                      {scanSuggestion}
+                    </p>
+                  )}
+                  <p className="text-xs text-gray-500 dark:text-gray-500 dark:text-gray-400 mb-4">
+                    AI service may be temporarily busy. You can try again or
+                    enter data manually below.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                    <button
+                      onClick={resetScan}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
                     >
+                      Try Again
+                    </button>
+                    <button
+                      onClick={() => {
+                        resetScan();
+                        setShowScanPanel(false);
+                        // Scroll to manual entry section
+                        setTimeout(() => {
+                          const dateSection = document.querySelector(
+                            '[data-section="date-shift"]',
+                          );
+                          if (dateSection)
+                            dateSection.scrollIntoView({ behavior: "smooth" });
+                        }, 100);
+                      }}
+                      className="px-4 py-2 bg-gray-600 hover:bg-gray-700 text-gray-900 dark:text-white rounded-lg font-medium transition-colors"
+                    >
+                      Enter Manually Instead
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Review state - Editable preview */}
+              {scanStep === "review" && editableResult && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
                       {editableResult.pumps?.length ||
                       editableResult.expenses?.length ||
                       Object.keys(editableResult.fuelPricing || {}).length ||
-                      editableResult.tanks?.length
-                        ? "Data extracted — review before applying"
-                        : "Nothing could be read from this image"}
-                    </span>
-                    {editableResult.confidence && (
+                      editableResult.tanks?.length ? (
+                        <CheckCircle2 size={20} className="text-green-600" />
+                      ) : (
+                        <AlertTriangle size={20} className="text-amber-600" />
+                      )}
                       <span
-                        className={`text-xs px-2 py-0.5 rounded-full ${
-                          editableResult.confidence === "high"
-                            ? "bg-green-100 text-green-700"
-                            : editableResult.confidence === "medium"
-                              ? "bg-yellow-100 text-yellow-700"
-                              : "bg-red-100 text-red-700"
+                        className={`font-medium ${
+                          editableResult.pumps?.length ||
+                          editableResult.expenses?.length ||
+                          Object.keys(editableResult.fuelPricing || {})
+                            .length ||
+                          editableResult.tanks?.length
+                            ? "text-green-700 dark:text-green-300"
+                            : "text-amber-700 dark:text-amber-300"
                         }`}
                       >
-                        {editableResult.confidence} confidence
+                        {editableResult.pumps?.length ||
+                        editableResult.expenses?.length ||
+                        Object.keys(editableResult.fuelPricing || {}).length ||
+                        editableResult.tanks?.length
+                          ? "Data extracted — review before applying"
+                          : "Nothing could be read from this image"}
                       </span>
-                    )}
+                      {editableResult.confidence && (
+                        <span
+                          className={`text-xs px-2 py-0.5 rounded-full ${
+                            editableResult.confidence === "high"
+                              ? "bg-green-100 text-green-700"
+                              : editableResult.confidence === "medium"
+                                ? "bg-yellow-100 text-yellow-700"
+                                : "bg-red-100 text-red-700"
+                          }`}
+                        >
+                          {editableResult.confidence} confidence
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                  Review and edit the extracted data below, then click "Apply to
-                  Form" to use it. Manual edits take precedence over OCR values.
-                </p>
+                  <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                    Review and edit the extracted data below, then click "Apply
+                    to Form" to use it. Manual edits take precedence over OCR
+                    values.
+                  </p>
 
-                {editableResult.fieldEvidence &&
-                  editableResult.fieldEvidence.length > 0 && (
-                    <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-                      <h4 className="mb-2 text-sm font-semibold">
-                        Extracted values and source evidence
-                      </h4>
-                      <div className="max-h-64 space-y-2 overflow-y-auto">
-                        {editableResult.fieldEvidence.map((item, index) => {
-                          const photoIndex = selectedPhotos.findIndex(
-                            (photo) => photo.name === item.sourcePhoto,
-                          );
-                          const savedPhoto = photoThumbnails.find(
-                            (photo) => photo.name === item.sourcePhoto,
-                          );
-                          const sourceImage =
-                            photoPreviewUrls[photoIndex] || savedPhoto?.dataUrl;
-                          return (
-                            <div
-                              key={`${item.sourcePhoto}-${item.field}-${index}`}
-                              className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
-                            >
-                              <div className="flex min-w-0 flex-1 items-start gap-2">
-                                {sourceImage && (
-                                  <img
-                                    src={sourceImage}
-                                    alt={`Source for ${item.field}`}
-                                    className="h-14 w-12 shrink-0 rounded bg-white object-contain dark:bg-gray-900"
-                                  />
-                                )}
-                                <div className="min-w-0">
-                                  <p className="font-semibold">
-                                    {item.field}:{" "}
-                                    {formatNumber(Number(item.value), 2)}
-                                  </p>
-                                  <p className="text-gray-500 dark:text-gray-400">
-                                    Source: {item.sourcePhoto}
-                                  </p>
-                                  <p className="mt-0.5 text-gray-500 dark:text-gray-400">
-                                    {item.evidence}
-                                  </p>
-                                </div>
-                              </div>
-                              <span
-                                className={`rounded-full px-2 py-1 font-semibold ${
-                                  item.confidence === "high"
-                                    ? "bg-green-100 text-green-800"
-                                    : "bg-yellow-100 text-yellow-800"
-                                }`}
+                  {editableResult.fieldEvidence &&
+                    editableResult.fieldEvidence.length > 0 && (
+                      <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+                        <h4 className="mb-2 text-sm font-semibold">
+                          Extracted values and source evidence
+                        </h4>
+                        <div className="max-h-64 space-y-2 overflow-y-auto">
+                          {editableResult.fieldEvidence.map((item, index) => {
+                            const photoIndex = selectedPhotos.findIndex(
+                              (photo) => photo.name === item.sourcePhoto,
+                            );
+                            const savedPhoto = photoThumbnails.find(
+                              (photo) => photo.name === item.sourcePhoto,
+                            );
+                            const sourceImage =
+                              photoPreviewUrls[photoIndex] ||
+                              savedPhoto?.dataUrl;
+                            return (
+                              <div
+                                key={`${item.sourcePhoto}-${item.field}-${index}`}
+                                className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800"
                               >
-                                {item.confidence === "low"
-                                  ? "Check this — low confidence"
-                                  : `${item.confidence} confidence`}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                {/* Editable fields */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="form-group">
-                    <label className="text-xs">Date</label>
-                    <input
-                      type="date"
-                      value={editableResult.date || ""}
-                      onChange={(e) =>
-                        updateEditableField("date", e.target.value)
-                      }
-                      className="text-sm"
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="text-xs">Shift</label>
-                    <select
-                      value={editableResult.shift || ""}
-                      onChange={(e) =>
-                        updateEditableField("shift", e.target.value)
-                      }
-                      className="text-sm"
-                    >
-                      <option value="">Not specified</option>
-                      <option value="Day">Day</option>
-                      <option value="Night">Night</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="text-xs">Till/M-Pesa total</label>
-                    <input
-                      type="number"
-                      value={editableResult.tillAmount ?? ""}
-                      onChange={(e) =>
-                        updateEditableField(
-                          "tillAmount",
-                          parseInputNumber(e.target.value) ?? 0,
-                        )
-                      }
-                      className="text-sm"
-                      placeholder="0"
-                    />
-                  </div>
-                  {(editableResult.tillAmounts || []).map((amount, index) => (
-                    <div className="form-group" key={`till-${index}`}>
-                      <label className="text-xs">Till {index + 1}</label>
-                      <div className="flex gap-1">
-                        <input
-                          type="number"
-                          value={amount}
-                          onChange={(e) =>
-                            updateEditableTillAmount(
-                              index,
-                              parseInputNumber(e.target.value) ?? 0,
-                            )
-                          }
-                          className="text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const tillAmounts = (
-                              editableResult.tillAmounts || []
-                            ).filter((_, itemIndex) => itemIndex !== index);
-                            setEditableResult({
-                              ...editableResult,
-                              tillAmounts,
-                              tillAmount: tillAmounts.reduce(
-                                (sum, value) => sum + value,
-                                0,
-                              ),
-                            });
-                          }}
-                          className="rounded border px-2 text-xs text-red-600"
-                          aria-label={`Remove Till ${index + 1}`}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {editableResult.tillAmounts &&
-                    editableResult.tillAmounts.length > 0 &&
-                    editableResult.tillReportedAmount != null &&
-                    Math.abs(
-                      editableResult.tillAmounts.reduce(
-                        (sum, value) => sum + value,
-                        0,
-                      ) - editableResult.tillReportedAmount,
-                    ) > 0.01 && (
-                      <p className="col-span-full rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
-                        Till total mismatch: separate amounts add up to{" "}
-                        {formatNumber(
-                          editableResult.tillAmounts.reduce(
-                            (sum, value) => sum + value,
-                            0,
-                          ),
-                          2,
-                        )}
-                        , but the photographed total reads{" "}
-                        {formatNumber(editableResult.tillReportedAmount, 2)}.
-                        The individual amounts are used to calculate the total;
-                        verify the source.
-                      </p>
-                    )}
-                  <div className="col-span-full">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const tillAmounts = [
-                          ...(editableResult.tillAmounts || []),
-                          0,
-                        ];
-                        setEditableResult({
-                          ...editableResult,
-                          tillAmounts,
-                          tillAmount: tillAmounts.reduce(
-                            (sum, value) => sum + value,
-                            0,
-                          ),
-                        });
-                      }}
-                      className="rounded-lg border px-3 py-2 text-xs font-semibold"
-                    >
-                      + Add Till Amount
-                    </button>
-                  </div>
-                  <div className="form-group">
-                    <label className="text-xs">Cash</label>
-                    <input
-                      type="number"
-                      value={editableResult.cashAmount ?? ""}
-                      onChange={(e) =>
-                        updateEditableField(
-                          "cashAmount",
-                          parseInputNumber(e.target.value) ?? 0,
-                        )
-                      }
-                      className="text-sm"
-                      placeholder="0"
-                    />
-                  </div>
-                </div>
-
-                {/* Pumps */}
-                {editableResult.pumps && editableResult.pumps.length > 0 && (
-                  <div>
-                    <h4 className="font-medium text-sm mb-2">
-                      Pumps ({editableResult.pumps.length})
-                    </h4>
-                    <div className="space-y-2 max-h-48 overflow-y-auto">
-                      {editableResult.pumps.map((pump, i) => (
-                        <div
-                          key={i}
-                          className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
-                        >
-                          <input
-                            type="text"
-                            value={pump.name}
-                            onChange={(e) =>
-                              updateEditablePump(i, "name", e.target.value)
-                            }
-                            className="flex-1 min-w-0 px-2 py-1 rounded border text-xs"
-                            placeholder="Name"
-                          />
-                          <select
-                            value={pump.fuelType || ""}
-                            onChange={(e) =>
-                              updateEditablePump(i, "fuelType", e.target.value)
-                            }
-                            className="px-2 py-1 rounded border text-xs"
-                          >
-                            <option value="">Unassigned</option>
-                            {trackedFuelTypes.map((ft) => (
-                              <option key={ft} value={ft}>
-                                {getFuelLabel(ft)} ({getFuelCode(ft)})
-                              </option>
-                            ))}
-                          </select>
-                          <div className="grid grid-cols-2 gap-1">
-                            <input
-                              type="number"
-                              value={pump.openingReading ?? ""}
-                              onChange={(e) =>
-                                updateEditablePump(
-                                  i,
-                                  "openingReading",
-                                  parseInputNumber(e.target.value),
-                                )
-                              }
-                              className="w-28 px-2 py-1 rounded border text-xs"
-                              placeholder="Opening KSh"
-                            />
-                            <input
-                              type="number"
-                              value={pump.closingReading ?? ""}
-                              onChange={(e) =>
-                                updateEditablePump(
-                                  i,
-                                  "closingReading",
-                                  parseInputNumber(e.target.value),
-                                )
-                              }
-                              className="w-28 px-2 py-1 rounded border text-xs"
-                              placeholder="Closing KSh"
-                            />
-                            <input
-                              type="number"
-                              value={pump.openingLitres ?? ""}
-                              onChange={(e) =>
-                                updateEditablePump(
-                                  i,
-                                  "openingLitres",
-                                  parseInputNumber(e.target.value),
-                                )
-                              }
-                              className="w-24 px-2 py-1 rounded border text-xs"
-                              placeholder="Opening L"
-                            />
-                            <input
-                              type="number"
-                              value={pump.closingLitres ?? ""}
-                              onChange={(e) =>
-                                updateEditablePump(
-                                  i,
-                                  "closingLitres",
-                                  parseInputNumber(e.target.value),
-                                )
-                              }
-                              className="w-24 px-2 py-1 rounded border text-xs"
-                              placeholder="Closing L"
-                            />
-                          </div>
-                          <div className="text-xs whitespace-nowrap text-gray-500">
-                            Sales: {formatNumber(pump.salesAmount ?? 0, 2)}{" "}
-                            {currencySymbol}
-                            {" · "}
-                            {formatNumber(pump.salesLitres ?? 0, 2)} L
-                          </div>{" "}
+                                <div className="flex min-w-0 flex-1 items-start gap-2">
+                                  {sourceImage && (
+                                    <img
+                                      src={sourceImage}
+                                      alt={`Source for ${item.field}`}
+                                      className="h-14 w-12 shrink-0 rounded bg-white object-contain dark:bg-gray-900"
+                                    />
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="font-semibold">
+                                      {item.field}:{" "}
+                                      {formatNumber(Number(item.value), 2)}
+                                    </p>
+                                    <p className="text-gray-500 dark:text-gray-400">
+                                      Source: {item.sourcePhoto}
+                                    </p>
+                                    <p className="mt-0.5 text-gray-500 dark:text-gray-400">
+                                      {item.evidence}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`rounded-full px-2 py-1 font-semibold ${
+                                    item.confidence === "high"
+                                      ? "bg-green-100 text-green-800"
+                                      : "bg-yellow-100 text-yellow-800"
+                                  }`}
+                                >
+                                  {item.confidence === "low"
+                                    ? "Check this — low confidence"
+                                    : `${item.confidence} confidence`}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
-                      ))}
+                      </div>
+                    )}
+
+                  {/* Editable fields */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="form-group">
+                      <label className="text-xs">Date</label>
+                      <input
+                        type="date"
+                        value={editableResult.date || ""}
+                        onChange={(e) =>
+                          updateEditableField("date", e.target.value)
+                        }
+                        className="text-sm"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="text-xs">Shift</label>
+                      <select
+                        value={editableResult.shift || ""}
+                        onChange={(e) =>
+                          updateEditableField("shift", e.target.value)
+                        }
+                        className="text-sm"
+                      >
+                        <option value="">Not specified</option>
+                        <option value="Day">Day</option>
+                        <option value="Night">Night</option>
+                      </select>
+                    </div>
+                    <div className="form-group">
+                      <label className="text-xs">Till/M-Pesa total</label>
+                      <input
+                        type="number"
+                        value={editableResult.tillAmount ?? ""}
+                        onChange={(e) =>
+                          updateEditableField(
+                            "tillAmount",
+                            parseInputNumber(e.target.value) ?? 0,
+                          )
+                        }
+                        className="text-sm"
+                        placeholder="0"
+                      />
+                    </div>
+                    {(editableResult.tillAmounts || []).map((amount, index) => (
+                      <div className="form-group" key={`till-${index}`}>
+                        <label className="text-xs">Till {index + 1}</label>
+                        <div className="flex gap-1">
+                          <input
+                            type="number"
+                            value={amount}
+                            onChange={(e) =>
+                              updateEditableTillAmount(
+                                index,
+                                parseInputNumber(e.target.value) ?? 0,
+                              )
+                            }
+                            className="text-sm"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tillAmounts = (
+                                editableResult.tillAmounts || []
+                              ).filter((_, itemIndex) => itemIndex !== index);
+                              setEditableResult({
+                                ...editableResult,
+                                tillAmounts,
+                                tillAmount: tillAmounts.reduce(
+                                  (sum, value) => sum + value,
+                                  0,
+                                ),
+                              });
+                            }}
+                            className="rounded border px-2 text-xs text-red-600"
+                            aria-label={`Remove Till ${index + 1}`}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {editableResult.tillAmounts &&
+                      editableResult.tillAmounts.length > 0 &&
+                      editableResult.tillReportedAmount != null &&
+                      Math.abs(
+                        editableResult.tillAmounts.reduce(
+                          (sum, value) => sum + value,
+                          0,
+                        ) - editableResult.tillReportedAmount,
+                      ) > 0.01 && (
+                        <p className="col-span-full rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                          Till total mismatch: separate amounts add up to{" "}
+                          {formatNumber(
+                            editableResult.tillAmounts.reduce(
+                              (sum, value) => sum + value,
+                              0,
+                            ),
+                            2,
+                          )}
+                          , but the photographed total reads{" "}
+                          {formatNumber(editableResult.tillReportedAmount, 2)}.
+                          The individual amounts are used to calculate the
+                          total; verify the source.
+                        </p>
+                      )}
+                    <div className="col-span-full">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const tillAmounts = [
+                            ...(editableResult.tillAmounts || []),
+                            0,
+                          ];
+                          setEditableResult({
+                            ...editableResult,
+                            tillAmounts,
+                            tillAmount: tillAmounts.reduce(
+                              (sum, value) => sum + value,
+                              0,
+                            ),
+                          });
+                        }}
+                        className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                      >
+                        + Add Till Amount
+                      </button>
+                    </div>
+                    <div className="form-group">
+                      <label className="text-xs">Cash</label>
+                      <input
+                        type="number"
+                        value={editableResult.cashAmount ?? ""}
+                        onChange={(e) =>
+                          updateEditableField(
+                            "cashAmount",
+                            parseInputNumber(e.target.value) ?? 0,
+                          )
+                        }
+                        className="text-sm"
+                        placeholder="0"
+                      />
                     </div>
                   </div>
-                )}
 
-                {editableResult.otherDetails &&
-                  editableResult.otherDetails.length > 0 && (
+                  {/* Pumps */}
+                  {editableResult.pumps && editableResult.pumps.length > 0 && (
                     <div>
                       <h4 className="font-medium text-sm mb-2">
-                        Other detected details
+                        Pumps ({editableResult.pumps.length})
                       </h4>
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                        {editableResult.otherDetails.map((item, i) => (
+                      <div className="space-y-2 max-h-48 overflow-y-auto">
+                        {editableResult.pumps.map((pump, i) => (
                           <div
                             key={i}
-                            className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs"
+                            className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
                           >
-                            <span className="font-medium">{item.label}</span>
                             <input
-                              type="number"
-                              value={item.value ?? ""}
-                              onChange={(e) => {
-                                const next = [
-                                  ...(editableResult.otherDetails || []),
-                                ];
-                                next[i] = {
-                                  ...next[i],
-                                  value: parseInputNumber(e.target.value) ?? 0,
-                                };
-                                updateEditableField("otherDetails", next);
-                              }}
-                              className="w-24 px-2 py-1 rounded border text-xs"
+                              type="text"
+                              value={pump.name}
+                              onChange={(e) =>
+                                updateEditablePump(i, "name", e.target.value)
+                              }
+                              className="flex-1 min-w-0 px-2 py-1 rounded border text-xs"
+                              placeholder="Name"
                             />
+                            <select
+                              value={pump.fuelType || ""}
+                              onChange={(e) =>
+                                updateEditablePump(
+                                  i,
+                                  "fuelType",
+                                  e.target.value,
+                                )
+                              }
+                              className="px-2 py-1 rounded border text-xs"
+                            >
+                              <option value="">Unassigned</option>
+                              {trackedFuelTypes.map((ft) => (
+                                <option key={ft} value={ft}>
+                                  {getFuelLabel(ft)} ({getFuelCode(ft)})
+                                </option>
+                              ))}
+                            </select>
+                            <div className="grid grid-cols-2 gap-1">
+                              <input
+                                type="number"
+                                value={pump.openingReading ?? ""}
+                                onChange={(e) =>
+                                  updateEditablePump(
+                                    i,
+                                    "openingReading",
+                                    parseInputNumber(e.target.value),
+                                  )
+                                }
+                                className="w-28 px-2 py-1 rounded border text-xs"
+                                placeholder="Opening KSh"
+                              />
+                              <input
+                                type="number"
+                                value={pump.closingReading ?? ""}
+                                onChange={(e) =>
+                                  updateEditablePump(
+                                    i,
+                                    "closingReading",
+                                    parseInputNumber(e.target.value),
+                                  )
+                                }
+                                className="w-28 px-2 py-1 rounded border text-xs"
+                                placeholder="Closing KSh"
+                              />
+                              <input
+                                type="number"
+                                value={pump.openingLitres ?? ""}
+                                onChange={(e) =>
+                                  updateEditablePump(
+                                    i,
+                                    "openingLitres",
+                                    parseInputNumber(e.target.value),
+                                  )
+                                }
+                                className="w-24 px-2 py-1 rounded border text-xs"
+                                placeholder="Opening L"
+                              />
+                              <input
+                                type="number"
+                                value={pump.closingLitres ?? ""}
+                                onChange={(e) =>
+                                  updateEditablePump(
+                                    i,
+                                    "closingLitres",
+                                    parseInputNumber(e.target.value),
+                                  )
+                                }
+                                className="w-24 px-2 py-1 rounded border text-xs"
+                                placeholder="Closing L"
+                              />
+                            </div>
+                            <div className="text-xs whitespace-nowrap text-gray-500">
+                              Sales: {formatNumber(pump.salesAmount ?? 0, 2)}{" "}
+                              {currencySymbol}
+                              {" · "}
+                              {formatNumber(pump.salesLitres ?? 0, 2)} L
+                            </div>{" "}
                           </div>
                         ))}
                       </div>
                     </div>
                   )}
 
-                {/* Detected per-litre fuel prices */}
-                {editableResult.fuelPricing &&
-                  Object.keys(editableResult.fuelPricing).length > 0 && (
-                    <div>
-                      <h4 className="font-medium text-sm mb-2">
-                        Detected fuel prices ({currencySymbol}/L)
-                      </h4>
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                        {Object.entries(editableResult.fuelPricing).map(
-                          ([rawType, price]) => (
+                  {editableResult.otherDetails &&
+                    editableResult.otherDetails.length > 0 && (
+                      <div>
+                        <h4 className="font-medium text-sm mb-2">
+                          Other detected details
+                        </h4>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                          {editableResult.otherDetails.map((item, i) => (
                             <div
-                              key={rawType}
+                              key={i}
                               className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs"
                             >
-                              <span className="font-medium">
-                                {getFuelLabel(rawType)}
+                              <span className="font-medium">{item.label}</span>
+                              <input
+                                type="number"
+                                value={item.value ?? ""}
+                                onChange={(e) => {
+                                  const next = [
+                                    ...(editableResult.otherDetails || []),
+                                  ];
+                                  next[i] = {
+                                    ...next[i],
+                                    value:
+                                      parseInputNumber(e.target.value) ?? 0,
+                                  };
+                                  updateEditableField("otherDetails", next);
+                                }}
+                                className="w-24 px-2 py-1 rounded border text-xs"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Detected per-litre fuel prices */}
+                  {editableResult.fuelPricing &&
+                    Object.keys(editableResult.fuelPricing).length > 0 && (
+                      <div>
+                        <h4 className="font-medium text-sm mb-2">
+                          Detected fuel prices ({currencySymbol}/L)
+                        </h4>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                          {Object.entries(editableResult.fuelPricing).map(
+                            ([rawType, price]) => (
+                              <div
+                                key={rawType}
+                                className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs"
+                              >
+                                <span className="font-medium">
+                                  {getFuelLabel(rawType)}
+                                </span>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={price ?? ""}
+                                  onChange={(e) =>
+                                    updateEditableField("fuelPricing", {
+                                      ...editableResult.fuelPricing,
+                                      [rawType]: parseInputNumber(
+                                        e.target.value,
+                                      ),
+                                    })
+                                  }
+                                  className="w-24 px-2 py-1 rounded border text-xs"
+                                />
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Detected tank dips */}
+                  {editableResult.tanks && editableResult.tanks.length > 0 && (
+                    <div>
+                      <h4 className="font-medium text-sm mb-2">
+                        Detected tank dips (L)
+                      </h4>
+                      <div className="space-y-2">
+                        {editableResult.tanks.map((tank, i) => {
+                          const updateTank = (
+                            field: "opening" | "closing",
+                            value: number,
+                          ) => {
+                            const next = [...(editableResult.tanks || [])];
+                            next[i] = { ...next[i], [field]: value };
+                            updateEditableField("tanks", next);
+                          };
+                          return (
+                            <div
+                              key={`${tank.fuelType}-${i}`}
+                              className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs"
+                            >
+                              <span className="font-medium w-24 truncate">
+                                {getFuelLabel(tank.fuelType)}
                               </span>
+                              <input
+                                type="number"
+                                value={tank.opening ?? ""}
+                                onChange={(e) =>
+                                  updateTank(
+                                    "opening",
+                                    parseInputNumber(e.target.value),
+                                  )
+                                }
+                                className="w-28 px-2 py-1 rounded border text-xs"
+                                placeholder="Opening"
+                                readOnly={continuityLocked}
+                                title={
+                                  continuityLocked
+                                    ? "Inherited from the previous shift closing"
+                                    : "Opening dip"
+                                }
+                              />
+                              <input
+                                type="number"
+                                value={tank.closing ?? ""}
+                                onChange={(e) =>
+                                  updateTank(
+                                    "closing",
+                                    parseInputNumber(e.target.value) ?? 0,
+                                  )
+                                }
+                                className="w-28 px-2 py-1 rounded border text-xs"
+                                placeholder="Closing"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {editableResult.tanks.some(
+                        (tank) =>
+                          tank.opening != null &&
+                          tank.closing != null &&
+                          Number(tank.closing) > Number(tank.opening) + 100,
+                      ) && (
+                        <p
+                          role="alert"
+                          className="mt-2 rounded-lg bg-red-100 p-2 text-xs font-semibold text-red-800 dark:bg-red-950/40 dark:text-red-200"
+                        >
+                          RED WARNING: A deepstick level increased by more than
+                          100 litres. Check the photographed value before
+                          applying.
+                        </p>
+                      )}
+                      {editableResult.tanks.some(
+                        (tank) =>
+                          tank.opening != null &&
+                          tank.closing != null &&
+                          Number(tank.closing) > Number(tank.opening) &&
+                          Number(tank.closing) <= Number(tank.opening) + 100,
+                      ) && (
+                        <p className="mt-2 rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
+                          Check this: one or more current deepstick readings are
+                          higher than their previous levels.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Cash cross-check — the form derives cash; surface any gap */}
+                  {editableResult.cashAmount !== null &&
+                    editableResult.cashAmount !== undefined &&
+                    scannedCashProjection !== null &&
+                    Math.abs(
+                      Number(editableResult.cashAmount) - scannedCashProjection,
+                    ) > Math.max(1, Math.abs(scannedCashProjection) * 0.01) && (
+                      <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-2">
+                        Scanned cash in hand ({currencySymbol}{" "}
+                        {formatNumber(Number(editableResult.cashAmount), 2)})
+                        differs from the revenue, expenses and till on the sheet
+                        ({currencySymbol}{" "}
+                        {formatNumber(scannedCashProjection, 2)}
+                        ). Review before saving.
+                      </p>
+                    )}
+
+                  {/* Expenses */}
+                  {editableResult.expenses &&
+                    editableResult.expenses.length > 0 && (
+                      <div>
+                        <h4 className="font-medium text-sm mb-2">
+                          Expenses ({editableResult.expenses.length})
+                        </h4>
+                        <div className="space-y-2 max-h-32 overflow-y-auto">
+                          {editableResult.expenses.map((expense, i) => (
+                            <div
+                              key={i}
+                              className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
+                            >
+                              <input
+                                type="text"
+                                value={expense.name}
+                                onChange={(e) =>
+                                  updateEditableExpense(
+                                    i,
+                                    "name",
+                                    e.target.value,
+                                  )
+                                }
+                                className="flex-1 min-w-0 px-2 py-1 rounded border text-xs"
+                                placeholder="Description"
+                              />
+                              <input
+                                type="number"
+                                value={expense.amount ?? ""}
+                                onChange={(e) =>
+                                  updateEditableExpense(
+                                    i,
+                                    "amount",
+                                    parseInputNumber(e.target.value) ?? 0,
+                                  )
+                                }
+                                className="w-24 px-2 py-1 rounded border text-xs"
+                                placeholder="Amount"
+                              />
+                              <span className="text-xs text-gray-500">
+                                {currencySymbol}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* What the scan actually recovered. Every figure here feeds
+                    the Sales / Pump Reading / Combined formats, so the operator
+                    can see at a glance what still needs typing. */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {[
+                      {
+                        label: "pumps",
+                        count: editableResult.pumps?.length || 0,
+                      },
+                      {
+                        label: "expenses",
+                        count: editableResult.expenses?.length || 0,
+                      },
+                      {
+                        label: "fuel prices",
+                        count: Object.keys(editableResult.fuelPricing || {})
+                          .length,
+                      },
+                      {
+                        label: "tank dips",
+                        count: editableResult.tanks?.length || 0,
+                      },
+                    ].map(({ label, count }) => (
+                      <span
+                        key={label}
+                        className={`px-2 py-0.5 rounded-full ${
+                          count > 0
+                            ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
+                            : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
+                        }`}
+                      >
+                        {count} {label}
+                      </span>
+                    ))}
+                  </div>
+
+                  {editableResult.additionalNotes && (
+                    <p
+                      role="status"
+                      className="text-xs text-muted-foreground whitespace-pre-line"
+                    >
+                      {editableResult.additionalNotes}
+                    </p>
+                  )}
+
+                  {scanIntegrity(editableResult).warnings.length > 0 && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
+                    >
+                      <p className="font-semibold mb-1">
+                        Nozzle checks - please review
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {scanIntegrity(editableResult).warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {(!editableResult.pumps ||
+                    editableResult.pumps.length === 0) && (
+                    <div className="space-y-2">
+                      <p className="text-xs text-amber-700 dark:text-amber-300">
+                        No pump rows were recognised. Make sure the pump table
+                        is in frame and in focus, or add the readings here.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditableResult({
+                            ...editableResult,
+                            pumps: [
+                              ...(editableResult.pumps || []),
+                              {
+                                name: "",
+                                fuelType: "",
+                                openingReading: 0,
+                                closingReading: 0,
+                                openingLitres: 0,
+                                closingLitres: 0,
+                              } as any,
+                            ],
+                          })
+                        }
+                        className="btn btn-outline text-xs flex items-center gap-1"
+                      >
+                        <Plus size={12} /> Add pump row
+                      </button>
+                    </div>
+                  )}
+
+                  {editableResult.rawText && (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-xs text-blue-600 dark:text-blue-400">
+                        What the scan read ({editableResult.rawText.length}{" "}
+                        characters)
+                      </summary>
+                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-2 text-[11px] leading-snug dark:bg-gray-900">
+                        {editableResult.rawText.slice(0, 4000)}
+                      </pre>
+                    </details>
+                  )}
+
+                  {/* Fuel prices — printed in the Sales and Combined formats */}
+                  {Object.keys(editableResult.fuelPricing || {}).length > 0 && (
+                    <div>
+                      <h4 className="font-medium text-sm mb-2">
+                        Fuel prices ({currencySymbol}/L)
+                      </h4>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                        {Object.entries(editableResult.fuelPricing || {}).map(
+                          ([fuel, price]) => (
+                            <div key={fuel} className="form-group">
+                              <label className="text-xs">
+                                {getFuelLabel(fuel)} ({getFuelCode(fuel)})
+                              </label>
                               <input
                                 type="number"
                                 step="0.01"
                                 value={price ?? ""}
                                 onChange={(e) =>
-                                  updateEditableField("fuelPricing", {
-                                    ...editableResult.fuelPricing,
-                                    [rawType]: parseInputNumber(e.target.value),
-                                  })
+                                  updateEditablePrice(
+                                    fuel,
+                                    parseInputNumber(e.target.value) ?? 0,
+                                  )
                                 }
-                                className="w-24 px-2 py-1 rounded border text-xs"
+                                className="text-sm"
                               />
                             </div>
                           ),
@@ -3533,53 +3756,41 @@ export default function SalesTracking() {
                     </div>
                   )}
 
-                {/* Detected tank dips */}
-                {editableResult.tanks && editableResult.tanks.length > 0 && (
-                  <div>
-                    <h4 className="font-medium text-sm mb-2">
-                      Detected tank dips (L)
-                    </h4>
-                    <div className="space-y-2">
-                      {editableResult.tanks.map((tank, i) => {
-                        const updateTank = (
-                          field: "opening" | "closing",
-                          value: number,
-                        ) => {
-                          const next = [...(editableResult.tanks || [])];
-                          next[i] = { ...next[i], [field]: value };
-                          updateEditableField("tanks", next);
-                        };
-                        return (
+                  {/* Tank dips — printed in the Pump Reading format */}
+                  {(editableResult.tanks?.length || 0) > 0 && (
+                    <div>
+                      <h4 className="font-medium text-sm mb-2">
+                        Tank dips (L)
+                      </h4>
+                      <div className="space-y-2">
+                        {editableResult.tanks!.map((tank, i) => (
                           <div
                             key={`${tank.fuelType}-${i}`}
-                            className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-xs"
+                            className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
                           >
-                            <span className="font-medium w-24 truncate">
-                              {getFuelLabel(tank.fuelType)}
+                            <span className="flex-1 min-w-0 truncate">
+                              {getFuelLabel(tank.fuelType)} (
+                              {getFuelCode(tank.fuelType)})
                             </span>
                             <input
                               type="number"
                               value={tank.opening ?? ""}
                               onChange={(e) =>
-                                updateTank(
+                                updateEditableTank(
+                                  i,
                                   "opening",
-                                  parseInputNumber(e.target.value),
+                                  parseInputNumber(e.target.value) ?? 0,
                                 )
                               }
                               className="w-28 px-2 py-1 rounded border text-xs"
                               placeholder="Opening"
-                              readOnly={continuityLocked}
-                              title={
-                                continuityLocked
-                                  ? "Inherited from the previous shift closing"
-                                  : "Opening dip"
-                              }
                             />
                             <input
                               type="number"
                               value={tank.closing ?? ""}
                               onChange={(e) =>
-                                updateTank(
+                                updateEditableTank(
+                                  i,
                                   "closing",
                                   parseInputNumber(e.target.value) ?? 0,
                                 )
@@ -3588,898 +3799,639 @@ export default function SalesTracking() {
                               placeholder="Closing"
                             />
                           </div>
-                        );
-                      })}
-                    </div>
-                    {editableResult.tanks.some(
-                      (tank) =>
-                        tank.opening != null &&
-                        tank.closing != null &&
-                        Number(tank.closing) > Number(tank.opening) + 100,
-                    ) && (
-                      <p
-                        role="alert"
-                        className="mt-2 rounded-lg bg-red-100 p-2 text-xs font-semibold text-red-800 dark:bg-red-950/40 dark:text-red-200"
-                      >
-                        RED WARNING: A deepstick level increased by more than
-                        100 litres. Check the photographed value before
-                        applying.
-                      </p>
-                    )}
-                    {editableResult.tanks.some(
-                      (tank) =>
-                        tank.opening != null &&
-                        tank.closing != null &&
-                        Number(tank.closing) > Number(tank.opening) &&
-                        Number(tank.closing) <= Number(tank.opening) + 100,
-                    ) && (
-                      <p className="mt-2 rounded-lg bg-yellow-100 p-2 text-xs text-yellow-900 dark:bg-yellow-950/40 dark:text-yellow-200">
-                        Check this: one or more current deepstick readings are
-                        higher than their previous levels.
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Cash cross-check — the form derives cash; surface any gap */}
-                {editableResult.cashAmount !== null &&
-                  editableResult.cashAmount !== undefined &&
-                  scannedCashProjection !== null &&
-                  Math.abs(
-                    Number(editableResult.cashAmount) - scannedCashProjection,
-                  ) > Math.max(1, Math.abs(scannedCashProjection) * 0.01) && (
-                    <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-2">
-                      Scanned cash in hand ({currencySymbol}{" "}
-                      {formatNumber(Number(editableResult.cashAmount), 2)})
-                      differs from the revenue, expenses and till on the sheet (
-                      {currencySymbol} {formatNumber(scannedCashProjection, 2)}
-                      ). Review before saving.
-                    </p>
-                  )}
-
-                {/* Expenses */}
-                {editableResult.expenses &&
-                  editableResult.expenses.length > 0 && (
-                    <div>
-                      <h4 className="font-medium text-sm mb-2">
-                        Expenses ({editableResult.expenses.length})
-                      </h4>
-                      <div className="space-y-2 max-h-32 overflow-y-auto">
-                        {editableResult.expenses.map((expense, i) => (
-                          <div
-                            key={i}
-                            className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
-                          >
-                            <input
-                              type="text"
-                              value={expense.name}
-                              onChange={(e) =>
-                                updateEditableExpense(i, "name", e.target.value)
-                              }
-                              className="flex-1 min-w-0 px-2 py-1 rounded border text-xs"
-                              placeholder="Description"
-                            />
-                            <input
-                              type="number"
-                              value={expense.amount ?? ""}
-                              onChange={(e) =>
-                                updateEditableExpense(
-                                  i,
-                                  "amount",
-                                  parseInputNumber(e.target.value) ?? 0,
-                                )
-                              }
-                              className="w-24 px-2 py-1 rounded border text-xs"
-                              placeholder="Amount"
-                            />
-                            <span className="text-xs text-gray-500">
-                              {currencySymbol}
-                            </span>
-                          </div>
                         ))}
                       </div>
                     </div>
                   )}
 
-                {/* What the scan actually recovered. Every figure here feeds
-                    the Sales / Pump Reading / Combined formats, so the operator
-                    can see at a glance what still needs typing. */}
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {[
-                    {
-                      label: "pumps",
-                      count: editableResult.pumps?.length || 0,
-                    },
-                    {
-                      label: "expenses",
-                      count: editableResult.expenses?.length || 0,
-                    },
-                    {
-                      label: "fuel prices",
-                      count: Object.keys(editableResult.fuelPricing || {})
-                        .length,
-                    },
-                    {
-                      label: "tank dips",
-                      count: editableResult.tanks?.length || 0,
-                    },
-                  ].map(({ label, count }) => (
-                    <span
-                      key={label}
-                      className={`px-2 py-0.5 rounded-full ${
-                        count > 0
-                          ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
-                          : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-                      }`}
-                    >
-                      {count} {label}
-                    </span>
-                  ))}
-                </div>
+                  {/* Any other figure the scan parked, so nothing is invisible */}
+                  {(editableResult.otherDetails?.length || 0) > 0 && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer text-gray-600 dark:text-gray-400">
+                        Other figures read from the sheet (
+                        {editableResult.otherDetails!.length})
+                      </summary>
+                      <ul className="mt-1 space-y-0.5 text-gray-600 dark:text-gray-400">
+                        {editableResult.otherDetails!.map((detail, i) => (
+                          <li key={`${detail.label}-${i}`}>
+                            {detail.label}: {currencySymbol}{" "}
+                            {formatNumber(detail.value, 2)}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
 
-                {editableResult.additionalNotes && (
-                  <p
-                    role="status"
-                    className="text-xs text-muted-foreground whitespace-pre-line"
-                  >
-                    {editableResult.additionalNotes}
-                  </p>
-                )}
-
-                {scanIntegrity(editableResult).warnings.length > 0 && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
-                  >
-                    <p className="font-semibold mb-1">
-                      Nozzle checks - please review
-                    </p>
-                    <ul className="list-disc pl-4 space-y-1">
-                      {scanIntegrity(editableResult).warnings.map((w, i) => (
-                        <li key={i}>{w}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {(!editableResult.pumps ||
-                  editableResult.pumps.length === 0) && (
-                  <div className="space-y-2">
-                    <p className="text-xs text-amber-700 dark:text-amber-300">
-                      No pump rows were recognised. Make sure the pump table is
-                      in frame and in focus, or add the readings here.
-                    </p>
+                  {/* Actions */}
+                  <div className="flex gap-3 pt-2">
                     <button
-                      type="button"
-                      onClick={() =>
-                        setEditableResult({
-                          ...editableResult,
-                          pumps: [
-                            ...(editableResult.pumps || []),
-                            {
-                              name: "",
-                              fuelType: "",
-                              openingReading: 0,
-                              closingReading: 0,
-                              openingLitres: 0,
-                              closingLitres: 0,
-                            } as any,
-                          ],
-                        })
-                      }
-                      className="btn btn-outline text-xs flex items-center gap-1"
+                      onClick={() => applyScannedData()}
+                      className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-gray-900 dark:text-white font-medium rounded-xl shadow-lg shadow-green-500/25 transition-all"
                     >
-                      <Plus size={12} /> Add pump row
+                      <Check size={18} />
+                      Apply to Form
+                    </button>
+                    <button
+                      onClick={resetScan}
+                      className="px-4 py-2.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 font-medium rounded-xl transition-colors"
+                    >
+                      Cancel
                     </button>
                   </div>
-                )}
-
-                {editableResult.rawText && (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-xs text-blue-600 dark:text-blue-400">
-                      What the scan read ({editableResult.rawText.length}{" "}
-                      characters)
-                    </summary>
-                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-2 text-[11px] leading-snug dark:bg-gray-900">
-                      {editableResult.rawText.slice(0, 4000)}
-                    </pre>
-                  </details>
-                )}
-
-                {/* Fuel prices — printed in the Sales and Combined formats */}
-                {Object.keys(editableResult.fuelPricing || {}).length > 0 && (
-                  <div>
-                    <h4 className="font-medium text-sm mb-2">
-                      Fuel prices ({currencySymbol}/L)
-                    </h4>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                      {Object.entries(editableResult.fuelPricing || {}).map(
-                        ([fuel, price]) => (
-                          <div key={fuel} className="form-group">
-                            <label className="text-xs">
-                              {getFuelLabel(fuel)} ({getFuelCode(fuel)})
-                            </label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              value={price ?? ""}
-                              onChange={(e) =>
-                                updateEditablePrice(
-                                  fuel,
-                                  parseInputNumber(e.target.value) ?? 0,
-                                )
-                              }
-                              className="text-sm"
-                            />
-                          </div>
-                        ),
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Tank dips — printed in the Pump Reading format */}
-                {(editableResult.tanks?.length || 0) > 0 && (
-                  <div>
-                    <h4 className="font-medium text-sm mb-2">Tank dips (L)</h4>
-                    <div className="space-y-2">
-                      {editableResult.tanks!.map((tank, i) => (
-                        <div
-                          key={`${tank.fuelType}-${i}`}
-                          className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg text-sm"
-                        >
-                          <span className="flex-1 min-w-0 truncate">
-                            {getFuelLabel(tank.fuelType)} (
-                            {getFuelCode(tank.fuelType)})
-                          </span>
-                          <input
-                            type="number"
-                            value={tank.opening ?? ""}
-                            onChange={(e) =>
-                              updateEditableTank(
-                                i,
-                                "opening",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            className="w-28 px-2 py-1 rounded border text-xs"
-                            placeholder="Opening"
-                          />
-                          <input
-                            type="number"
-                            value={tank.closing ?? ""}
-                            onChange={(e) =>
-                              updateEditableTank(
-                                i,
-                                "closing",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            className="w-28 px-2 py-1 rounded border text-xs"
-                            placeholder="Closing"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Any other figure the scan parked, so nothing is invisible */}
-                {(editableResult.otherDetails?.length || 0) > 0 && (
-                  <details className="text-xs">
-                    <summary className="cursor-pointer text-gray-600 dark:text-gray-400">
-                      Other figures read from the sheet (
-                      {editableResult.otherDetails!.length})
-                    </summary>
-                    <ul className="mt-1 space-y-0.5 text-gray-600 dark:text-gray-400">
-                      {editableResult.otherDetails!.map((detail, i) => (
-                        <li key={`${detail.label}-${i}`}>
-                          {detail.label}: {currencySymbol}{" "}
-                          {formatNumber(detail.value, 2)}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-
-                {/* Actions */}
-                <div className="flex gap-3 pt-2">
-                  <button
-                    onClick={() => applyScannedData()}
-                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-gray-900 dark:text-white font-medium rounded-xl shadow-lg shadow-green-500/25 transition-all"
-                  >
-                    <Check size={18} />
-                    Apply to Form
-                  </button>
-                  <button
-                    onClick={resetScan}
-                    className="px-4 py-2.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 font-medium rounded-xl transition-colors"
-                  >
-                    Cancel
-                  </button>
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div id="sales-record-combined" className="scroll-mt-24">
+          <ShiftFormats
+            draft={formShift.draft}
+            result={formShift.result}
+            history={state.salesHistory}
+            final={isFinalised(
+              state.salesHistory?.[`${state.salesDate}_${state.shift}`],
+            )}
+          />
+        </div>
+
+        {/* Hidden file inputs */}
+        <input
+          type="file"
+          ref={cameraInputRef}
+          onChange={handleFileChange}
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+        />
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleFileChange}
+          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+          multiple
+          className="hidden"
+        />
+
+        {/* Header */}
+        <div id="sales-record-sales" className="card scroll-mt-24">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xl md:text-2xl font-bold text-blue-900 dark:text-blue-200">
+                Fuel Sales Tracking
+              </h2>
+              {/* Cloud sync indicator — shows the user their data is synced */}
+              {saveStatus === "saving" && (
+                <span className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                  <RefreshCw size={12} className="animate-spin" />
+                  Saving to cloud...
+                </span>
+              )}
+              {saveStatus === "synced" && (
+                <span className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300">
+                  <Cloud size={12} />
+                  Synced ✓
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <button
+                onClick={() => switchToTab("pos")}
+                className="btn btn-outline"
+                title="Record a sale in Point of Sale"
+                aria-label="Record a sale in Point of Sale"
+              >
+                <Tag size={16} />
+                <span>POS</span>
+              </button>
+              <button
+                onClick={() => switchToTab("fuelsalesreport")}
+                className="btn btn-outline"
+                title="View consolidated fuel sales report"
+                aria-label="View consolidated fuel sales report"
+              >
+                <BarChart3 size={16} />
+                <span>Reports</span>
+              </button>
+              <button
+                onClick={saveSalesData}
+                className="btn btn-primary"
+                aria-label="Save sales data"
+              >
+                <Save size={16} />
+                <span>Save</span>
+              </button>
+              <button
+                onClick={clearSalesData}
+                className="btn btn-outline"
+                aria-label="Clear sales data"
+              >
+                <Trash2 size={16} />
+                <span>Clear</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Date & Shift */}
+          <div className="mb-6" data-section="date-shift">
+            <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
+              <Calendar size={20} className="text-indigo-500" />
+              Date & Shift
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="form-group">
+                <label>Date</label>
+                <input
+                  type="date"
+                  value={state.salesDate}
+                  onChange={(e) => {
+                    showTillOf(e.target.value, state.shift);
+                    dispatch({
+                      type: "SET_SALES_DATE",
+                      payload: e.target.value,
+                    });
+                  }}
+                />
+              </div>
+              <div className="form-group">
+                <label>Shift</label>
+                <select
+                  value={state.shift}
+                  onChange={(e) => {
+                    showTillOf(state.salesDate, e.target.value);
+                    dispatch({ type: "SET_SHIFT", payload: e.target.value });
+                  }}
+                >
+                  <option value="Day">Day</option>
+                  <option value="Night">Night</option>
+                </select>
+              </div>
+            </div>
+            {continuityLocked && (
+              <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
+                <strong>Automatic meter continuity:</strong> this shift's
+                opening tank and pump/nozzle readings are inherited from{" "}
+                <span className="font-semibold">
+                  {continuitySourceKey.replace("_", " — ")}
+                </span>{" "}
+                closing readings. Re-entry is disabled.
               </div>
             )}
           </div>
-        )}
-      </div>
 
-      <div id="sales-record-combined" className="scroll-mt-24">
-        <SalesFormatGenerator
-          date={state.salesDate}
-          shift={state.shift}
-          pumpsByFuelType={Object.fromEntries(
-            trackedFuelTypes.map((ft) => [ft, pumpsForType(ft) || []]),
-          )}
-          fuelPrices={Object.fromEntries(
-            trackedFuelTypes.map((ft) => [ft, priceForType(ft)]),
-          )}
-          expenses={state.expenses || []}
-          till={state.tillPayment || 0}
-          tillBreakdown={tillBreakdown}
-          petrolDeepstickClosing={state.pmsTankClosing || 0}
-          dieselDeepstickClosing={state.agoTankClosing || 0}
-          previousShiftRecord={continuitySourceRecord || null}
-          previousShiftLabel={continuitySourceKey.replace("_", " — ")}
-          currencySymbol={currencySymbol}
-        />
-      </div>
-
-      {/* Hidden file inputs */}
-      <input
-        type="file"
-        ref={cameraInputRef}
-        onChange={handleFileChange}
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-      />
-      <input
-        type="file"
-        ref={fileInputRef}
-        onChange={handleFileChange}
-        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
-        multiple
-        className="hidden"
-      />
-
-      {/* Header */}
-      <div id="sales-record-sales" className="card scroll-mt-24">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
-          <div className="flex items-center gap-3">
-            <h2 className="text-xl md:text-2xl font-bold text-blue-900 dark:text-blue-200">
-              Fuel Sales Tracking
-            </h2>
-            {/* Cloud sync indicator — shows the user their data is synced */}
-            {saveStatus === "saving" && (
-              <span className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
-                <RefreshCw size={12} className="animate-spin" />
-                Saving to cloud...
-              </span>
-            )}
-            {saveStatus === "synced" && (
-              <span className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300">
-                <Cloud size={12} />
-                Synced ✓
-              </span>
-            )}
-          </div>
-          <div className="flex gap-2 flex-wrap">
-            <button
-              onClick={() => switchToTab("pos")}
-              className="btn btn-outline"
-              title="Record a sale in Point of Sale"
-              aria-label="Record a sale in Point of Sale"
-            >
-              <Tag size={16} />
-              <span>POS</span>
-            </button>
-            <button
-              onClick={() => switchToTab("fuelsalesreport")}
-              className="btn btn-outline"
-              title="View consolidated fuel sales report"
-              aria-label="View consolidated fuel sales report"
-            >
-              <BarChart3 size={16} />
-              <span>Reports</span>
-            </button>
-            <button
-              onClick={saveSalesData}
-              className="btn btn-primary"
-              aria-label="Save sales data"
-            >
-              <Save size={16} />
-              <span>Save</span>
-            </button>
-            <button
-              onClick={clearSalesData}
-              className="btn btn-outline"
-              aria-label="Clear sales data"
-            >
-              <Trash2 size={16} />
-              <span>Clear</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Date & Shift */}
-        <div className="mb-6" data-section="date-shift">
-          <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-            <Calendar size={20} className="text-indigo-500" />
-            Date & Shift
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="form-group">
-              <label>Date</label>
-              <input
-                type="date"
-                value={state.salesDate}
-                onChange={(e) => {
-                  setTillBreakdown([]);
-                  dispatch({ type: "SET_SALES_DATE", payload: e.target.value });
-                }}
-              />
-            </div>
-            <div className="form-group">
-              <label>Shift</label>
-              <select
-                value={state.shift}
-                onChange={(e) => {
-                  setTillBreakdown([]);
-                  dispatch({ type: "SET_SHIFT", payload: e.target.value });
-                }}
-              >
-                <option value="Day">Day</option>
-                <option value="Night">Night</option>
-              </select>
-            </div>
-          </div>
-          {continuityLocked && (
-            <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200">
-              <strong>Automatic meter continuity:</strong> this shift's opening
-              tank and pump/nozzle readings are inherited from{" "}
-              <span className="font-semibold">
-                {continuitySourceKey.replace("_", " — ")}
-              </span>{" "}
-              closing readings. Re-entry is disabled.
-            </div>
-          )}
-        </div>
-
-        {/* Fuel Tank Inventory — dynamic per fuel type. A station with N fuel
+          {/* Fuel Tank Inventory — dynamic per fuel type. A station with N fuel
             types gets N tank sections (was hardcoded to only Petrol (PMS) Tank
             + Diesel (AGO) Tank). */}
-        <div className="mb-6">
-          <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-            <Fuel size={20} className="text-indigo-500" />
-            Fuel Tank Inventory
-          </h3>
+          <div className="mb-6">
+            <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
+              <Fuel size={20} className="text-indigo-500" />
+              Fuel Tank Inventory
+            </h3>
 
-          {trackedFuelTypes.map((ft) => {
-            const label = getFuelLabel(ft);
-            const code = getFuelCode(ft);
-            // petrol/diesel map to the legacy pmsTank/agoTank fields for
-            // backward compatibility; all other fuel types use the dynamic
-            // fuelTankValuesByType store.
-            const isPetrol = ft === "petrol";
-            const isDiesel = ft === "diesel";
-            const tankVal = isPetrol
-              ? {
-                  opening: state.pmsTankOpening,
-                  closing: state.pmsTankClosing,
-                }
-              : isDiesel
-                ? {
-                    opening: state.agoTankOpening,
-                    closing: state.agoTankClosing,
-                  }
-                : (state.fuelTankValuesByType?.[ft] ?? {
-                    opening: 0,
-                    closing: 0,
-                  });
-            const setTank = (opening: number, closing: number) => {
-              if (isPetrol) {
-                dispatch({
-                  type: "SET_TANK_VALUES",
-                  payload: { pmsTankOpening: opening, pmsTankClosing: closing },
-                });
-              } else if (isDiesel) {
-                dispatch({
-                  type: "SET_TANK_VALUES",
-                  payload: { agoTankOpening: opening, agoTankClosing: closing },
-                });
-              } else {
-                dispatch({
-                  type: "SET_TANK_VALUES",
-                  payload: {
-                    fuelTankValuesByType: { [ft]: { opening, closing } },
-                  },
-                });
-              }
-            };
-            return (
-              <div className="mb-4" key={ft}>
-                <h4 className="font-medium mb-2 text-gray-700 dark:text-gray-300">
-                  {label} ({code}) Tank
-                </h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="form-group">
-                    <label>Opening Meter (L)</label>
-                    <input
-                      type="number"
-                      value={tankVal.opening ?? ""}
-                      readOnly={continuityLocked}
-                      title={
-                        continuityLocked
-                          ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
-                          : "Enter the initial opening reading for the first shift"
-                      }
-                      onChange={(e) =>
-                        setTank(
-                          parseInputNumber(e.target.value) ?? 0,
-                          tankVal.closing,
-                        )
-                      }
-                      step="0.1"
-                      placeholder="0"
-                      className={
-                        continuityLocked
-                          ? "bg-gray-100 dark:bg-gray-800 cursor-not-allowed"
-                          : ""
-                      }
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>Closing Meter (L)</label>
-                    <input
-                      type="number"
-                      value={tankVal.closing ?? ""}
-                      onChange={(e) =>
-                        setTank(
-                          tankVal.opening,
-                          parseInputNumber(e.target.value) ?? 0,
-                        )
-                      }
-                      step="0.1"
-                      placeholder="0"
-                    />
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Fuel Pricing — dynamic per fuel type */}
-        <div className="mb-6">
-          <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
-            <Tag size={20} className="text-indigo-500" />
-            Fuel Pricing
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {trackedFuelTypes.map((ft) => {
               const label = getFuelLabel(ft);
               const code = getFuelCode(ft);
-              return (
-                <div className="form-group" key={ft}>
-                  <label>
-                    {label} ({code}) Price ({currencySymbol}/L)
-                  </label>
-                  <input
-                    type="number"
-                    value={priceForType(ft)}
-                    onChange={(e) =>
-                      setPriceForType(ft, parseInputNumber(e.target.value) ?? 0)
+              // petrol/diesel map to the legacy pmsTank/agoTank fields for
+              // backward compatibility; all other fuel types use the dynamic
+              // fuelTankValuesByType store.
+              const isPetrol = ft === "petrol";
+              const isDiesel = ft === "diesel";
+              const tankVal = isPetrol
+                ? {
+                    opening: state.pmsTankOpening,
+                    closing: state.pmsTankClosing,
+                  }
+                : isDiesel
+                  ? {
+                      opening: state.agoTankOpening,
+                      closing: state.agoTankClosing,
                     }
-                    step="0.1"
-                  />
+                  : (state.fuelTankValuesByType?.[ft] ?? {
+                      opening: 0,
+                      closing: 0,
+                    });
+              const setTank = (opening: number, closing: number) => {
+                if (isPetrol) {
+                  dispatch({
+                    type: "SET_TANK_VALUES",
+                    payload: {
+                      pmsTankOpening: opening,
+                      pmsTankClosing: closing,
+                    },
+                  });
+                } else if (isDiesel) {
+                  dispatch({
+                    type: "SET_TANK_VALUES",
+                    payload: {
+                      agoTankOpening: opening,
+                      agoTankClosing: closing,
+                    },
+                  });
+                } else {
+                  dispatch({
+                    type: "SET_TANK_VALUES",
+                    payload: {
+                      fuelTankValuesByType: { [ft]: { opening, closing } },
+                    },
+                  });
+                }
+              };
+              return (
+                <div className="mb-4" key={ft}>
+                  <h4 className="font-medium mb-2 text-gray-700 dark:text-gray-300">
+                    {label} ({code}) Tank
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="form-group">
+                      <label>Opening Meter (L)</label>
+                      <input
+                        type="number"
+                        value={tankVal.opening ?? ""}
+                        readOnly={continuityLocked}
+                        title={
+                          continuityLocked
+                            ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
+                            : "Enter the initial opening reading for the first shift"
+                        }
+                        onChange={(e) =>
+                          setTank(
+                            parseInputNumber(e.target.value) ?? 0,
+                            tankVal.closing,
+                          )
+                        }
+                        step="0.1"
+                        placeholder="0"
+                        className={
+                          continuityLocked
+                            ? "bg-gray-100 dark:bg-gray-800 cursor-not-allowed"
+                            : ""
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label>Closing Meter (L)</label>
+                      <input
+                        type="number"
+                        value={tankVal.closing ?? ""}
+                        onChange={(e) =>
+                          setTank(
+                            tankVal.opening,
+                            parseInputNumber(e.target.value) ?? 0,
+                          )
+                        }
+                        step="0.1"
+                        placeholder="0"
+                      />
+                    </div>
+                  </div>
                 </div>
               );
             })}
           </div>
-        </div>
 
-        {/* Pumps — dynamic per fuel type. A station with N fuel types gets N
+          {/* Fuel Pricing — dynamic per fuel type */}
+          <div className="mb-6">
+            <h3 className="text-lg font-semibold mb-3 flex items-center gap-2">
+              <Tag size={20} className="text-indigo-500" />
+              Fuel Pricing
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {trackedFuelTypes.map((ft) => {
+                const label = getFuelLabel(ft);
+                const code = getFuelCode(ft);
+                return (
+                  <div className="form-group" key={ft}>
+                    <label>
+                      {label} ({code}) Price ({currencySymbol}/L)
+                    </label>
+                    <input
+                      type="number"
+                      value={priceForType(ft)}
+                      onChange={(e) =>
+                        setPriceForType(
+                          ft,
+                          parseInputNumber(e.target.value) ?? 0,
+                        )
+                      }
+                      step="0.1"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Pumps — dynamic per fuel type. A station with N fuel types gets N
             pump tables (was hardcoded to only Petrol (PMS) Pumps + Diesel
             (AGO) Pumps). */}
-        {trackedFuelTypes.map((ft) => {
-          const label = getFuelLabel(ft);
-          const code = getFuelCode(ft);
-          const pumps = pumpsForType(ft);
-          return (
-            <div
-              id={ft === trackedFuelTypes[0] ? "sales-record-pumps" : undefined}
-              className="mb-6 scroll-mt-24"
-              key={ft}
-            >
-              <div className="flex justify-between items-center mb-3">
-                <h3 className="text-lg font-semibold">
-                  {label} ({code}) Pumps
-                </h3>
-                <button onClick={() => addPump(ft)} className="btn btn-primary">
-                  <Plus size={16} />
-                  Add {label} Pump
-                </button>
-              </div>
-
-              <div className="table-container">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Pump ID</th>
-                      <th>Opening Meter ({currencySymbol})</th>
-                      <th>Closing Meter ({currencySymbol})</th>
-                      <th>Opening Meter (L)</th>
-                      <th>Closing Meter (L)</th>
-                      <th>Sales (L)</th>
-                      <th>Sales ({currencySymbol})</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pumps.map((pump, index) => (
-                      <tr key={pump.id || index}>
-                        <td>{pump.id}</td>
-                        <td>
-                          <input
-                            type="number"
-                            value={pump.openingKsh}
-                            readOnly={continuityLocked}
-                            title={
-                              continuityLocked
-                                ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
-                                : "Enter the initial opening meter for the first shift"
-                            }
-                            onChange={(e) =>
-                              calculateSales(
-                                index,
-                                ft,
-                                "openingKsh",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            step="0.1"
-                            className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            value={pump.closingKsh}
-                            onChange={(e) =>
-                              calculateSales(
-                                index,
-                                ft,
-                                "closingKsh",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            step="0.1"
-                            className="w-full bg-transparent border-none outline-none"
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            value={pump.openingL}
-                            readOnly={continuityLocked}
-                            title={
-                              continuityLocked
-                                ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
-                                : "Enter the initial opening meter for the first shift"
-                            }
-                            onChange={(e) =>
-                              calculateSales(
-                                index,
-                                ft,
-                                "openingL",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            step="0.1"
-                            className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            value={pump.closingL}
-                            onChange={(e) =>
-                              calculateSales(
-                                index,
-                                ft,
-                                "closingL",
-                                parseInputNumber(e.target.value) ?? 0,
-                              )
-                            }
-                            step="0.1"
-                            className="w-full bg-transparent border-none outline-none"
-                          />
-                        </td>
-                        <td>{formatNumber(pump.salesL)}</td>
-                        <td>{formatNumber(pump.salesKsh)}</td>
-                        <td>
-                          <button
-                            onClick={() => removePump(index, ft)}
-                            className="btn btn-outline p-1"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Daily Expenses */}
-        <div className="mb-6">
-          <div className="flex justify-between items-center mb-3">
-            <h3 className="text-lg font-semibold">Daily Expenses</h3>
-            <button onClick={addExpense} className="btn btn-secondary">
-              <Plus size={16} />
-              Add Expense
-            </button>
-          </div>
-
-          <div className="table-container">
-            <table>
-              <thead>
-                <tr>
-                  <th>Description</th>
-                  <th>Amount ({currencySymbol})</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {state.expenses.map((expense, index) => (
-                  <tr key={index}>
-                    <td>
-                      <input
-                        type="text"
-                        value={expense.desc}
-                        onChange={(e) =>
-                          updateExpense(index, "desc", e.target.value)
-                        }
-                        className="w-full bg-transparent border-none outline-none"
-                        placeholder="Expense description"
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        value={expense.amount}
-                        onChange={(e) =>
-                          updateExpense(index, "amount", e.target.value)
-                        }
-                        step="0.1"
-                        className="w-full bg-transparent border-none outline-none"
-                      />
-                    </td>
-                    <td>
-                      <button
-                        onClick={() => removeExpense(index)}
-                        className="btn btn-outline p-1"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Till/Mobile Payment */}
-        <div className="mb-6">
-          <h3 className="text-lg font-semibold mb-3">Till/Mobile Payment</h3>
-          <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
-            {Array.from(
-              { length: Math.max(2, tillBreakdown.length) },
-              (_, index) => (
-                <div className="form-group" key={`till-entry-${index}`}>
-                  <label>
-                    Till {index + 1} ({currencySymbol})
-                  </label>
-                  <input
-                    type="number"
-                    value={tillBreakdown[index] ?? ""}
-                    onChange={(e) =>
-                      updateTillBreakdown(
-                        index,
-                        parseInputNumber(e.target.value) ?? 0,
-                      )
-                    }
-                    step="0.01"
-                    placeholder="0.00"
-                  />
-                </div>
-              ),
-            )}
-          </div>
-          <div className="form-group max-w-md">
-            <label>Total Till/Mobile Payment ({currencySymbol})</label>
-            <input
-              type="number"
-              value={state.tillPayment}
-              onChange={(e) => {
-                setTillBreakdown([]);
-                dispatch({
-                  type: "SET_TILL_PAYMENT",
-                  payload: parseInputNumber(e.target.value) ?? 0,
-                });
-              }}
-              step="0.01"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => setTillBreakdown((items) => [...items, 0])}
-            className="rounded-lg border px-3 py-2 text-xs font-semibold"
-          >
-            + Add another Till
-          </button>
-        </div>
-
-        {/* Daily Summary — per-fuel-type sales + totals */}
-        <div className="sales-summary">
           {trackedFuelTypes.map((ft) => {
             const label = getFuelLabel(ft);
-            const sales =
-              (summary.salesByType as Record<string, number>)?.[ft] ?? 0;
+            const code = getFuelCode(ft);
+            const pumps = pumpsForType(ft);
             return (
-              <div className="summary-item" key={ft}>
-                <div className="summary-label">Total {label} Sales</div>
-                <div className="summary-value">
-                  {currencySymbol} {formatNumber(sales, 2)}
+              <div
+                id={
+                  ft === trackedFuelTypes[0] ? "sales-record-pumps" : undefined
+                }
+                className="mb-6 scroll-mt-24"
+                key={ft}
+              >
+                <div className="flex justify-between items-center mb-3">
+                  <h3 className="text-lg font-semibold">
+                    {label} ({code}) Pumps
+                  </h3>
+                  <button
+                    onClick={() => addPump(ft)}
+                    className="btn btn-primary"
+                  >
+                    <Plus size={16} />
+                    Add {label} Pump
+                  </button>
+                </div>
+
+                <div className="table-container">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Pump ID</th>
+                        <th>Opening Meter ({currencySymbol})</th>
+                        <th>Closing Meter ({currencySymbol})</th>
+                        <th>Opening Meter (L)</th>
+                        <th>Closing Meter (L)</th>
+                        <th>Sales (L)</th>
+                        <th>Sales ({currencySymbol})</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pumps.map((pump, index) => (
+                        <tr key={pump.id || index}>
+                          <td>{pump.id}</td>
+                          <td>
+                            <input
+                              type="number"
+                              value={pump.openingKsh}
+                              readOnly={continuityLocked}
+                              title={
+                                continuityLocked
+                                  ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
+                                  : "Enter the initial opening meter for the first shift"
+                              }
+                              onChange={(e) =>
+                                calculateSales(
+                                  index,
+                                  ft,
+                                  "openingKsh",
+                                  parseInputNumber(e.target.value) ?? 0,
+                                )
+                              }
+                              step="0.1"
+                              className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              value={pump.closingKsh}
+                              onChange={(e) =>
+                                calculateSales(
+                                  index,
+                                  ft,
+                                  "closingKsh",
+                                  parseInputNumber(e.target.value) ?? 0,
+                                )
+                              }
+                              step="0.1"
+                              className="w-full bg-transparent border-none outline-none"
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              value={pump.openingL}
+                              readOnly={continuityLocked}
+                              title={
+                                continuityLocked
+                                  ? `Inherited automatically from ${continuitySourceKey.replace("_", " — ")} closing`
+                                  : "Enter the initial opening meter for the first shift"
+                              }
+                              onChange={(e) =>
+                                calculateSales(
+                                  index,
+                                  ft,
+                                  "openingL",
+                                  parseInputNumber(e.target.value) ?? 0,
+                                )
+                              }
+                              step="0.1"
+                              className={`w-full bg-transparent border-none outline-none ${continuityLocked ? "cursor-not-allowed opacity-70" : ""}`}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              value={pump.closingL}
+                              onChange={(e) =>
+                                calculateSales(
+                                  index,
+                                  ft,
+                                  "closingL",
+                                  parseInputNumber(e.target.value) ?? 0,
+                                )
+                              }
+                              step="0.1"
+                              className="w-full bg-transparent border-none outline-none"
+                            />
+                          </td>
+                          <td>{formatNumber(pump.salesL)}</td>
+                          <td>{formatNumber(pump.salesKsh)}</td>
+                          <td>
+                            <button
+                              onClick={() => removePump(index, ft)}
+                              className="btn btn-outline p-1"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             );
           })}
-          <div className="summary-item">
-            <div className="summary-label">Total Revenue</div>
-            <div className="summary-value">
-              {currencySymbol} {formatNumber(summary.totalRevenue, 2)}
+
+          {/* Daily Expenses */}
+          <div className="mb-6">
+            <div className="flex justify-between items-center mb-3">
+              <h3 className="text-lg font-semibold">Daily Expenses</h3>
+              <button onClick={addExpense} className="btn btn-secondary">
+                <Plus size={16} />
+                Add Expense
+              </button>
+            </div>
+
+            <div className="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Description</th>
+                    <th>Amount ({currencySymbol})</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.expenses.map((expense, index) => (
+                    <tr key={index}>
+                      <td>
+                        <input
+                          type="text"
+                          value={expense.desc}
+                          onChange={(e) =>
+                            updateExpense(index, "desc", e.target.value)
+                          }
+                          className="w-full bg-transparent border-none outline-none"
+                          placeholder="Expense description"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={expense.amount}
+                          onChange={(e) =>
+                            updateExpense(index, "amount", e.target.value)
+                          }
+                          step="0.1"
+                          className="w-full bg-transparent border-none outline-none"
+                        />
+                      </td>
+                      <td>
+                        <button
+                          onClick={() => removeExpense(index)}
+                          className="btn btn-outline p-1"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="summary-item">
-            <div className="summary-label">Till/Mobile Payment</div>
-            <div className="summary-value">
-              {currencySymbol} {formatNumber(state.tillPayment, 2)}
+
+          {/* Till/Mobile Payment */}
+          <div className="mb-6">
+            <h3 className="text-lg font-semibold mb-3">Till/Mobile Payment</h3>
+            <div className="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+              {Array.from(
+                { length: Math.max(2, tillBreakdown.length) },
+                (_, index) => (
+                  <div className="form-group" key={`till-entry-${index}`}>
+                    <label>
+                      Till {index + 1} ({currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      value={tillBreakdown[index] ?? ""}
+                      onChange={(e) =>
+                        updateTillBreakdown(
+                          index,
+                          parseInputNumber(e.target.value) ?? 0,
+                        )
+                      }
+                      step="0.01"
+                      placeholder="0.00"
+                    />
+                  </div>
+                ),
+              )}
+            </div>
+            <div className="form-group max-w-md">
+              <label>Total Till/Mobile Payment ({currencySymbol})</label>
+              <input
+                type="number"
+                value={state.tillPayment}
+                onChange={(e) => {
+                  setTillBreakdown([]);
+                  dispatch({
+                    type: "SET_TILL_PAYMENT",
+                    payload: parseInputNumber(e.target.value) ?? 0,
+                  });
+                }}
+                step="0.01"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setTillBreakdown((items) => [...items, 0])}
+              className="rounded-lg border px-3 py-2 text-xs font-semibold"
+            >
+              + Add another Till
+            </button>
+          </div>
+
+          {/* Daily Summary — per-fuel-type sales + totals */}
+          <div className="sales-summary">
+            {trackedFuelTypes.map((ft) => {
+              const label = getFuelLabel(ft);
+              const sales =
+                (summary.salesByType as Record<string, number>)?.[ft] ?? 0;
+              return (
+                <div className="summary-item" key={ft}>
+                  <div className="summary-label">Total {label} Sales</div>
+                  <div className="summary-value">
+                    {currencySymbol} {formatNumber(sales, 2)}
+                  </div>
+                </div>
+              );
+            })}
+            <div className="summary-item">
+              <div className="summary-label">Total Revenue</div>
+              <div className="summary-value">
+                {currencySymbol} {formatNumber(summary.totalRevenue, 2)}
+              </div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Till/Mobile Payment</div>
+              <div className="summary-value">
+                {currencySymbol} {formatNumber(state.tillPayment, 2)}
+              </div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Cash In Hand</div>
+              <div className="summary-value">
+                {currencySymbol} {formatNumber(summary.cashInHand, 2)}
+              </div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Total Expenses</div>
+              <div className="summary-value">
+                {currencySymbol} {formatNumber(summary.totalExpenses, 2)}
+              </div>
+            </div>
+            <div className="summary-item">
+              <div className="summary-label">Net Income</div>
+              <div className="summary-value">
+                {currencySymbol} {formatNumber(summary.netIncome, 2)}
+              </div>
             </div>
           </div>
-          <div className="summary-item">
-            <div className="summary-label">Cash In Hand</div>
-            <div className="summary-value">
-              {currencySymbol} {formatNumber(summary.cashInHand, 2)}
-            </div>
-          </div>
-          <div className="summary-item">
-            <div className="summary-label">Total Expenses</div>
-            <div className="summary-value">
-              {currencySymbol} {formatNumber(summary.totalExpenses, 2)}
-            </div>
-          </div>
-          <div className="summary-item">
-            <div className="summary-label">Net Income</div>
-            <div className="summary-value">
-              {currencySymbol} {formatNumber(summary.netIncome, 2)}
-            </div>
+
+          {/* Export Actions */}
+          <div className="mt-6">
+            <ExportDropdown onExport={exportHandlers} title="Print Report" />
           </div>
         </div>
 
-        {/* Export Actions */}
-        <div className="mt-6">
-          <ExportDropdown onExport={exportHandlers} title="Print Report" />
-        </div>
+        {/* Saved Sales Tracking */}
       </div>
 
-      {/* Saved Sales Tracking */}
-      <div id="sales-record-history" className="card scroll-mt-24">
+      <div
+        id="sales-record-history"
+        className={view === "history" ? "card" : "hidden"}
+      >
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-xl font-bold flex items-center gap-2">
             <BarChart3 size={20} className="text-blue-500" />
@@ -4497,9 +4449,7 @@ export default function SalesTracking() {
             <div className="text-center py-8 text-gray-500 dark:text-gray-500 dark:text-gray-400">
               <BarChart3 size={40} className="mx-auto mb-2 opacity-30" />
               <p className="text-sm">
-                No saved records yet. Fill in the form above and click "Save" to
-                create your first sales record — it syncs to the cloud
-                automatically.
+                No saved shifts yet. Close your first one in Close Shift.
               </p>
             </div>
           ) : (
@@ -4523,6 +4473,11 @@ export default function SalesTracking() {
                       <span className="font-medium">
                         {data.date} - {data.shift} Shift
                       </span>
+                      {isFinalised(data) && (
+                        <span className="ml-2 text-xs font-semibold text-green-700 dark:text-green-400">
+                          Closed ✅
+                        </span>
+                      )}
                       {isActive && (
                         <span className="ml-2 text-xs text-blue-600 dark:text-blue-400">
                           (editing)
@@ -4642,7 +4597,19 @@ export default function SalesTracking() {
                     </div>
                     <div className="flex gap-2 shrink-0">
                       <button
-                        onClick={() => loadSalesData(key)}
+                        onClick={() => {
+                          setOpenKey(key);
+                          setView("close");
+                        }}
+                        className="btn btn-primary text-xs"
+                      >
+                        Open
+                      </button>
+                      <button
+                        onClick={() => {
+                          loadSalesData(key);
+                          setView("form");
+                        }}
                         className="btn btn-outline text-xs flex items-center gap-1"
                         title="Load this record into the form"
                       >

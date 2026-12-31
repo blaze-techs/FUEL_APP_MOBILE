@@ -8,6 +8,12 @@
  */
 import type { IncomingMessage, ServerResponse } from "http";
 import { dispatchIntegration } from "./_lib/integrations-core.js";
+import {
+  findPaymentByKey,
+  recordPendingPayment,
+  settlePayment,
+  type PaymentOutcome,
+} from "./_lib/payment-ledger.js";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
 
 interface ApiResponse extends ServerResponse {
@@ -232,64 +238,73 @@ export default async function handler(
     // Never allow the browser to impersonate another application user.
     body.authenticatedUserId = userId;
 
+    const stationId = String(body.stationId || "").trim();
+    const provider =
+      action === "mpesa-stk-push"
+        ? "mpesa"
+        : action === "payhero-stk-push"
+          ? "payhero"
+          : null;
+
+    // A double tap or a retry must not prompt the customer to pay twice.
+    const sent = provider
+      ? await findPaymentByKey(
+          stationId,
+          String(body.idempotencyKey || "").trim(),
+        )
+      : null;
+    if (sent) {
+      out.status(200).json({
+        success: true,
+        duplicate: true,
+        reference: sent.provider_reference,
+        checkout_request_id: sent.checkout_request_id,
+        merchant_request_id: sent.merchant_request_id,
+      });
+      return;
+    }
+
     const result = await dispatchIntegration(action, body);
+    // Sandbox payments are not money and never enter the ledger.
+    const live =
+      (body.creds as { environment?: string } | undefined)?.environment ===
+        "production" || String(action).startsWith("payhero");
 
-    // PayHero STK requests become canonical payment ledger records immediately.
-    // The provider callback then reconciles the same row asynchronously.
-    if (action === "payhero-stk-push" && result.success && supabaseAdmin) {
-      const stationId = String(body.stationId || "").trim();
-      const amount = Number(body.amount);
-      const idempotencyKey = String(body.idempotencyKey || "").trim();
+    if (provider && result.success && live) {
       const reference = String(
-        result.reference ||
-          result.merchant_reference ||
-          result.checkout_request_id ||
-          "",
+        result.reference || result.checkout_request_id || "",
       ).trim();
-
-      if (stationId && Number.isFinite(amount) && amount > 0 && reference) {
-        const { data: existing } = await supabaseAdmin
-          .from("payment_transactions")
-          .select("id")
-          .eq("station_id", stationId)
-          .eq("idempotency_key", idempotencyKey || reference)
-          .maybeSingle();
-
-        if (!existing) {
-          const { error: insertError } = await supabaseAdmin
-            .from("payment_transactions")
-            .insert({
-              station_id: stationId,
-              ledger_sale_id: body.saleId || null,
-              shift_id: body.shiftId || null,
-              provider: "payhero",
-              provider_reference: reference,
-              checkout_request_id: String(
-                result.checkout_request_id || reference,
-              ),
-              payment_method: "payhero",
-              amount,
-              currency: "KES",
-              status: "pending",
-              customer_phone: String(body.phoneNumber || ""),
-              idempotency_key: idempotencyKey || reference,
-              metadata: {
-                external_reference: reference,
-                account_reference: body.accountReference || null,
-                requested_by: userId,
-              },
-            });
-
-          if (insertError) {
-            out.status(409).json({
-              success: false,
-              error: `PayHero request succeeded but payment ledger recording failed: ${insertError.message}`,
-              provider: result,
-            });
-            return;
-          }
+      if (stationId && reference) {
+        const problem = await recordPendingPayment({
+          provider,
+          body,
+          reference,
+          checkoutRequestId: String(result.checkout_request_id || ""),
+          merchantRequestId: String(result.merchant_request_id || ""),
+          userId,
+        });
+        // The customer has already been prompted, so this is not a failure:
+        // reporting one would invite a second request.
+        if (problem) {
+          console.error("[integrations] payment not recorded:", problem);
+          result.ledger_error = problem;
         }
       }
+    }
+
+    if ((action === "mpesa-query" || action === "payhero-status") && live) {
+      const settled = await settlePayment({
+        stationId,
+        reference: String(body.checkoutRequestId || body.reference || ""),
+        outcome: (result.outcome as PaymentOutcome) || "pending",
+        receipt: result.receipt ? String(result.receipt) : undefined,
+        resultCode:
+          result.result_code == null ? undefined : String(result.result_code),
+        resultDescription: result.result_desc
+          ? String(result.result_desc)
+          : undefined,
+      });
+      if (settled.receipt) result.receipt = settled.receipt;
     }
 
     // Propagate the handler's own status code. Collapsing EVERY failure to

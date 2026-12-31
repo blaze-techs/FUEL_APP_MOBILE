@@ -28,6 +28,8 @@ import {
   resolveAccessMode,
   type AccessMode,
 } from "../../../react-app/lib/access-mode.js";
+import { mpesaTimestamp, normalizeKenyanPhone } from "./mpesa.js";
+import type { PaymentOutcome } from "./payment-ledger.js";
 
 export interface IntegrationResult {
   success: boolean;
@@ -68,7 +70,25 @@ export interface DarajaCreds {
   consumerSecret: string;
   passkey: string;
   shortcode: string;
+  /** Tills are paid with a different request type from paybills. */
+  type?: "buy_goods" | "paybill";
+  /** Head-office number of a till, when Safaricom issued one. */
+  storeNumber?: string;
   environment?: "sandbox" | "production";
+}
+
+/** The number that signs requests: a till's head office, or the shortcode. */
+function darajaSigner(creds: DarajaCreds): string {
+  return (creds.type === "buy_goods" && creds.storeNumber) || creds.shortcode;
+}
+
+/** Accept 07.., 01.., 7.., +254.. as people type them. */
+function kenyanPhone(raw: unknown): string | null {
+  try {
+    return normalizeKenyanPhone(String(raw || ""));
+  } catch {
+    return null;
+  }
 }
 
 function darajaBase(env?: string): string {
@@ -91,12 +111,6 @@ async function darajaToken(creds: DarajaCreds): Promise<string> {
     );
   }
   return data.access_token as string;
-}
-
-function darajaTimestamp(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 export async function mpesaConnectionTest(body: {
@@ -143,10 +157,8 @@ export async function mpesaStkPush(body: {
       "M-PESA Daraja credentials are incomplete (consumerKey, consumerSecret, passkey, shortcode required).",
     );
   }
-  const phone = String(body.phoneNumber || "").replace(/\D/g, "");
-  if (!/^254[17]\d{8}$/.test(phone)) {
-    return err("Invalid phone number. Use 2547XXXXXXXX or 2541XXXXXXXX.");
-  }
+  const phone = kenyanPhone(body.phoneNumber);
+  if (!phone) return err("Enter a valid Kenyan mobile number.");
   const amount = Math.round(Number(body.amount));
   if (!Number.isFinite(amount) || amount < 1)
     return err("Amount must be at least KES 1.");
@@ -154,25 +166,31 @@ export async function mpesaStkPush(body: {
   try {
     const token = await darajaToken(creds);
     const base = darajaBase(creds.environment);
-    const timestamp = darajaTimestamp();
-    const password = toBase64(`${creds.shortcode}${creds.passkey}${timestamp}`);
+    const timestamp = mpesaTimestamp();
+    const password = toBase64(
+      `${darajaSigner(creds)}${creds.passkey}${timestamp}`,
+    );
     const res = await fetch(`${base}/mpesa/stkpush/v1/processrequest`, {
       method: "POST",
       headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` },
       body: JSON.stringify({
-        BusinessShortCode: creds.shortcode,
+        BusinessShortCode: darajaSigner(creds),
         Password: password,
         Timestamp: timestamp,
-        TransactionType: "CustomerPayBillOnline",
+        TransactionType:
+          creds.type === "buy_goods"
+            ? "CustomerBuyGoodsOnline"
+            : "CustomerPayBillOnline",
         Amount: amount,
         PartyA: phone,
         PartyB: creds.shortcode,
         PhoneNumber: phone,
         CallBackURL:
           body.callbackUrl ||
-          "https://fuel-app-mobile.vercel.app/api/integrations?action=mpesa-callback",
-        AccountReference: body.accountReference || "FuelPro",
-        TransactionDesc: body.transactionDesc || "Fuel purchase",
+          "https://fuel-app-mobile.vercel.app/api/mpesa/callback",
+        // Safaricom's limits: 12 and 13 characters.
+        AccountReference: (body.accountReference || "FuelPro").slice(0, 12),
+        TransactionDesc: (body.transactionDesc || "Fuel purchase").slice(0, 13),
       }),
     });
     const data = await readJson(res);
@@ -198,6 +216,17 @@ export async function mpesaStkPush(body: {
   }
 }
 
+/**
+ * What a query answer means. Until the customer responds Safaricom returns an
+ * error or code 4999; neither is a result, and neither may be read as one.
+ */
+export function stkOutcome(data: Record<string, unknown>): PaymentOutcome {
+  const code = data.ResultCode == null ? "" : String(data.ResultCode);
+  if (String(data.ResponseCode) !== "0" || !code || code === "4999")
+    return "pending";
+  return code === "0" ? "paid" : "failed";
+}
+
 export async function mpesaStkQuery(body: {
   creds: DarajaCreds;
   checkoutRequestId: string;
@@ -215,13 +244,15 @@ export async function mpesaStkQuery(body: {
   try {
     const token = await darajaToken(creds);
     const base = darajaBase(creds.environment);
-    const timestamp = darajaTimestamp();
-    const password = toBase64(`${creds.shortcode}${creds.passkey}${timestamp}`);
+    const timestamp = mpesaTimestamp();
+    const password = toBase64(
+      `${darajaSigner(creds)}${creds.passkey}${timestamp}`,
+    );
     const res = await fetch(`${base}/mpesa/stkpushquery/v1/query`, {
       method: "POST",
       headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` },
       body: JSON.stringify({
-        BusinessShortCode: creds.shortcode,
+        BusinessShortCode: darajaSigner(creds),
         Password: password,
         Timestamp: timestamp,
         CheckoutRequestID: body.checkoutRequestId,
@@ -230,6 +261,7 @@ export async function mpesaStkQuery(body: {
     const data = await readJson(res);
     return {
       success: data.ResponseCode === "0",
+      outcome: stkOutcome(data),
       daraja: data,
       result_code: data.ResultCode,
       result_desc: data.ResultDesc,
@@ -747,10 +779,8 @@ export async function payheroStkPush(body: {
       "PayHero credentials are incomplete (apiUsername, apiPassword, channelId required).",
     );
   }
-  const phone = String(body.phoneNumber || "").replace(/\D/g, "");
-  if (!/^254[17]\d{8}$/.test(phone)) {
-    return err("Invalid phone number. Use 2547XXXXXXXX or 2541XXXXXXXX.");
-  }
+  const phone = kenyanPhone(body.phoneNumber);
+  if (!phone) return err("Enter a valid Kenyan mobile number.");
   const amount = Math.round(Number(body.amount));
   if (!Number.isFinite(amount) || amount < 1)
     return err("Amount must be at least KES 1.");
@@ -877,6 +907,18 @@ export async function payheroWallet(body: {
   }
 }
 
+const PAYHERO_DOCS_BASE = "https://backend.payhero.co.ke/api/v2";
+
+export function payheroOutcome(status: string): PaymentOutcome | "unknown" {
+  const s = status.toUpperCase();
+  if (["SUCCESS", "SUCCESSFUL", "COMPLETED", "PAID"].includes(s)) return "paid";
+  if (["FAILED", "FAILURE", "CANCELLED", "REJECTED", "EXPIRED"].includes(s))
+    return "failed";
+  return ["QUEUED", "PENDING", "PROCESSING"].includes(s)
+    ? "pending"
+    : "unknown";
+}
+
 export async function payheroStatus(body: {
   creds: PayheroCreds;
   reference: string;
@@ -888,29 +930,51 @@ export async function payheroStatus(body: {
   if (!body.reference) return err("reference is required.");
   try {
     const auth = toBase64(`${creds.apiUsername}:${creds.apiPassword}`);
-    const res = await fetch(`${PAYHERO_BASE}/transaction-status`, {
-      method: "POST",
-      headers: { ...JSON_HEADERS, Authorization: `Basic ${auth}` },
-      body: JSON.stringify({ request_id: body.reference }),
-    });
-    const data = await readJson(res);
-    const status = String(
-      data.status || data.transaction_status || "",
-    ).toUpperCase();
-    const ok =
-      status === "SUCCESS" || status === "COMPLETED" || data.success === true;
+    const headers = { ...JSON_HEADERS, Authorization: `Basic ${auth}` };
+    const query = `/transaction-status?reference=${encodeURIComponent(body.reference)}`;
+    // docs.payhero.co.ke documents GET ?reference= on PAYHERO_DOCS_BASE. The
+    // other two forms cover accounts served from the newer host.
+    const attempts: Array<() => Promise<Response>> = [
+      () => fetch(PAYHERO_DOCS_BASE + query, { headers }),
+      () => fetch(PAYHERO_BASE + query, { headers }),
+      () =>
+        fetch(`${PAYHERO_BASE}/transaction-status`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ request_id: body.reference }),
+        }),
+    ];
+    let data: Record<string, unknown> = {};
+    let status = "";
+    for (const attempt of attempts) {
+      try {
+        const res = await attempt();
+        const answer = await readJson(res);
+        data = answer;
+        status = String(
+          answer.status || answer.transaction_status || "",
+        ).toUpperCase();
+        if (res.ok && payheroOutcome(status) !== "unknown") break;
+        status = "";
+      } catch {
+        // Try the next form.
+      }
+    }
+    const outcome = payheroOutcome(status);
     return {
-      success: ok,
+      // Only a finished, successful payment. `data.success` is also true for a
+      // request that is merely queued.
+      success: outcome === "paid",
+      outcome: outcome === "unknown" ? "pending" : outcome,
       payhero: data,
       status: status || "PENDING",
+      receipt: data.provider_reference || data.third_party_reference,
       result_code: data.ResultCode,
       result_desc: data.ResultDesc || data.message,
-      ...(ok || res.ok
+      ...(status
         ? {}
         : {
-            error:
-              (data.message as string) ||
-              `PayHero status query failed (HTTP ${res.status})`,
+            error: (data.message as string) || "PayHero gave no payment status",
           }),
     };
   } catch (e) {

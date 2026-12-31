@@ -29,6 +29,7 @@ import {
   fetchProducts,
 } from "@/react-app/lib/pos-service";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat(getLocaleForCountry(), {
@@ -37,6 +38,12 @@ const formatMoney = (amount: number) =>
     minimumFractionDigits: 0,
   }).format(amount);
 
+const EXPECTED_DATES_KEY = "shop_order_expected_dates";
+const STATUS_LABEL: Record<string, string> = {
+  draft: "ordered",
+  approved: "ordered",
+  part_received: "part received",
+};
 const REGISTERED = "registered:";
 const nameKey = (name: unknown) =>
   String(name ?? "")
@@ -53,6 +60,11 @@ export default function PurchasesSuppliers() {
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [showSupplierModal, setShowSupplierModal] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<any>(null);
+  const [receivingOrder, setReceivingOrder] = useState<any>(null);
+  // The order table has no column for this, so it is kept beside it.
+  const { data: expectedDates, setData: setExpectedDates } = useCloudKV<
+    Record<string, string>
+  >(EXPECTED_DATES_KEY, currentStation?.id, {});
 
   const loadData = useCallback(async () => {
     if (!currentStation?.id) return;
@@ -191,12 +203,15 @@ export default function PurchasesSuppliers() {
                   <th className="text-right text-xs font-semibold text-gray-500 dark:text-gray-400 px-4 py-3">
                     Total
                   </th>
+                  <th className="px-4 py-3">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {orders.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="text-center py-12">
+                    <td colSpan={6} className="text-center py-12">
                       <Package className="w-12 h-12 text-gray-600 mx-auto mb-3" />
                       <p className="text-gray-500 dark:text-gray-400">
                         No orders
@@ -217,16 +232,35 @@ export default function PurchasesSuppliers() {
                       </td>
                       <td className="px-4 py-4 text-gray-300 text-sm">
                         {new Date(order.created_at).toLocaleDateString()}
+                        {expectedDates[order.id] && (
+                          <span className="block text-xs text-gray-500 dark:text-gray-400">
+                            expected{" "}
+                            {new Date(
+                              `${expectedDates[order.id]}T12:00:00`,
+                            ).toLocaleDateString()}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-4">
                         <span
                           className={`text-xs px-2 py-1 rounded-full ${order.status === "received" ? "bg-emerald-500/20 text-emerald-400" : order.status === "draft" ? "bg-gray-500/20 text-gray-500 dark:text-gray-400" : "bg-amber-500/20 text-amber-400"}`}
                         >
-                          {order.status}
+                          {STATUS_LABEL[order.status] || order.status}
                         </span>
                       </td>
                       <td className="px-4 py-4 text-right text-amber-400 font-medium">
                         {formatMoney(order.total_amount)}
+                      </td>
+                      <td className="px-4 py-4 text-right">
+                        {!["received", "cancelled"].includes(order.status) && (
+                          <button
+                            type="button"
+                            onClick={() => setReceivingOrder(order)}
+                            className="px-3 py-1.5 text-sm rounded-lg bg-emerald-700 !text-white"
+                          >
+                            Receive
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -304,13 +338,26 @@ export default function PurchasesSuppliers() {
         />
       )}
 
+      {receivingOrder && (
+        <ReceiveModal
+          order={receivingOrder}
+          onClose={() => setReceivingOrder(null)}
+          onReceived={() => {
+            setReceivingOrder(null);
+            loadData();
+          }}
+        />
+      )}
+
       {showOrderModal && (
         <OrderModal
           suppliers={suppliers}
           registeredSuppliers={registeredSuppliers}
           onClose={() => setShowOrderModal(false)}
-          onCreated={() => {
+          onCreated={(orderId, expectedDate) => {
             setShowOrderModal(false);
+            if (orderId && expectedDate)
+              setExpectedDates({ ...expectedDates, [orderId]: expectedDate });
             loadData();
           }}
         />
@@ -428,7 +475,7 @@ function OrderModal({
   suppliers: any[];
   registeredSuppliers: any[];
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (orderId?: string, expectedDate?: string) => void;
 }) {
   const { currentStation } = useStations();
   const [form, setForm] = useState({ supplierId: "", expectedDate: "" });
@@ -467,6 +514,7 @@ function OrderModal({
     ]);
   };
 
+  const invalid = items.some((i) => !(i.quantity > 0) || !(i.unitCost >= 0));
   const updateItem = (index: number, field: string, value: number) => {
     setItems(
       items.map((item, i) =>
@@ -521,7 +569,8 @@ function OrderModal({
         );
         return;
       }
-      onCreated();
+      toastSuccess(`Order ${result.orderNumber || ""} placed.`);
+      onCreated(result.poId, form.expectedDate);
     } catch (error: any) {
       console.error("Failed:", error);
       toastError(
@@ -613,12 +662,13 @@ function OrderModal({
                   </span>
                   <input
                     type="number"
-                    value={item.quantity}
+                    aria-label={`Quantity of ${item.productName}`}
+                    value={item.quantity || ""}
                     onChange={(e) =>
                       updateItem(
                         index,
                         "quantity",
-                        parseFloat(e.target.value) || 1,
+                        parseFloat(e.target.value) || 0,
                       )
                     }
                     className="w-20 px-2 py-1 bg-white/10 border border-gray-200 dark:border-white/10 rounded text-gray-900 dark:text-white text-sm"
@@ -626,6 +676,7 @@ function OrderModal({
                   />
                   <input
                     type="number"
+                    aria-label={`Price of ${item.productName}`}
                     value={item.unitCost}
                     onChange={(e) =>
                       updateItem(
@@ -661,7 +712,9 @@ function OrderModal({
             </button>
             <button
               onClick={handleSubmit}
-              disabled={loading || !form.supplierId || items.length === 0}
+              disabled={
+                loading || !form.supplierId || items.length === 0 || invalid
+              }
               className="flex-1 py-3 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-600 text-gray-900 dark:text-white font-medium rounded-xl flex items-center justify-center gap-2"
             >
               {loading ? (
@@ -672,6 +725,130 @@ function OrderModal({
               Create Order
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Enter what arrived. Stock goes up by exactly these quantities. */
+function ReceiveModal({
+  order,
+  onClose,
+  onReceived,
+}: {
+  order: any;
+  onClose: () => void;
+  onReceived: () => void;
+}) {
+  const lines: any[] = (order.purchase_order_items || [])
+    .map((i: any) => ({
+      ...i,
+      left: Number(i.quantity) - Number(i.received_quantity || 0),
+    }))
+    .filter((i: any) => i.left > 0);
+  const [arrived, setArrived] = useState<Record<string, string>>(() =>
+    Object.fromEntries(lines.map((i) => [i.id, String(i.left)])),
+  );
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const quantity = (id: string) => Number(arrived[id] || 0);
+  const wrong = lines.some(
+    (i) => !(quantity(i.id) >= 0) || quantity(i.id) > i.left,
+  );
+  const nothing = lines.every((i) => !(quantity(i.id) > 0));
+
+  const receive = async () => {
+    setSaving(true);
+    const result = await receivePurchaseOrder({
+      purchaseOrderId: order.id,
+      items: lines
+        .filter((i) => quantity(i.id) > 0)
+        .map((i) => ({
+          itemId: i.id,
+          productId: i.product_id,
+          quantityReceived: quantity(i.id),
+        })),
+      notes: note.trim() || undefined,
+    });
+    setSaving(false);
+    if (!result.success) {
+      toastError(`Could not receive the order: ${result.error}`);
+      return;
+    }
+    toastSuccess("Goods received and added to stock.");
+    onReceived();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Receive order ${order.order_number}`}
+      className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
+    >
+      <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg border border-gray-200 dark:border-white/10 max-h-[90vh] overflow-y-auto p-6 space-y-4">
+        <h3 className="text-xl font-semibold text-gray-900 dark:text-white">
+          Receive {order.order_number}
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          Enter what actually arrived. You can receive the rest later.
+        </p>
+        {lines.map((i) => (
+          <label
+            key={i.id}
+            className="flex items-center gap-3 text-sm text-gray-900 dark:text-white"
+          >
+            <span className="flex-1">
+              {i.description}
+              <span className="block text-xs text-gray-500 dark:text-gray-400">
+                {i.left} of {Number(i.quantity)} still to come
+              </span>
+            </span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min="0"
+              max={i.left}
+              step="any"
+              value={arrived[i.id] ?? ""}
+              onChange={(e) =>
+                setArrived({ ...arrived, [i.id]: e.target.value })
+              }
+              className="w-28 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700"
+            />
+          </label>
+        ))}
+        {wrong && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            You cannot receive more than is still to come.
+          </p>
+        )}
+        <input
+          type="text"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="Delivery note number (optional)"
+          aria-label="Delivery note number"
+          className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+        />
+        <div className="flex gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 py-3 rounded-xl bg-gray-100 dark:bg-white/10 text-gray-900 dark:text-white"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={receive}
+            disabled={saving || wrong || nothing}
+            className="flex-1 py-3 rounded-xl bg-emerald-700 !text-white font-medium disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Add to stock"}
+          </button>
         </div>
       </div>
     </div>

@@ -302,24 +302,23 @@ export async function getDocument(
 
   const r = row as DocRow;
   const meta = rowToMeta(r);
-  // Fetch the file binary from the Storage public URL.
-  const { data: pubUrlData } = supabase.storage
+  const { data: stored, error: readError } = await supabase.storage
     .from(BUCKET)
-    .getPublicUrl(r.file_path);
-  const res = await fetch(pubUrlData.publicUrl);
-  if (!res.ok) return { meta, data: new ArrayBuffer(0) };
+    .download(r.file_path);
+  // An empty file here would open as a blank document and hide the failure.
+  if (readError || !stored)
+    throw new Error(readError?.message || "The file could not be opened");
   // Transparently decompress gzip-compressed uploads (.gz path suffix).
   if (isCompressedPath(r.file_path)) {
     try {
-      const blob = await res.blob();
-      const decompressed = await decompressBlob(blob);
+      const decompressed = await decompressBlob(stored);
       const buf = await decompressed.arrayBuffer();
       return { meta, data: buf };
     } catch {
       // decompression failed — return raw bytes as a last resort
     }
   }
-  const data = await res.arrayBuffer();
+  const data = await stored.arrayBuffer();
   return { meta, data };
 }
 

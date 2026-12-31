@@ -464,7 +464,12 @@ function MpesaSetup({
                 </button>
               </div>
             </Field>
-            <Field label="Business Shortcode" required>
+            <Field
+              label={
+                config.type === "buy_goods" ? "Till Number" : "Paybill Number"
+              }
+              required
+            >
               <input
                 type="text"
                 value={config.shortcode}
@@ -473,6 +478,22 @@ function MpesaSetup({
                 className={inputCls}
               />
             </Field>
+            {config.type === "buy_goods" && (
+              <Field
+                label="Store / Head Office Number"
+                hint="Only if Safaricom gave you one with your till. Leave empty otherwise."
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={config.storeNumber || ""}
+                  onChange={(e) =>
+                    update({ storeNumber: e.target.value.trim() })
+                  }
+                  className={inputCls}
+                />
+              </Field>
+            )}
             <Field
               label="Account Reference"
               required

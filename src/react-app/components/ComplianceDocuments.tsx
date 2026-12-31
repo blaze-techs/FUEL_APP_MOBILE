@@ -57,6 +57,11 @@ import {
   type ExtractionMethod,
 } from "@/react-app/lib/compliance-doc-parser";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import {
+  openPrivateFile,
+  readPrivateFile,
+  shareablePrivateLink,
+} from "@/react-app/lib/private-files";
 
 const BUCKET = "fuelpro-files";
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -294,7 +299,7 @@ export default function ComplianceDocuments({
                 provider: gateway.emailProvider || "sendgrid",
                 to: doc.issuerEmail,
                 subject: `Renewal request — ${doc.name || doc.permitType} (${doc.expiryDate})`,
-                text: `Please find attached our renewal application for ${doc.name}.\n\nDownload: ${up.publicUrl}`,
+                text: `Please find attached our renewal application for ${doc.name}.\n\nDownload (link works for 30 days): ${await shareablePrivateLink(up.path, 30)}`,
                 fromEmail: gateway.senderEmail || gateway.smtpUser || "",
                 fromName:
                   gateway.stationName ||
@@ -504,9 +509,8 @@ export default function ComplianceDocuments({
     }
     setPreviewLoading(true);
     try {
-      const res = await fetch(doc.fileUrl);
-      if (!res.ok) throw new Error(`Download failed (${res.status})`);
-      const bytes = new Uint8Array(await res.arrayBuffer());
+      const file = await readPrivateFile(doc.filePath || doc.fileUrl);
+      const bytes = new Uint8Array(await file.arrayBuffer());
       const mime = doc.mimeType || "";
       if (mime.startsWith("image/")) {
         const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -533,29 +537,53 @@ export default function ComplianceDocuments({
     };
   }, [preview]);
 
-  const downloadDoc = (doc: ComplianceDocument) => {
+  const downloadDoc = async (doc: ComplianceDocument) => {
     if (!doc.fileUrl) {
       toastError("No file uploaded for this document yet.");
       return;
     }
-    const a = document.createElement("a");
-    a.href = doc.fileUrl;
-    a.download = doc.fileName || doc.name;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.click();
+    try {
+      const url = URL.createObjectURL(
+        await readPrivateFile(doc.filePath || doc.fileUrl),
+      );
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.fileName || doc.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      toastError("Could not download the file: " + (e as Error).message);
+    }
   };
 
-  const shareWhatsApp = (doc: ComplianceDocument) => {
+  /** A link the recipient can open, or "" when there is no file. */
+  const linkFor = async (doc: ComplianceDocument): Promise<string> => {
+    if (!doc.fileUrl) return "";
+    try {
+      return await shareablePrivateLink(doc.filePath || doc.fileUrl);
+    } catch {
+      toastError("Could not create the file link, so it was left out.");
+      return "";
+    }
+  };
+
+  const shareWhatsApp = async (doc: ComplianceDocument) => {
+    const tab = window.open("", "_blank");
+    const link = await linkFor(doc);
     const status = computeDocStatus(doc);
     const msg =
       `${doc.name} (${doc.permitType || "compliance document"})` +
       `${doc.expiryDate ? ` — expires ${doc.expiryDate} (${status.daysLeft !== null && status.daysLeft >= 0 ? `${status.daysLeft} days left` : "EXPIRED"})` : ""}` +
-      `${doc.fileUrl ? `\n${doc.fileUrl}` : ""}`;
-    window.open(buildWhatsAppWebUrl("", msg), "_blank", "noopener");
+      `${link ? `\n${link}` : ""}`;
+    const url = buildWhatsAppWebUrl("", msg);
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = url;
+    } else window.location.href = url;
   };
 
-  const shareEmail = (doc: ComplianceDocument) => {
+  const shareEmail = async (doc: ComplianceDocument) => {
+    const link = await linkFor(doc);
     const status = computeDocStatus(doc);
     window.location.href = buildMailtoUrl({
       to: doc.issuerEmail || "",
@@ -564,7 +592,7 @@ export default function ComplianceDocuments({
         `${doc.name}\nType: ${doc.permitType || "-"}\nIssuer: ${doc.issuer || "-"}\n` +
         `Issued: ${doc.issueDate || "-"}\nExpires: ${doc.expiryDate || "no expiry"}` +
         `${status.daysLeft !== null ? ` (${status.daysLeft >= 0 ? `${status.daysLeft} days left` : "EXPIRED"})` : ""}\n\n` +
-        `${doc.fileUrl ? `Download: ${doc.fileUrl}\n\n` : ""}` +
+        `${link ? `Download: ${link}\n\n` : ""}` +
         `— Sent from FuelPro Compliance`,
     });
   };
@@ -575,8 +603,10 @@ export default function ComplianceDocuments({
       return;
     }
     try {
-      await navigator.clipboard.writeText(doc.fileUrl);
-      toastSuccess("Public download link copied.");
+      await navigator.clipboard.writeText(
+        await shareablePrivateLink(doc.filePath || doc.fileUrl),
+      );
+      toastSuccess("Download link copied. It works for 7 days.");
     } catch {
       toastError("Could not copy the link.");
     }
@@ -949,14 +979,17 @@ export default function ComplianceDocuments({
                     {doc.fileName ? ` · ${doc.fileName}` : " · no file"}
                   </p>
                   {doc.renewalLetterUrl && (
-                    <a
-                      href={doc.renewalLetterUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPrivateFile(
+                          doc.renewalLetterPath || doc.renewalLetterUrl!,
+                        ).catch(() => toastError("Could not open the letter."))
+                      }
                       className="text-xs text-indigo-600 dark:text-indigo-400 underline"
                     >
                       Renewal request letter (auto-generated)
-                    </a>
+                    </button>
                   )}
                   {doc.history.length > 0 && (
                     <button

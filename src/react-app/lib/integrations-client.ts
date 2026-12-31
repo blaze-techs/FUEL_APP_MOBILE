@@ -42,6 +42,16 @@ export async function callIntegration(
     // The API will reject unauthenticated requests with 401.
   }
 
+  // The server refuses a request without a station when the account has several.
+  let stationId = body.stationId;
+  if (!stationId) {
+    try {
+      stationId = localStorage.getItem("fuelpro_current_station_v3") || "";
+    } catch {
+      stationId = "";
+    }
+  }
+
   const res = await fetch(
     `${integrationsBase()}/api/integrations?action=${encodeURIComponent(action)}`,
     {
@@ -50,7 +60,7 @@ export async function callIntegration(
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(stationId ? { ...body, stationId } : body),
     },
   );
   const data = (await res.json().catch(() => ({}))) as IntegrationResponse;
@@ -67,7 +77,16 @@ export interface DarajaCredsInput {
   consumerSecret: string;
   passkey: string;
   shortcode: string;
+  type?: "buy_goods" | "paybill";
+  storeNumber?: string;
   environment?: "sandbox" | "production";
+}
+
+/** Only the provider's definite answer counts; anything else is pending. */
+export function paymentOutcome(
+  r: IntegrationResponse,
+): "paid" | "failed" | "pending" {
+  return r.outcome === "paid" || r.outcome === "failed" ? r.outcome : "pending";
 }
 
 export function darajaConfigured(
@@ -83,6 +102,8 @@ export async function mpesaStkPush(
     amount: number;
     accountReference?: string;
     transactionDesc?: string;
+    stationId?: string;
+    idempotencyKey?: string;
   },
 ): Promise<IntegrationResponse> {
   return callIntegration("mpesa-stk-push", { creds, ...req });
@@ -91,8 +112,13 @@ export async function mpesaStkPush(
 export async function mpesaStkQuery(
   creds: DarajaCredsInput,
   checkoutRequestId: string,
+  stationId?: string,
 ): Promise<IntegrationResponse> {
-  return callIntegration("mpesa-query", { creds, checkoutRequestId });
+  return callIntegration("mpesa-query", {
+    creds,
+    checkoutRequestId,
+    stationId,
+  });
 }
 
 export interface KopokopoCredsInput {
@@ -146,8 +172,9 @@ export async function payheroStkPush(
 export async function payheroQueryStatus(
   creds: PayheroCredsInput,
   reference: string,
+  stationId?: string,
 ): Promise<IntegrationResponse> {
-  return callIntegration("payhero-status", { creds, reference });
+  return callIntegration("payhero-status", { creds, reference, stationId });
 }
 
 export async function payheroListChannels(

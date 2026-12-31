@@ -3,10 +3,7 @@ import FuelSalesReport from "./FuelSalesReport";
 import SalesTracking from "./SalesTracking";
 
 interface UnifiedSalesTrackingProps {
-  /**
-   * Retained for compatibility with existing callers and saved deep links.
-   * The retired Daily Sales Tracking navigation entry is not restored.
-   */
+  /** Which subtab opens first. Old links to the report pass "report". */
   initialView?: "tracking" | "report";
 }
 
@@ -19,10 +16,13 @@ type SalesTrackingTab = "fuel-report" | "sales-record";
  * integrations remain the source of truth. The legacy Fuel Sales Report
  * remains available as a separate subtab.
  */
-export default function UnifiedSalesTracking(
-  _props: UnifiedSalesTrackingProps,
-) {
-  const [activeTab, setActiveTab] = useState<SalesTrackingTab>("fuel-report");
+export default function UnifiedSalesTracking({
+  initialView = "tracking",
+}: UnifiedSalesTrackingProps) {
+  // Closing the shift is the daily job; links to the report still open it.
+  const [activeTab, setActiveTab] = useState<SalesTrackingTab>(
+    initialView === "report" ? "fuel-report" : "sales-record",
+  );
 
   return (
     <section className="space-y-4" aria-label="Sales Tracking">
@@ -31,21 +31,6 @@ export default function UnifiedSalesTracking(
         role="tablist"
         aria-label="Sales Tracking sections"
       >
-        <button
-          type="button"
-          role="tab"
-          id="fuel-sales-report-tab"
-          aria-selected={activeTab === "fuel-report"}
-          aria-controls="fuel-sales-report-panel"
-          onClick={() => setActiveTab("fuel-report")}
-          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-            activeTab === "fuel-report"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Fuel Sales Report
-        </button>
         <button
           type="button"
           role="tab"
@@ -60,6 +45,21 @@ export default function UnifiedSalesTracking(
           }`}
         >
           Sales Record Tracking
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="fuel-sales-report-tab"
+          aria-selected={activeTab === "fuel-report"}
+          aria-controls="fuel-sales-report-panel"
+          onClick={() => setActiveTab("fuel-report")}
+          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+            activeTab === "fuel-report"
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Fuel Sales Report
         </button>
       </div>
 

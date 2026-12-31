@@ -60,6 +60,7 @@ import {
 } from "@/react-app/lib/mpesa-integration-service";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import MobileMoneyFloat from "@/react-app/components/MobileMoneyFloat";
+import { toastError, toastInfo } from "@/react-app/lib/toast";
 
 // Country ISO code → international dialing code. Covers every country where
 // M-PESA-equivalent STK Push / mobile money is commonly used, plus all major
@@ -160,6 +161,8 @@ interface LiveTransaction {
   transaction_time: string;
   source_name?: string;
   source_type?: string;
+  checkout_request_id?: string;
+  provider?: "mpesa" | "payhero";
 }
 
 interface STKPushRequest {
@@ -465,6 +468,8 @@ export default function LiveTransaction() {
         transaction_ref: t.transaction_ref,
         transaction_type: t.transaction_type,
         amount: t.amount,
+        checkout_request_id: t.checkout_request_id,
+        provider: t.provider,
         currency: t.currency,
         sender_info: t.sender_info,
         description: t.description,
@@ -610,6 +615,17 @@ export default function LiveTransaction() {
     }
   };
 
+  /** Set the outcome on the feed entry this request created. */
+  const markRequest = async (
+    transactionRef: string,
+    patch: Partial<UnifiedTransaction>,
+  ) => {
+    const match = (await getTransactions(stationId)).find(
+      (x) => x.transaction_ref === transactionRef,
+    );
+    if (match) await updateTransaction(String(match.id), patch, stationId);
+  };
+
   const initiateStkPush = async () => {
     if (
       !stkPushData.phone_number ||
@@ -707,9 +723,13 @@ export default function LiveTransaction() {
               consumerSecret: mpesaConfig!.consumerSecret,
               passkey: mpesaConfig!.passkey,
               shortcode: mpesaConfig!.shortcode,
+              type: mpesaConfig!.type,
+              storeNumber: mpesaConfig!.storeNumber,
               environment: mpesaConfig!.environment,
             },
             {
+              stationId,
+              idempotencyKey: checkoutRef,
               phoneNumber,
               amount: stkPushData.amount,
               accountReference: stkPushData.account_reference || "FuelPro",
@@ -736,33 +756,36 @@ export default function LiveTransaction() {
           );
 
       if (data.success) {
-        const checkoutId = data.checkout_request_id
-          ? String(data.checkout_request_id)
-          : undefined;
+        const provider = mpesaReady ? "mpesa" : "payhero";
+        const checkoutId = String(
+          (mpesaReady ? data.checkout_request_id : data.reference) ||
+            data.checkout_request_id ||
+            "",
+        );
         setStkPushStatus({
           loading: false,
           success: true,
           error: "",
           checkout_request_id: checkoutId,
         });
-        // Start polling for transaction status.
         if (checkoutId) {
-          startTransactionPolling(
-            String(data.checkout_request_id || data.reference),
-            checkoutRef,
-            mpesaReady ? "mpesa" : "payhero",
-          );
+          // Saved with the entry, so its result can still be checked later.
+          await markRequest(checkoutRef, {
+            checkout_request_id: checkoutId,
+            provider,
+          }).catch(() => {});
+          startTransactionPolling(checkoutId, checkoutRef, provider);
         }
       } else {
+        // Refused outright: the customer was never asked, so it is not pending.
+        await markRequest(checkoutRef, { status: "failed" }).catch(() => {});
         setStkPushStatus({
           loading: false,
           success: false,
-          error: "",
-          pending: true,
-          pendingMessage:
-            data.error ||
-            "The Daraja API did not confirm the request. The record is saved as pending — check the Integration Hub config.",
+          error: data.error || "The payment request was not accepted.",
+          pending: false,
         });
+        return;
       }
       // Reset form regardless.
       setStkPushData({
@@ -970,130 +993,69 @@ export default function LiveTransaction() {
   const formatCurrency = (amount: number) =>
     `${currencySymbol} ${amount.toLocaleString()}`;
 
-  // Poll the SHARED cloud store for the transaction's final status. When a
-  // webhook, the M-PESA Analyzer statement import, or another device updates
-  // the transaction from "pending" → "completed"/"failed", this detects it.
-  // Previously this fetched a non-existent /api/mpesa/query/{id} route (always
-  // 404'd), aborted on the first error, leaked the timer, and alert()'d inside
-  // the loop. Now it reads from cloud (always available) and stops cleanly.
-  const startTransactionPolling = async (
-    checkoutRequestId: string,
+  /**
+   * Ask the gateway that took the request how it ended. Only its definite
+   * answer changes the entry. Returns false while there is none.
+   */
+  const checkPayment = async (
+    reference: string,
     transactionRef: string,
-    provider: "mpesa" | "payhero" = "mpesa",
+    provider: "mpesa" | "payhero",
+  ): Promise<boolean> => {
+    const { mpesaStkQuery, payheroQueryStatus, paymentOutcome } =
+      await import("@/react-app/lib/integrations-client");
+    const config = provider === "payhero" ? payheroConfig : mpesaConfig;
+    if (!config) throw new Error("The payment gateway is not configured");
+    const result =
+      provider === "payhero"
+        ? await payheroQueryStatus(payheroConfig!, reference, stationId)
+        : await mpesaStkQuery(mpesaConfig!, reference, stationId);
+    const outcome = paymentOutcome(result);
+    if (outcome === "pending") return false;
+    await markRequest(transactionRef, {
+      status: outcome === "paid" ? "completed" : "failed",
+      ...(result.receipt ? { receipt: String(result.receipt) } : {}),
+    });
+    loadLiveTransactions();
+    if (outcome === "paid") setSuccess("Payment received successfully!");
+    else
+      setError(
+        `Payment not completed: ${String(result.result_desc || "declined")}`,
+      );
+    return true;
+  };
+
+  const startTransactionPolling = (
+    reference: string,
+    transactionRef: string,
+    provider: "mpesa" | "payhero",
   ) => {
     let attempts = 0;
-    const maxAttempts = 20; // ~2 minutes (20 × 6s)
-    const apiOrigin =
-      typeof window !== "undefined" &&
-      window.location.hostname.endsWith("vercel.app")
-        ? ""
-        : "https://fuel-app-mobile.vercel.app";
-
-    const pollStatus = async () => {
+    const poll = async () => {
       try {
-        if (token) {
-          let nextStatus: UnifiedTransaction["status"] | undefined;
-          let receipt: string | undefined;
-
-          if (provider === "payhero" && payheroConfig) {
-            const { payheroQueryStatus } =
-              await import("@/react-app/lib/integrations-client");
-            const result = await payheroQueryStatus(
-              {
-                apiUsername: payheroConfig.apiUsername,
-                apiPassword: payheroConfig.apiPassword,
-                channelId: payheroConfig.channelId,
-              },
-              checkoutRequestId,
-            );
-            const remoteStatus = String(result.status || "").toUpperCase();
-            if (
-              remoteStatus === "SUCCESS" ||
-              remoteStatus === "SUCCESSFUL" ||
-              remoteStatus === "COMPLETED" ||
-              remoteStatus === "PAID"
-            ) {
-              nextStatus = "completed";
-              receipt =
-                String(result.payhero_receipt || result.receipt || "") ||
-                undefined;
-            } else if (
-              remoteStatus === "FAILED" ||
-              remoteStatus === "FAILURE" ||
-              remoteStatus === "CANCELLED" ||
-              remoteStatus === "REJECTED" ||
-              remoteStatus === "EXPIRED"
-            ) {
-              nextStatus = "failed";
-            }
-          } else {
-            const response = await fetch(`${apiOrigin}/api/mpesa/stkstatus`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ checkoutRequestId }),
-            });
-            const result = (await response.json().catch(() => ({}))) as {
-              localTransaction?: { status?: string; mpesa_receipt?: string };
-              remote?: { ResultCode?: string | number; ResultDesc?: string };
-            };
-            const localStatus = result.localTransaction?.status;
-            const remoteCode =
-              result.remote?.ResultCode === undefined
-                ? undefined
-                : String(result.remote.ResultCode);
-            if (localStatus === "confirmed" || remoteCode === "0") {
-              nextStatus = "completed";
-              receipt = result.localTransaction?.mpesa_receipt || undefined;
-            } else if (
-              localStatus === "failed" ||
-              (remoteCode !== undefined &&
-                remoteCode !== "0" &&
-                remoteCode !== "1032")
-            ) {
-              nextStatus = "failed";
-            }
-          }
-
-          if (nextStatus) {
-            const txns = await getTransactions(stationId);
-            const match = txns.find(
-              (t) => t.transaction_ref === transactionRef,
-            );
-            if (match && match.status !== nextStatus) {
-              await updateTransaction(
-                String(match.id),
-                { status: nextStatus, receipt: receipt || match.receipt },
-                stationId,
-              );
-            }
-            if (nextStatus === "completed")
-              setSuccess("Payment received successfully!");
-            else setError("Payment failed.");
-            return;
-          }
-        }
-
-        // Fallback: another device/webhook may have updated the shared feed.
-        const txns = await getTransactions(stationId);
-        const match = txns.find((t) => t.transaction_ref === transactionRef);
-        if (match && match.status !== "pending") {
-          if (match.status === "completed")
-            setSuccess("Payment received successfully!");
-          else setError(`Payment ${match.status}.`);
-          return;
-        }
+        if (await checkPayment(reference, transactionRef, provider)) return;
       } catch (err) {
-        console.warn("[LiveTransaction] STK status poll failed:", err);
+        console.warn("[LiveTransaction] payment check failed:", err);
       }
-
       attempts++;
-      if (attempts < maxAttempts) setTimeout(pollStatus, 6000);
+      // About two minutes. After that "Check payment" on the entry does it.
+      if (attempts < 20) setTimeout(poll, 6000);
     };
+    setTimeout(poll, 4000);
+  };
 
-    setTimeout(pollStatus, 3000);
+  const recheckPayment = async (tx: LiveTransaction) => {
+    try {
+      const done = await checkPayment(
+        tx.checkout_request_id!,
+        tx.transaction_ref,
+        tx.provider || "mpesa",
+      );
+      if (!done)
+        toastInfo("No answer yet. The customer may still be entering the PIN.");
+    } catch (e) {
+      toastError(`Could not check the payment: ${(e as Error).message}`);
+    }
   };
 
   const formatPhoneNumber = (value: string) => {
@@ -1643,6 +1605,15 @@ export default function LiveTransaction() {
                   <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                     {tx.description}
                   </div>
+                )}
+                {tx.status === "pending" && tx.checkout_request_id && (
+                  <button
+                    type="button"
+                    onClick={() => recheckPayment(tx)}
+                    className="mt-2 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-500 text-blue-600 dark:text-blue-400"
+                  >
+                    Check payment
+                  </button>
                 )}
               </div>
             ))

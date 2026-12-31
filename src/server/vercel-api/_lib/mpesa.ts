@@ -35,8 +35,11 @@ export async function mpesaToken(): Promise<string> {
 }
 
 export function mpesaTimestamp(date = new Date()): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+  // Safaricom works in Kenyan time (UTC+3, no daylight saving); servers in UTC.
+  return new Date(date.getTime() + 3 * 3600_000)
+    .toISOString()
+    .replace(/\D/g, "")
+    .slice(0, 14);
 }
 
 export function mpesaPassword(timestamp: string): string {
@@ -90,6 +93,7 @@ export async function verifyStkPayment(
 export function normalizeKenyanPhone(raw: string): string {
   const digits = String(raw || "").replace(/\D/g, "");
   if (/^2547\d{8}$/.test(digits) || /^2541\d{8}$/.test(digits)) return digits;
+  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
   if (/^07\d{8}$/.test(digits) || /^01\d{8}$/.test(digits))
     return `254${digits.slice(1)}`;
   throw new Error("Phone must be a valid Kenyan mobile number");

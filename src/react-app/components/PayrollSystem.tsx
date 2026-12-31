@@ -118,6 +118,7 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import { shareablePrivateLink } from "@/react-app/lib/private-files";
 
 interface Employee {
   id?: number;
@@ -3231,7 +3232,8 @@ export default function PayrollSystem() {
         toPhone: employee.phone,
         filename,
         pdfBase64,
-        publicUrl: url,
+        // The bucket is private, so the recipient needs a link that opens.
+        publicUrl: await shareablePrivateLink(url, cfg.linkExpiryDays ?? 7),
         shortUrl,
         periodLabel,
         employeeName: employee.fullName || "Employee",
