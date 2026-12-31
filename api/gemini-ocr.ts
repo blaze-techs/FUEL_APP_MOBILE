@@ -201,6 +201,7 @@ RULES
 2. nozzle and fuel: only when written beside the pair ("4 petrol", "Pump A Diesel"). Otherwise null.
 3. Read every digit separately. Compare 1/7, 0/6, 3/8, 5/6 and 4/9 with the same digit elsewhere on the page. Count the digits. "2,000" and "200" are different: check where the comma and the last zero are.
 4. If a digit is doubtful, still give your best reading and add that field's name to that nozzle's "uncertain" list (or to uncertain_fields for the rest of the page). If it cannot be read at all, return null and list it.
+   If the edge of the photo cuts off the start of a number, give only the digits you can see (33069700.40, not a guess at the missing first digit) and add the field to "uncertain". Spaces inside a number are separators: "33 069 700.40" is 33069700.40.
 5. Crossed-out numbers do not count. Use the number written over or beside them.
 6. written_sales, written_litres, written_total_sales, cash: only when they are written. Never work them out.
 7. Expenses: one entry for each line, with the name as written, including notes in brackets such as (Advance). For "20 x 234.10 = 4,682" give quantity 20, unit_price 234.10 and amount 4682. Till, Cash, Total sales, a deduction written as "Less", and the sum of the expenses are not expenses.

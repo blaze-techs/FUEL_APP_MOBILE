@@ -56,7 +56,8 @@ import {
 import { longShift, monthName } from "@/react-app/lib/shift-formats";
 import {
   applyMessage,
-  nozzlesFromText,
+  nozzlesToStart,
+  parseMonthTable,
   parseShiftName,
 } from "@/react-app/lib/shift-message";
 import {
@@ -360,12 +361,18 @@ export default function ShiftCloser({
       setDone((d) => [...d, ...unread]);
       if (message.trim()) {
         if (!next.nozzles.length)
-          for (const n of nozzlesFromText(message)) next = addNozzle(next, n);
+          for (const n of nozzlesToStart(message, target))
+            next = addNozzle(next, n);
         const typed = applyMessage(next, message);
         next = typed.draft;
         setSaid([
           ...typed.applied,
           ...typed.ignored.map((l) => `Not understood: ${l}`),
+          ...(parseMonthTable(message, target.slice(0, 7)).rows.length > 1
+            ? [
+                "The monthly table was not saved: paste it under Monthly Report to fill in earlier shifts",
+              ]
+            : []),
         ]);
       }
       if (other) {
@@ -474,14 +481,21 @@ export default function ShiftCloser({
   /* First use --------------------------------------------------------- */
   const [setup, setSetup] = useState("");
   const startFrom = () => {
-    const list = nozzlesFromText(setup);
+    const list = nozzlesToStart(setup, key);
     if (!list.length) {
       toastError(
         "No nozzles found. Paste a whole Combined Format or Nozzle Reading Format.",
       );
       return;
     }
-    change(list.reduce(addNozzle, { ...draft, nozzles: [] }));
+    const ready = list.reduce(addNozzle, { ...draft, nozzles: [] });
+    const own = parseShiftName(setup);
+    // The report of this very shift fills it in as well.
+    change(
+      own && `${own.date}_${own.shift}` === key
+        ? applyMessage(ready, setup).draft
+        : ready,
+    );
     setSetup("");
     toastSuccess(`${list.length} nozzles added.`);
   };
@@ -1185,11 +1199,17 @@ export default function ShiftCloser({
                       <div className="grid grid-cols-3 gap-2">
                         <div>
                           {title(fuel)} before
-                          <p className="py-2 text-right tabular-nums">
-                            {r?.previous == null
-                              ? "not recorded"
-                              : r.previous.toLocaleString("en-US")}
-                          </p>
+                          {r?.previousKey ? (
+                            <p className="py-2 text-right tabular-nums">
+                              {r.previous!.toLocaleString("en-US")}
+                            </p>
+                          ) : (
+                            <Figure
+                              label={`${title(fuel)} dipstick before`}
+                              value={d.opening}
+                              onChange={(v) => setDip({ opening: v })}
+                            />
+                          )}
                         </div>
                         <label>
                           Delivered

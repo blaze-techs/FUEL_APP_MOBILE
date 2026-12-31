@@ -1699,9 +1699,9 @@ html.dark .summary-value {
   .form-group select,
   .form-group textarea {
     padding: 6px;
-    font-size: 0.7rem;
+    font-size: 16px;
     border-radius: 6px;
-    min-height: 40px;
+    min-height: 44px;
   }
 
   table {
@@ -2004,9 +2004,9 @@ html {
   .form-group input,
   .form-group select,
   .form-group textarea {
-    font-size: 0.7rem;
+    font-size: 16px;
     padding: 4px;
-    min-height: 36px;
+    min-height: 44px;
   }
 
   table {
@@ -2040,9 +2040,9 @@ html {
   .form-group input,
   .form-group select,
   .form-group textarea {
-    font-size: 0.6rem;
+    font-size: 16px;
     padding: 3px;
-    min-height: 32px;
+    min-height: 44px;
   }
 
   table {

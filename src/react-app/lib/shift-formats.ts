@@ -7,6 +7,7 @@ import {
   monthReport,
   nextShift,
   plainNumber as plain,
+  shiftBefore,
   title,
   type MonthReport,
   type NozzleResult,
@@ -167,8 +168,7 @@ function nozzleBlock(n: NozzleResult): string[] {
     out.push(
       `- _Reading movement ${fmt(n.movedKsh)} / ${fmt(n.movedL)} L not included in total_`,
     );
-  if (n.status === "carried")
-    out.push("- _Not listed in photo, carried forward, sold 0_");
+  if (n.status === "carried") out.push("- _Not listed in photo, assumed 0_");
   if (n.status === "sold" && n.bottomFromPrevious)
     out.push("- _Bottom not written, previous Top used_");
   if (n.status === "error") out.push("- _⚠️ Reading needs correction_");
@@ -192,7 +192,7 @@ export function combinedFormat(
     ...dipLines(draft, r),
     "",
     `Total sales - *${fmt(r.totalSales)}*`,
-    `Till - *${tillText(draft, r)}*`,
+    `Till - *${fmt(r.till)}*${draft.tills.length > 1 ? ` _(${draft.tills.map(plain).join(" + ")})_` : ""}`,
     "",
     "Expenses:",
     ...expenseLines(draft),
@@ -228,46 +228,32 @@ export function combinedFormat(
 
   if (dips.length) {
     const known = dips.filter((d) => d.sold !== null);
+    const list = (value: (d: (typeof dips)[number]) => string) =>
+      dips.map((d) => `${title(d.fuel)} *${value(d)}*`).join(", ");
     lines.push(
       "",
       "_DEEPSTICK VERIFICATION_",
-      "",
-      `Previous - ${prevKey ? `${shortShift(prevKey)} Closing` : "not recorded"}:`,
-      ...dips.map(
-        (d) =>
-          `- ${title(d.fuel)} - *${d.previous === null ? "not recorded" : plain(d.previous)}*`,
-      ),
+      `- Previous ${shortShift(prevKey ?? shiftBefore(r.key))}: ${list((d) => (d.previous === null ? "not recorded" : plain(d.previous)))}`,
     );
     if (dips.some((d) => d.delivered > 0))
       lines.push(
-        "",
-        "Delivered this shift:",
-        ...dips
+        `- Delivered: ${dips
           .filter((d) => d.delivered > 0)
-          .map((d) => `- ${title(d.fuel)} - *+${plain(d.delivered)}*`),
+          .map((d) => `${title(d.fuel)} *+${plain(d.delivered)}*`)
+          .join(", ")}`,
       );
     lines.push(
-      "",
-      `Current - ${shortShift(r.key)} Closing:`,
-      ...dips.map(
-        (d) =>
-          `- ${title(d.fuel)} - *${d.closing === null ? "not taken" : plain(d.closing)}*`,
-      ),
+      `- Current ${shortShift(r.key)}: ${list((d) => (d.closing === null ? "not taken" : plain(d.closing)))}`,
     );
     if (known.length)
       lines.push(
-        "",
-        "_Dipstick Litres Sold:_",
-        ...known.map(
-          (d) =>
-            `- _${title(d.fuel)} - ${plain(d.previous!)}${d.delivered ? ` + ${plain(d.delivered)}` : ""} - ${plain(d.closing!)} = *${fmt(d.sold!)}*_`,
-        ),
-        "",
-        "Counter Check - Pump vs Dipstick",
-        ...known.map(
-          (d) =>
-            `- _${title(d.fuel)} - Pump ${fmt(d.pump)} - Dip ${fmt(d.sold!)} = *${signed(d.variance!)} ${Math.abs(d.variance!) <= 5 ? "✅" : "⚠️"}*_`,
-        ),
+        `- _Dipstick Sold: ${known.map((d) => `${title(d.fuel)} *${fmt(d.sold!)} L*`).join(", ")}_`,
+        `- _Pump vs Dip: ${known
+          .map(
+            (d) =>
+              `${title(d.fuel)} ${fmt(d.pump)} - ${fmt(d.sold!)} = *${signed(d.variance!)} ${Math.abs(d.variance!) <= 5 ? "✅" : "⚠️"}*`,
+          )
+          .join(", ")}_`,
       );
   }
 
@@ -282,7 +268,7 @@ export function combinedFormat(
       "",
       "---",
       "",
-      ...monthlyUpdate(
+      ...monthlyTable(
         monthReport(opts.history, r.key.slice(0, 7), r.key),
         r.key,
       ),
@@ -296,23 +282,34 @@ export function combinedFormat(
   return lines.join("\n");
 }
 
-function monthlyUpdate(m: MonthReport, key: string): string[] {
-  const row = m.rows.find((x) => x.key === key);
+/** The month so far, as it closes the Combined Format. */
+function monthlyTable(m: MonthReport, key: string): string[] {
   const t = m.total;
+  const other = t.otherKsh > 0;
+  const next = nextShift(key);
+  const row = (name: string, x: MonthReport["total"], b = "") =>
+    [
+      name,
+      fmt(x.petrolKsh),
+      fmt(x.dieselKsh),
+      ...(other ? [fmt(x.otherKsh)] : []),
+      fmt(x.ksh),
+      fmt(x.petrolL),
+      fmt(x.dieselL),
+    ]
+      .map((c) => `${b}${c}${b}`)
+      .join(" | ");
+  const { d, shift } = parts(key);
+  const name = monthName(m.month).split(" ")[0];
   return [
-    `*${monthName(m.month)} Monthly Update, 01 to ${rowShift(key)}*`,
-    ...(row
-      ? [
-          `- _${rowShift(key)}: Petrol ${fmt(row.petrolKsh)}, Diesel ${fmt(row.dieselKsh)}, Total ${fmt(row.ksh)}, Petrol ${fmt(row.petrolL)} L, Diesel ${fmt(row.dieselL)} L_`,
-        ]
-      : []),
-    `- _Petrol Total: *${fmt(t.petrolKsh)} Ksh - ${fmt(t.petrolL)} L*_`,
-    `- _Diesel Total: *${fmt(t.dieselKsh)} Ksh - ${fmt(t.dieselL)} L*_`,
-    ...(t.otherKsh
-      ? [`- _Other fuels: *${fmt(t.otherKsh)} Ksh - ${fmt(t.otherL)} L*_`]
-      : []),
-    `- _Grand Total: *${fmt(t.ksh)} Ksh - ${fmt(t.petrolL + t.dieselL + t.otherL)} L*_`,
-    `- _Missing shifts in record: ${m.missing.length ? listShifts(m.missing) : "none"}_`,
+    `*${monthName(m.month)} — Monthly Fuel Sales Report*`,
+    `_01 to ${String(d).padStart(2, "0")} ${name} ${shift}, ${name} only_`,
+    `Shift | Petrol Ksh | Diesel Ksh | ${other ? "Other Ksh | " : ""}Total Ksh | Petrol L | Diesel L`,
+    ...m.rows.map((r) => row(rowShift(r.key), r)),
+    row(`Total 01-${rowShift(key)}`, t, "*"),
+    `- *Grand Total: ${fmt(t.ksh)} Ksh - ${fmt(t.petrolL + t.dieselL + t.otherL)} L*`,
+    `- *Missing shifts up to ${rowShift(key)}: ${m.missing.length ? listShifts(m.missing) : "None"}*`,
+    ...(next.startsWith(m.month) ? [`- *Pending: ${rowShift(next)}*`] : []),
   ];
 }
 

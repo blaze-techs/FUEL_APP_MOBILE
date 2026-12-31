@@ -71,7 +71,10 @@ export interface NozzleLine extends Nozzle {
   /** Litres pumped as a test and poured back into the tank. */
   testL: number;
   uncertain: string[];
+  /** Figures whose first digits were off the photo, as they were read. */
+  completed?: Partial<Record<ReadingField, number>>;
 }
+type ReadingField = "topKsh" | "topL" | "bottomKsh" | "bottomL";
 
 export interface DraftExpense {
   name: string;
@@ -90,7 +93,8 @@ export interface ShiftDraft {
   tills: number[];
   cash: Num;
   expenses: DraftExpense[];
-  dips: Record<string, { closing: Num; delivered: number }>;
+  /** `opening` is typed only when no earlier shift has a dipstick. */
+  dips: Record<string, { closing: Num; delivered: number; opening?: Num }>;
 }
 
 export const r2 = (n: number): number =>
@@ -142,6 +146,13 @@ export function nextShift(key: string): string {
   if (/day/i.test(shift)) return `${date}_Night`;
   const [y, m, d] = date.split("-").map(Number);
   return `${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}_Day`;
+}
+
+export function shiftBefore(key: string): string {
+  const [date, shift] = key.split("_");
+  if (/night/i.test(shift)) return `${date}_Day`;
+  const [y, m, d] = date.split("-").map(Number);
+  return `${new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)}_Night`;
 }
 
 /** Shifts between `from` and `to` that were never saved. */
@@ -282,21 +293,89 @@ export const readFuel = fuelOf;
  */
 const NEAR = 0.005;
 
-function distance(block: ReadBlock, n: Nozzle): number {
-  const away = (read: Num, last: Num) =>
-    has(read) && has(last) && last > 0 ? Math.abs(read - last) / last : 9;
-  const ksh = away(block.bottomKsh ?? block.topKsh, n.lastKsh);
-  const litres = away(block.bottomL ?? block.topL, n.lastL);
-  // One misread digit in either counter must not lose the nozzle.
-  return Math.min(ksh, litres);
+const away = (read: Num, last: Num) =>
+  has(read) && has(last) && last > 0 ? Math.abs(read - last) / last : 9;
+
+/**
+ * A page is often photographed with its edge cut off: 133,069,700.40 is read
+ * as 33,069,700.40, and 60,204,110.25 as 204,110.25. The last reading of the
+ * same nozzle says which digits are missing, up to three of them.
+ */
+export function completeReading(read: Num, last: Num): Num {
+  if (!has(read) || !has(last) || away(read, last) <= NEAR || read >= last)
+    return read;
+  const size = String(Math.trunc(last)).length;
+  for (let d = size - 1; d >= Math.max(3, size - 3); d--) {
+    const unit = 10 ** d;
+    if (read >= unit) break;
+    const base = Math.floor(last / unit) * unit;
+    for (const full of [base + read, base + unit + read])
+      // Meters only go up, so the full reading is never below the last one.
+      if (full >= last - 0.05 && away(full, last) <= NEAR) return r2(full);
+  }
+  return read;
+}
+
+/** How well a block fits a nozzle, and the block the right way round for it. */
+function fit(raw: ReadBlock, n: Nozzle): { d: number; block: ReadBlock } {
+  const turned: ReadBlock = {
+    ...raw,
+    topKsh: raw.topL,
+    topL: raw.topKsh,
+    bottomKsh: raw.bottomL,
+    bottomL: raw.bottomKsh,
+  };
+  let best = { d: 9, block: raw };
+  for (const block of [raw, turned]) {
+    const ksh = block.bottomKsh ?? block.topKsh;
+    const litres = block.bottomL ?? block.topL;
+    // One misread digit in either counter must not lose the nozzle.
+    let d = Math.min(away(ksh, n.lastKsh), away(litres, n.lastL));
+    // Both counters cut off: only an exact previous Top is proof enough.
+    if (
+      d > NEAR &&
+      has(n.lastKsh) &&
+      has(n.lastL) &&
+      Math.abs((completeReading(ksh, n.lastKsh) ?? 0) - n.lastKsh) <= 0.05 &&
+      Math.abs((completeReading(litres, n.lastL) ?? 0) - n.lastL) <= 0.05
+    )
+      d = NEAR / 10;
+    if (d < best.d) best = { d, block };
+  }
+  return best;
+}
+
+/** Fill in the digits the photo cut off, and remember what was read. */
+function completeBlock(
+  b: ReadBlock,
+  n: Nozzle,
+): { block: ReadBlock; completed: NozzleLine["completed"] } {
+  const block = { ...b };
+  const completed: NonNullable<NozzleLine["completed"]> = {};
+  for (const [f, last] of [
+    ["topKsh", n.lastKsh],
+    ["topL", n.lastL],
+    ["bottomKsh", n.lastKsh],
+    ["bottomL", n.lastL],
+  ] as const) {
+    const full = completeReading(b[f], last);
+    if (full === b[f]) continue;
+    completed[f] = b[f]!;
+    block[f] = full;
+  }
+  block.uncertain = (b.uncertain || []).filter((f) => !(f in completed));
+  return {
+    block,
+    completed: Object.keys(completed).length ? completed : undefined,
+  };
 }
 
 /** Bigger is closing; shillings are always more than litres. */
-export function tidyBlock(raw: ReadBlock): ReadBlock {
+export function tidyBlock(raw: ReadBlock, turn = true): ReadBlock {
   const b = { ...raw };
-  if (has(b.topKsh) && has(b.topL) && b.topKsh < b.topL)
+  if (turn && has(b.topKsh) && has(b.topL) && b.topKsh < b.topL)
     [b.topKsh, b.topL] = [b.topL, b.topKsh];
-  if (has(b.bottomKsh) && has(b.bottomL) && b.bottomKsh < b.bottomL)
+  if (turn && has(b.bottomKsh) && has(b.bottomL) && b.bottomKsh < b.bottomL)
     [b.bottomKsh, b.bottomL] = [b.bottomL, b.bottomKsh];
   // A single reading is a Top.
   if (!has(b.topKsh) && !has(b.topL)) {
@@ -361,11 +440,11 @@ export function placeBlocks(
   const unplaced: ReadBlock[] = [];
   const conflicts: string[] = [];
 
-  const matchOf = (b: ReadBlock): Nozzle | null => {
+  const matchOf = (b: ReadBlock): { n: Nozzle; block: ReadBlock } | null => {
     const no = nozzleNumber(b.number);
     const fuel = fuelOf(b.fuel) ?? fuelOf(b.number);
     const byNear = nozzles
-      .map((n) => ({ n, d: distance(b, n) }))
+      .map((n) => ({ n, ...fit(b, n) }))
       .sort((x, y) => x.d - y.d);
     const best = byNear[0];
     // The meters decide first: a label can be misread, two totalizers with
@@ -375,24 +454,26 @@ export function placeBlocks(
       best.d <= NEAR &&
       (byNear.length < 2 || byNear[1].d > best.d * 4 || byNear[1].d > NEAR)
     )
-      return best.n;
+      return best;
     // A nozzle with no earlier reading can only be known by its number.
     const named = nozzles.find(
       (n) => n.no === no && (!fuel || n.fuel === fuel) && !has(n.lastKsh),
     );
-    return named || null;
+    return named ? { n: named, block: tidyBlock(b) } : null;
   };
 
   for (const raw of blocks) {
-    const b = tidyBlock(raw);
-    if (!has(b.topKsh) && !has(b.topL)) continue;
-    const n = matchOf(b);
-    if (!n) {
-      unplaced.push(b);
+    if (FIELDS.slice(0, 4).every((f) => !has(raw[f]))) continue;
+    const match = matchOf(raw);
+    if (!match) {
+      unplaced.push(tidyBlock(raw));
       continue;
     }
+    const { n } = match;
+    const { block, completed } = completeBlock(match.block, n);
+    const b = tidyBlock(block, false);
     if (!taken.has(n.id)) {
-      lines.set(n.id, setBlock(lines.get(n.id)!, b));
+      lines.set(n.id, { ...setBlock(lines.get(n.id)!, b), completed });
       taken.add(n.id);
       continue;
     }
@@ -507,7 +588,7 @@ export function mergeRead(
   const nozzles = now.nozzles.map((n) => {
     const r = read.nozzles.find((x) => x.id === n.id);
     if (!r) return n;
-    const out = { ...n };
+    const out = { ...n, completed: n.completed ?? r.completed };
     for (const f of FIELDS) {
       if (n[f] === null && r[f] !== null && r.uncertain.includes(f))
         out.uncertain = [...out.uncertain, f];
@@ -532,6 +613,7 @@ export function mergeRead(
   for (const [fuel, d] of Object.entries(read.dips)) {
     const mine = dips[fuel] ?? { closing: null, delivered: 0 };
     dips[fuel] = {
+      ...mine,
       closing: keep(`${title(fuel)} dipstick`, mine.closing, d.closing),
       delivered: mine.delivered || d.delivered,
     };
@@ -771,6 +853,23 @@ function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
     };
   }
 
+  const cut = Object.entries(line.completed || {}).filter(
+    ([f, was]) =>
+      line[f as ReadingField] ===
+      completeReading(was, /L$/.test(f) ? line.lastL : line.lastKsh),
+  );
+  if (cut.length)
+    flag(
+      "info",
+      `the start of ${cut
+        .map(
+          ([f, was]) => `${fmt(was!)} (now ${fmt(line[f as ReadingField]!)})`,
+        )
+        .join(
+          " and ",
+        )} was cut off in the photo. It was completed from the last shift.`,
+    );
+
   const movedKsh = r2(topKsh - bottomKsh);
   const movedL = r2(topL - bottomL);
   const out = {
@@ -971,7 +1070,7 @@ export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
   const dips: FuelDip[] = Object.entries(draft.dips)
     .filter(([fuel, d]) => has(d.closing) || byFuel[fuel] || prev[fuel])
     .map(([fuel, d]) => {
-      const previous = prev[fuel]?.litres ?? null;
+      const previous = prev[fuel]?.litres ?? d.opening ?? null;
       const sold =
         has(d.closing) && previous !== null
           ? r2(previous + (d.delivered || 0) - d.closing)
@@ -1434,13 +1533,13 @@ export function draftFromRecord(
     shift: entry.shift,
     nozzles: [...known.values()].sort((a, b) => a.no - b.no),
     unplaced: [],
-    totalSales: null,
+    totalSales: num(entry.writtenTotal),
     tills: entry.tillBreakdown?.length
       ? entry.tillBreakdown
       : entry.tillPayment
         ? [Number(entry.tillPayment)]
         : [],
-    cash: null,
+    cash: num(entry.cashCounted),
     expenses: (entry.expenses || []).map((e: any) => ({
       name: e.desc || e.name || "Expense",
       amount: num(e.amount),

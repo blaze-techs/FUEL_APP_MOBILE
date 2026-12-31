@@ -17446,3 +17446,5 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **`openShift()`** in FuelContext loads a saved shift; it used to keep the previous shift's pumps on screen, and Save wrote them over it.
 - **This repository is public.** Chat exports and notebook photos contain staff names, pay and real sales. Use invented names and figures in tests, commits and pull requests.
 - **Photo reader backups**: `_lib/vision-fallback.ts` reads the same page with OpenRouter, Anthropic, OpenAI or Qwen when Gemini has no key or fails. Error text lists the service and HTTP status, never a key.
+- **Cut-off photos**: pages are often photographed with the left edge missing. `completeReading()` restores up to three leading digits from the nozzle's last reading, and only after the nozzle was matched. It is always shown to the operator.
+- **Manual Entry** has "Total sales on the page" and "Cash counted" (`writtenTotal`, `cashCounted` on the record), so it gives the same Combined Format as a photo.
