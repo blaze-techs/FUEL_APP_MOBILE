@@ -74,6 +74,7 @@ import { lazy, Suspense } from "react";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import { foldRepeats } from "@/react-app/lib/stock-repeats";
 
 const EnhancedInventoryManagement = lazy(() =>
   import("@/react-app/features/inventory-pro/EnhancedInventory").then((m) => ({
@@ -867,7 +868,7 @@ const HistoryTable = () => {
         undefined,
         100,
       );
-      setTransactions(data);
+      setTransactions(foldRepeats(data));
       setLoading(false);
     };
     loadTransactions();
@@ -944,6 +945,14 @@ const HistoryTable = () => {
               </td>
               <td className="px-4 py-3 text-sm text-gray-500 dark:text-gray-400 max-w-xs truncate">
                 {tx.notes || "-"}
+                {tx.repeats > 1 && (
+                  <span
+                    className="ml-2 text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                    title="An earlier fault saved this change more than once. It is counted once here. The stock level itself was not affected."
+                  >
+                    saved {tx.repeats} times, counted once
+                  </span>
+                )}
               </td>
             </tr>
           ))}

@@ -21,6 +21,42 @@ export async function createCloudBackup(): Promise<CloudBackup> {
   };
 }
 
+/** When the last full backup was downloaded, on any device. */
+export const LAST_BACKUP_KEY = "last_backup";
+export const BACKUP_DUE_DAYS = 30;
+
+export interface LastBackup {
+  at: string;
+  records: number;
+}
+
+/** Whole days since the last backup, or null when there has never been one. */
+export function daysSinceBackup(
+  last: Partial<LastBackup> | null | undefined,
+  now = Date.now(),
+): number | null {
+  const at = new Date(last?.at || "").getTime();
+  return Number.isNaN(at) ? null : Math.max(0, Math.floor((now - at) / 864e5));
+}
+
+/** Save a full backup file. Returns the number of records; 0 saves nothing. */
+export async function downloadCloudBackup(filename: string): Promise<number> {
+  const backup = await createCloudBackup();
+  if (backup.keyCount === 0) return 0;
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }),
+  );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+  const last: LastBackup = { at: backup.exportedAt, records: backup.keyCount };
+  // The file is already saved; failing to note the date must not hide that.
+  await cloudStorageService.set(LAST_BACKUP_KEY, last).catch(() => {});
+  return backup.keyCount;
+}
+
 /**
  * The cloud records in a backup file, or null when it is another kind of file.
  * Covers every format the app has written.

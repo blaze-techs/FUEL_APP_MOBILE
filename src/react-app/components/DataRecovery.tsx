@@ -12,7 +12,7 @@ import EnhancedButton from "./EnhancedButton";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
-  createCloudBackup,
+  downloadCloudBackup,
   readCloudBackup,
   restoreCloudBackup,
 } from "@/react-app/lib/cloud-backup";
@@ -33,19 +33,11 @@ export default function DataRecovery({ onRestore }: DataRecoveryProps) {
       // The source of truth is the cloud app_kv store (all per-component keys
       // + the FuelContext compact blob). Exporting it makes the local backup
       // identical to the cloud one — no dead legacy localStorage keys.
-      const data = await createCloudBackup();
-      const blob = new Blob([JSON.stringify(data, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      const count = await downloadCloudBackup(filename);
+      if (count === 0) throw new Error("Nothing to back up");
 
       setStatus("success");
-      setMessage(`${label} (${data.keyCount} records)`);
+      setMessage(`${label} (${count} records)`);
       setTimeout(() => setStatus("idle"), 3000);
     } catch {
       setStatus("error");

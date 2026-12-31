@@ -38,3 +38,20 @@ export function previousShiftKey(date: string, shift: string): string {
   );
   return `${prev.toISOString().slice(0, 10)}_Night`;
 }
+
+/**
+ * The shift a sale belongs to. Day runs 06:00-14:00 and Night from 14:00 to
+ * 06:00, so a sale after midnight belongs to the PREVIOUS date's night shift:
+ * the one whose pump meters are read at the end of it.
+ */
+export function shiftForTime(at: Date): {
+  date: string;
+  shift: "Day" | "Night";
+} {
+  const hour = at.getHours();
+  if (hour >= 6)
+    return { date: localDateISO(at), shift: hour < 14 ? "Day" : "Night" };
+  const before = new Date(at);
+  before.setDate(before.getDate() - 1);
+  return { date: localDateISO(before), shift: "Night" };
+}

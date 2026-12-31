@@ -86,6 +86,9 @@ import {
 } from "@/react-app/lib/fuel-cost";
 import { isSpentExpense } from "@/react-app/lib/record-fields";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useShopSales } from "@/react-app/hooks/useShopSales";
+import { sumShopSales } from "@/react-app/lib/shop-sales";
+import BackupStatus from "@/react-app/components/BackupStatus";
 
 ChartJS.register(
   CategoryScale,
@@ -495,8 +498,20 @@ export default function Dashboard() {
   const { data: trackedExpenses } = useCloudKV<
     { amount?: number; category?: string; status?: string }[]
   >("expenses_data", currentStation?.id, []);
+  // The dashboard covers everything on record, so shop sales do too.
+  const today = todayLocalISO();
+  const firstDay = useMemo(
+    () =>
+      Object.keys(state.salesHistory)
+        .map((k) => k.slice(0, 10))
+        .filter((d) => /^20\d\d-\d\d-\d\d$/.test(d))
+        .sort()[0] || `${today.slice(0, 4)}-01-01`,
+    [state.salesHistory, today],
+  );
+  const shop = useShopSales(currentStation?.id, firstDay, today);
   const {
     totalRevenue,
+    shopTotals,
     netProfit,
     totalFuelSold,
     totalDebt,
@@ -531,18 +546,23 @@ export default function Dashboard() {
       if (isSpentExpense(e) && isOperatingExpense(e, costs))
         expenses += Number(e.amount) || 0;
 
-    profit = revenue - costs.cost - expenses;
+    const shopTotals = sumShopSales(shop.sales);
+    revenue += shopTotals.amount;
+    profit = revenue - costs.cost - shopTotals.cost - expenses;
     const debt = state.deliveryData.totals.balanceDue;
 
     // Get today's sales
-    const today = todayLocalISO();
     // Both shifts: `find` stopped at the first, dropping the other from "today".
     const tSales = Object.entries(state.salesHistory)
       .filter(([k]) => k.startsWith(today))
-      .reduce((s, [, e]) => s + shiftTotals(e).amount, 0);
+      .reduce(
+        (s, [, e]) => s + shiftTotals(e).amount,
+        sumShopSales(shop.sales.filter((x) => x.date === today)).amount,
+      );
 
     return {
       totalRevenue: revenue,
+      shopTotals,
       netProfit: profit,
       totalFuelSold: fuel,
       totalDebt: debt,
@@ -556,6 +576,8 @@ export default function Dashboard() {
     state.offloadingRecords,
     fuelTypeApi.activeFuelTypes,
     trackedExpenses,
+    shop.sales,
+    today,
   ]);
 
   // Financial KPIs render authoritative values immediately. Counting animations
@@ -1129,6 +1151,7 @@ export default function Dashboard() {
       </div>
 
       <OperationsIntegrityPanel />
+      <BackupStatus onlyWhenDue />
 
       {/* KPI Cards — calm financial-grade cards (reference rule 5):
           dark surface, white values, small colored icon chip + trend badge.
@@ -1153,6 +1176,12 @@ export default function Dashboard() {
             {currencySymbol} {formatNumber(displayedRevenue, 0)}
           </div>
           <div className="fp-kpi-label">Total Revenue</div>
+          {shopTotals.amount > 0 && (
+            <div className="fp-kpi-foot">
+              includes {currencySymbol} {formatNumber(shopTotals.amount, 0)}{" "}
+              shop sales
+            </div>
+          )}
           <div className="fp-kpi-foot">
             {todaySales > 0
               ? `${currencySymbol} ${formatNumber(todaySales)} today`
@@ -1184,9 +1213,11 @@ export default function Dashboard() {
           <div className="fp-kpi-foot">
             {fuelCost.uncostedLitres > 0
               ? "Overstated: add fuel cost prices"
-              : totalExpenses + fuelCost.cost > 0
-                ? `after ${currencySymbol} ${formatNumber(fuelCost.cost, 0)} fuel, ${currencySymbol} ${formatNumber(totalExpenses, 0)} expenses`
-                : "No expenses recorded"}
+              : shopTotals.uncosted > totalRevenue * 0.01
+                ? "Overstated: add shop cost prices"
+                : totalExpenses + fuelCost.cost > 0
+                  ? `after ${currencySymbol} ${formatNumber(fuelCost.cost, 0)} fuel, ${currencySymbol} ${formatNumber(totalExpenses, 0)} expenses`
+                  : "No expenses recorded"}
           </div>
         </div>
 
