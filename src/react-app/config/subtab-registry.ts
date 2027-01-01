@@ -245,8 +245,16 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "analytics",
     kind: "subtabbar",
     subTabs: [
-      { id: "analytics", label: "Analytics" },
-      { id: "enhanced", label: "Enhanced Dashboard" },
+      {
+        id: "analytics",
+        label: "How it went",
+        keywords: "analytics trend growth best day weekday",
+      },
+      {
+        id: "outlook",
+        label: "The next days",
+        keywords: "forecast prediction enhanced dashboard",
+      },
     ],
   },
   {
