@@ -730,7 +730,10 @@ Everything runs securely on your own data — sends use only the gateways YOU co
           q.includes(t.name?.toLowerCase() || "~~~") ||
           q.includes(t.id.toLowerCase()),
       );
-      const subHits = searchSubTabs(q, 5);
+      // Whole tabs are listed above, by their names.
+      const subHits = searchSubTabs(q, 8)
+        .filter((e) => e.subId)
+        .slice(0, 5);
       const actHits = (SITE_ACTIONS || [])
         .filter((a: QuickActionEntry) =>
           `${a.label} ${a.description} ${a.keywords || ""}`

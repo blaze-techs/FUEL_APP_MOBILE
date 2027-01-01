@@ -47,7 +47,7 @@ host tab.
 | `terminal` | `TerminalSessions.tsx` | single (opens/closes sessions) | DB `terminal_sessions` (table), `shift_handovers`, `gift_vouchers`, `discount_approvals` |
 | `automation` | `AutomationPanel.tsx` | rules / reorders / log | `automation_rules`, `automation_runs`, `automation_prefs`, `auto_reorders` |
 | `settings` | `GeneralSettings.tsx` | company / finance / documents / alerts / security / appearance / tabs / about | compact blob (`companyData`, tabs), `stations` (table), `documents_config`, `alert_prefs`, user preferences |
-| `webstudio` | `WebStudio.tsx` | mini / blog / pictures / team / reviews / questions / jobs | `web_studio_content`, `mini_site_config`, `mini-site/<slug>/site.json` (file) |
+| `webstudio` | `WebStudio.tsx` | mini / blog / videos / offers / pictures / team / reviews / questions / jobs | `web_studio_content`, `mini_site_config`, `mini-site/<slug>/site.json` (file) |
 | `agreements` | `AgreementsPanel.tsx` | single | `agreements` |
 | `subscription` | `SubscriptionPanel.tsx` | single | `app_subscription`, `app_subscription_payments` (only the server writes them) |
 

@@ -17588,3 +17588,31 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   device. Payroll rates are in `lib/kenya-payroll.ts` with the day they were checked.
 - **Known hole**: the database rule `station_members_self_update` lets a member change
   their own role. It needs a migration in Supabase; the app cannot close it.
+
+## 2027-01-01 (3): Thick PDFs, one logo, top bar, customer pages, Web Studio
+
+- **Thick or scanned PDFs** go through `lib/bundle-pdf.ts`: printed pages are read as
+  text, scans are sent as small JPEG pages, six at a time, and without the AI reader the
+  first twelve are read on the device. `whyNot(file)` says why a file cannot be read. A
+  permit that is the same paper for a later time renews the saved one (`renewedBy`).
+- **The logo on documents** comes from `lib/document-logo.ts` only: plain background
+  taken out, edges trimmed, never stretched (`placeLogo`, `logoHtml`, `useDocumentLogo`).
+  Do not call `addImage` with a logo yourself.
+- **Receipts** are tax invoices only when KRA answered (`fiscal`). Never print a made-up
+  signature, control unit number or PIN. `lib/pos-receipt.ts` has the sums.
+- **The top bar**: menus use `header/HeaderMenu.tsx`. Search is `lib/site-search.ts` over
+  pages, parts, actions and own records, and shows nothing of tabs a person may not open.
+  Open it with the event `fuelpro:search`. Read and hidden notifications are in
+  `alert_marks`, per person, until the alert gets worse.
+- **The station's page** (`hooks/useStationPage.ts`): name, contacts, address, logo, prices
+  and promotions come from the station each time (`stationFacts`), not from copies in
+  `mini_site_config`; only details listed in `own` differ. Hours show only after the
+  owner set them (`hoursSet`). `usePageInStep` brings facts online by itself, drafts wait
+  for the button. `liveSlug` is the address that is online; an old one gets `movedTo`.
+- **Do not save on every key.** Web Studio wrote twice for each letter and the waiting
+  writes made the whole app slow. Use the `update` of `useStationPage`, or a draft with a
+  pause before saving.
+- **Videos** are links (`lib/promo-video.ts` knows which play) or files up to 40 MB beside
+  the page. Nothing loads before a visitor taps.
+- **Customer account pages** are made by `hooks/useCustomerPortal.ts`; `usePortalInStep`
+  writes them again after the books change, at most every two minutes.

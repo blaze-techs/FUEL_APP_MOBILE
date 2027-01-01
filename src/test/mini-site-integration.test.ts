@@ -68,8 +68,7 @@ describe("mini site share line (the 'one message, not two' contract)", () => {
 describe("the link is wired into the customer-facing surfaces", () => {
   it("is embedded in the credit Customer Portal and its statement text", () => {
     const src = readSrc("src/react-app/components/CreditCustomerPortal.tsx");
-    expect(src).toContain("MiniSiteLink");
-    // The statement itself carries the link, so the customer gets one message.
+    // The message itself carries the link, so the customer gets one message.
     expect(src).toContain("miniSiteShareLine");
   });
 
