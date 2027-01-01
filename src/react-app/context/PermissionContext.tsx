@@ -157,6 +157,7 @@ export const TAB_PERMISSION_MAP: Record<string, keyof PermissionConfig> = {
   livetransaction: "canViewLiveTransactions",
   offloading: "canViewInventory",
   delivery: "canViewInventory",
+  generator: "canViewInventory",
   invoice: "canViewSales",
   credit: "canViewCredit",
   debt: "canViewDebt",
@@ -254,6 +255,7 @@ export const DEFAULT_ROLE_TABS: Record<UserRole, string[]> = {
     "inventory",
     "livetransaction",
     "offloading",
+    "generator",
     "delivery",
     "invoice",
     "credit",
@@ -287,6 +289,7 @@ export const DEFAULT_ROLE_TABS: Record<UserRole, string[]> = {
     "inventory",
     "livetransaction",
     "offloading",
+    "generator",
     "delivery",
     "invoice",
     "credit",
@@ -319,6 +322,7 @@ export const DEFAULT_ROLE_TABS: Record<UserRole, string[]> = {
     "inventory",
     "livetransaction",
     "offloading",
+    "generator",
     "delivery",
     "debt",
     "mpesa",
@@ -1118,10 +1122,6 @@ export function PermissionProvider({
 
   // Echo guard: skip applying a remote update that we just wrote locally, to
   // avoid an unnecessary setState/refetch loop on the same device.
-  const skipTeamRemoteRef = useRef(false);
-  const skipInvitesRemoteRef = useRef(false);
-  const skipGrantsRemoteRef = useRef(false);
-  const skipCustomRolesRemoteRef = useRef(false);
 
   // Cloud-load completion guard: prevents the cloud-save effects from writing
   // the default/empty in-memory state to app_kv BEFORE the initial cloud load
@@ -1246,10 +1246,6 @@ export function PermissionProvider({
         TEAM_CLOUD_KEY,
         undefined,
         (val) => {
-          if (skipTeamRemoteRef.current) {
-            skipTeamRemoteRef.current = false;
-            return;
-          }
           if (!cloudLoadCompleteRef.current) return;
           if (Array.isArray(val)) setTeam(normalizeTeamMembers(val));
         },
@@ -1258,10 +1254,6 @@ export function PermissionProvider({
         INVITES_CLOUD_KEY,
         undefined,
         (val) => {
-          if (skipInvitesRemoteRef.current) {
-            skipInvitesRemoteRef.current = false;
-            return;
-          }
           if (Array.isArray(val)) setInvites(normalizeInvites(val));
         },
       ),
@@ -1269,10 +1261,6 @@ export function PermissionProvider({
         GRANTS_CLOUD_KEY,
         undefined,
         (val) => {
-          if (skipGrantsRemoteRef.current) {
-            skipGrantsRemoteRef.current = false;
-            return;
-          }
           const n = normalizeGrants(val);
           if (n) setRoleTabGrantsState(n);
         },
@@ -1281,10 +1269,6 @@ export function PermissionProvider({
         CUSTOM_ROLES_CLOUD_KEY,
         undefined,
         (val) => {
-          if (skipCustomRolesRemoteRef.current) {
-            skipCustomRolesRemoteRef.current = false;
-            return;
-          }
           if (Array.isArray(val)) setCustomRoles(normalizeCustomRoles(val));
         },
       ),
@@ -1591,7 +1575,6 @@ export function PermissionProvider({
 
   const setRoleTabGrants = useCallback((grants: RoleTabGrants) => {
     localModifiedRef.current = true;
-    skipGrantsRemoteRef.current = true;
     setRoleTabGrantsState(grants);
   }, []);
 
@@ -1609,7 +1592,6 @@ export function PermissionProvider({
         if (!canAccessTab(tabId)) return; // can't grant access you don't have
       }
       localModifiedRef.current = true;
-      skipGrantsRemoteRef.current = true;
       setRoleTabGrantsState((prev) => ({
         ...prev,
         [targetRole]: [...new Set([...(prev[targetRole] || []), tabId])],
@@ -1627,7 +1609,6 @@ export function PermissionProvider({
         if (!outranks(targetRole)) return;
       }
       localModifiedRef.current = true;
-      skipGrantsRemoteRef.current = true;
       setRoleTabGrantsState((prev) => ({
         ...prev,
         [targetRole]: (prev[targetRole] || []).filter((t) => t !== tabId),
@@ -1646,7 +1627,6 @@ export function PermissionProvider({
       // Custom role: update its permissions object directly.
       const cr = customRoles.find((c) => c.name === targetRole);
       if (cr) {
-        skipCustomRolesRemoteRef.current = true;
         localModifiedRef.current = true;
         setCustomRoles((prev) =>
           prev.map((c) =>
@@ -1660,7 +1640,6 @@ export function PermissionProvider({
       // Base role: store an override in the grants cloud key under a reserved
       // "__perm_overrides__" sub-object. We keep the base ROLE_PERMISSIONS
       // immutable; overrides are merged at resolvePermissions time.
-      skipGrantsRemoteRef.current = true;
       localModifiedRef.current = true;
       setRoleTabGrantsState((prev) => {
         const overrides = (prev.__perm_overrides__ as unknown as Record<
@@ -1809,7 +1788,6 @@ export function PermissionProvider({
         permissionsSnapshot: options?.permissionsSnapshot,
         tabGrants: options?.tabGrants,
       };
-      skipInvitesRemoteRef.current = true;
       localModifiedRef.current = true;
       setInvites((prev) => [...prev, invite]);
       return invite;
@@ -1848,8 +1826,6 @@ export function PermissionProvider({
         stationId: invite.stationId,
       };
 
-      skipTeamRemoteRef.current = true;
-      skipInvitesRemoteRef.current = true;
       localModifiedRef.current = true;
       setTeam((prev) => [...prev, member]);
       setInvites((prev) =>
@@ -1933,7 +1909,6 @@ export function PermissionProvider({
         stationId: payload.stationId,
       };
 
-      skipTeamRemoteRef.current = true;
       localModifiedRef.current = true;
       if (existingMember) {
         // Update existing member (idempotent re-acceptance).
@@ -1988,11 +1963,9 @@ export function PermissionProvider({
         createdAt: new Date().toISOString(),
         createdBy: user?.id || "",
       };
-      skipCustomRolesRemoteRef.current = true;
       localModifiedRef.current = true;
       setCustomRoles((prev) => [...prev, cr]);
       // Also seed the role's tab grants in roleTabGrants so canAccessTab finds them.
-      skipGrantsRemoteRef.current = true;
       setRoleTabGrantsState((prev) => ({
         ...prev,
         [name]: [...cr.tabGrants],
@@ -2005,11 +1978,9 @@ export function PermissionProvider({
   const deleteCustomRole = useCallback(
     (slug: string) => {
       if (role !== "owner" && !hasPermission("canGrantPermissions")) return;
-      skipCustomRolesRemoteRef.current = true;
       localModifiedRef.current = true;
       setCustomRoles((prev) => prev.filter((c) => c.name !== slug));
       // Remove its grants entry too.
-      skipGrantsRemoteRef.current = true;
       setRoleTabGrantsState((prev) => {
         const next = { ...prev };
         delete next[slug];
@@ -2022,14 +1993,12 @@ export function PermissionProvider({
   const updateCustomRole = useCallback(
     (slug: string, updates: Partial<CustomRole>) => {
       if (role !== "owner" && !hasPermission("canGrantPermissions")) return;
-      skipCustomRolesRemoteRef.current = true;
       localModifiedRef.current = true;
       setCustomRoles((prev) =>
         prev.map((c) => (c.name === slug ? { ...c, ...updates } : c)),
       );
       // If tabGrants changed, mirror to roleTabGrants too.
       if (updates.tabGrants) {
-        skipGrantsRemoteRef.current = true;
         setRoleTabGrantsState((prev) => ({
           ...prev,
           [slug]: [...updates.tabGrants],
@@ -2041,13 +2010,11 @@ export function PermissionProvider({
 
   const revokeMember = useCallback((memberId: string) => {
     localModifiedRef.current = true;
-    skipTeamRemoteRef.current = true;
     setTeam((prev) => prev.filter((m) => m.id !== memberId));
   }, []);
 
   const extendAccess = useCallback((memberId: string, days: number) => {
     localModifiedRef.current = true;
-    skipTeamRemoteRef.current = true;
     setTeam((prev) =>
       prev.map((m) =>
         m.id === memberId
@@ -2062,7 +2029,6 @@ export function PermissionProvider({
 
   const assignPumps = useCallback((memberId: string, pumpIds: string[]) => {
     localModifiedRef.current = true;
-    skipTeamRemoteRef.current = true;
     setTeam((prev) =>
       prev.map((m) =>
         m.id === memberId ? { ...m, assignedPumps: pumpIds } : m,
@@ -2072,7 +2038,6 @@ export function PermissionProvider({
 
   const assignShifts = useCallback((memberId: string, shiftIds: string[]) => {
     localModifiedRef.current = true;
-    skipTeamRemoteRef.current = true;
     setTeam((prev) =>
       prev.map((m) =>
         m.id === memberId ? { ...m, assignedShifts: shiftIds } : m,

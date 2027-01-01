@@ -424,7 +424,6 @@ export default function DocumentConverter() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cloudLoadCompleteRef = useRef(false);
   const localModifiedRef = useRef(false);
-  const skipRemoteRef = useRef(false);
 
   // Persist jobs to localStorage (read-through cache)
   useEffect(() => {
@@ -436,7 +435,6 @@ export default function DocumentConverter() {
     if (cloudLoadCompleteRef.current) {
       // Only persist lightweight metadata cross-device (resultData can be large)
       const lite = jobs.slice(0, 50).map(({ resultData, ...rest }) => rest);
-      skipRemoteRef.current = true;
       cloudStorageService.set("converter_jobs", lite).catch(() => {});
     }
   }, [jobs]);
@@ -477,11 +475,7 @@ export default function DocumentConverter() {
         "converter_jobs",
         undefined,
         (cloudArr) => {
-          if (skipRemoteRef.current) {
-            skipRemoteRef.current = false;
-            return;
-          }
-          if (Array.isArray(cloudArr) && !localModifiedRef.current) {
+          if (Array.isArray(cloudArr)) {
             setJobs((prev) => {
               const byId = new Map(prev.map((j) => [j.id, j]));
               return cloudArr.map((c) => {

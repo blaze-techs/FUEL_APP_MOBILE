@@ -1,50 +1,45 @@
-/* CustomerStatement — reverse-engineered Codelab FMS "Statement Generation":
- * produce a period statement for any credit account (opening balance,
- * itemised purchases + payments from credit_transactions, closing balance),
- * exportable as CSV for emailing/printing to the customer. Reads the live
- * credit account + transactions cloud stores — no duplicate entry.
- */
-import { Download, FileText } from "lucide-react";
-import { useMemo, useState } from "react";
-import { useStations } from "@/react-app/context/StationContext";
-import { useFuel } from "@/react-app/context/FuelContext";
-import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import { getCurrencySymbol } from "@/react-app/lib/currency";
+/* A statement for one credit customer: what they took, what they paid and what
+ * they owe, for any period. */
+import { Download, FileText, MessageCircle, Printer } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import CustomerAccountLinkPanel from "@/react-app/components/CustomerAccountLinkPanel";
-import {
-  type CreditTransactionInput,
-  type InvoiceInput,
-} from "@/react-app/lib/customer-portal-service";
-import { toastSuccess } from "@/react-app/lib/toast";
-import { todayLocalISO } from "@/react-app/lib/dates";
-import { creditBalance, recordDay } from "@/react-app/lib/record-fields";
+import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCreditBook } from "@/react-app/hooks/useCreditBook";
+import { PERIODS, periodRange } from "@/react-app/hooks/useReportPeriod";
 import { buildStatement } from "@/react-app/lib/credit-statement";
+import { getCurrencySymbol } from "@/react-app/lib/currency";
+import type {
+  CreditTransactionInput,
+  InvoiceInput,
+} from "@/react-app/lib/customer-portal-service";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
+import { buildWhatsAppWebUrl } from "@/react-app/lib/payslip-delivery";
+import { recordDay } from "@/react-app/lib/record-fields";
+import { toastError } from "@/react-app/lib/toast";
+import { printHtml } from "@/react-app/lib/unified-print";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
-interface CreditAccountLike {
-  id: string;
-  customerName?: string;
-  name?: string;
-  creditLimit?: number;
-  phone?: string;
-}
+const esc = (s: string) => s.replace(/[<>&]/g, "");
 
-interface CreditTransactionLike {
-  id: string;
-  accountId: string;
-  type: "purchase" | "payment" | string;
-  amount: number;
-  description?: string;
-  date?: string;
-  createdAt?: string;
-}
-
-export default function CustomerStatement() {
+export default function CustomerStatement({
+  initialAccountId = "",
+}: {
+  initialAccountId?: string;
+}) {
   const { currentStation } = useStations();
   const { state } = useFuel();
-  const stationId = currentStation?.id;
+  const { accounts, entries, aging } = useCreditBook();
   const currency = getCurrencySymbol();
-  // The station's saved invoices, so the customer's page can list what they
-  // owe. FuelContext is already mounted app-wide, so this is not a new fetch.
+  const [accountId, setAccountId] = useState(initialAccountId);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  useEffect(() => {
+    if (initialAccountId) setAccountId(initialAccountId);
+  }, [initialAccountId]);
+
   const invoices = useMemo(
     () =>
       // Invoices are keyed by number and do not carry it themselves.
@@ -54,221 +49,302 @@ export default function CustomerStatement() {
       })),
     [state.invoices],
   );
-
-  const { data: accounts } = useCloudKV<CreditAccountLike[]>(
-    "credit_accounts",
-    stationId,
-    [],
+  const account = accounts.find((a) => a.id === accountId);
+  const s = useMemo(
+    () => (account ? buildStatement(entries, account.id, from, to) : null),
+    [account, entries, from, to],
   );
-  const { data: transactions } = useCloudKV<CreditTransactionLike[]>(
-    "credit_transactions",
-    stationId,
-    [],
-  );
+  const unlisted = (account && aging.get(account.id)?.unlisted) || 0;
+  const money = (v: number) => `${currency} ${formatNumber(v, 2)}`;
+  const station = currentStation?.name || "Fuel station";
+  const period = `${from || "the start"} to ${to || todayLocalISO()}`;
+  const line = (r: NonNullable<typeof s>["rows"][number]) => [
+    recordDay(r.date || r.createdAt),
+    r.description || (r.type === "purchase" ? "Purchase" : "Payment"),
+    r.delta > 0 ? formatNumber(r.delta, 2) : "",
+    r.delta < 0 ? formatNumber(-r.delta, 2) : "",
+    formatNumber(r.balance, 2),
+  ];
+  const head = ["Date", "Details", "Taken", "Paid", "Balance"];
 
-  const [accountId, setAccountId] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const pdf = async () => {
+    if (!account || !s) return;
+    const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([
+      import("jspdf"),
+      import("jspdf-autotable"),
+    ]);
+    const doc = new JsPDF();
+    doc.setFont("helvetica", "bold").setFontSize(15);
+    doc.text(station, 14, 16);
+    doc.setFont("helvetica", "normal").setFontSize(10);
+    doc.text(`Statement of account: ${account.customerName}`, 14, 23);
+    doc.text(`From ${period}`, 14, 29);
+    autoTable(doc, {
+      startY: 35,
+      head: [head],
+      body: [
+        ["", "Balance before", "", "", formatNumber(s.opening, 2)],
+        ...s.rows.map(line),
+      ],
+      foot: [
+        [
+          "",
+          "Total",
+          formatNumber(s.purchases, 2),
+          formatNumber(s.payments, 2),
+          formatNumber(s.closing, 2),
+        ],
+      ],
+      showFoot: "lastPage",
+      styles: { fontSize: 9 },
+      columnStyles: {
+        2: { halign: "right" },
+        3: { halign: "right" },
+        4: { halign: "right" },
+      },
+      headStyles: { fillColor: [31, 41, 55] },
+      footStyles: { fillColor: [229, 231, 235], textColor: 20 },
+    });
+    doc.save(`Statement ${account.customerName} ${todayLocalISO()}.pdf`);
+  };
 
-  const account = (accounts || []).find((a) => a.id === accountId);
-  const accountName = account
-    ? account.customerName || account.name || "Customer"
-    : "";
+  const print = () =>
+    account &&
+    s &&
+    void printHtml(
+      `<h2>${esc(station)}</h2><p>Statement of account: ${esc(account.customerName)}<br>From ${period}</p><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody><tr><td></td><td>Balance before</td><td></td><td></td><td style="text-align:right">${formatNumber(s.opening, 2)}</td></tr>${s.rows
+        .map(
+          (r) =>
+            `<tr>${line(r)
+              .map(
+                (c, i) =>
+                  `<td${i > 1 ? ' style="text-align:right"' : ""}>${esc(c)}</td>`,
+              )
+              .join("")}</tr>`,
+        )
+        .join("")}</tbody></table><p><b>Owed: ${money(s.closing)}</b></p>`,
+      { title: `Statement ${account.customerName}` },
+    ).catch((e) => toastError((e as Error).message));
 
-  const statement = useMemo(() => {
-    if (!account) return null;
-    return buildStatement(transactions || [], account.id, from, to);
-  }, [account, transactions, from, to]);
-
-  const fmt = (n: number) =>
-    `${currency}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  const exportCsv = () => {
-    if (!account || !statement) return;
-    const csv = [
-      [`Statement for ${accountName}`],
-      [`Period: ${from || "all time"} → ${to || "today"}`],
-      [],
-      ["Date", "Type", "Description", "Amount", "Running Balance"],
-      ["", "opening", "Opening balance", "", statement.opening],
-      ...statement.rows.map((r) => [
-        recordDay(r.date || r.createdAt),
-        r.type,
-        r.description || "",
-        r.delta,
-        r.balance,
-      ]),
-      [],
-      ["Purchases", "", "", statement.purchases, ""],
-      ["Payments", "", "", -statement.payments, ""],
-      ["Closing Balance", "", "", "", statement.closing],
-    ]
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `statement-${accountName.replace(/\s+/g, "-")}-${todayLocalISO()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toastSuccess("Statement exported.");
+  const whatsapp = () => {
+    if (!account || !s) return;
+    const text = [
+      `*${station}*`,
+      `Statement for ${account.customerName}, from ${period}`,
+      "",
+      `Balance before: ${money(s.opening)}`,
+      ...s.rows
+        .slice(-15)
+        .map(
+          (r) =>
+            `${recordDay(r.date || r.createdAt)} ${r.description || r.type}: ${r.delta < 0 ? "-" : ""}${money(Math.abs(r.delta))}`,
+        ),
+      ...(s.rows.length > 15 ? [`(the latest 15 of ${s.rows.length})`] : []),
+      "",
+      `*Owed: ${money(s.closing)}*`,
+    ].join("\n");
+    window.open(
+      account.phone
+        ? buildWhatsAppWebUrl(account.phone, text)
+        : `https://wa.me/?text=${encodeURIComponent(text)}`,
+      "_blank",
+      "noopener",
+    );
   };
 
   return (
-    <div className="card space-y-4 rounded border">
-      <div className="flex items-center gap-2">
-        <FileText className="w-5 h-5 text-indigo-500" />
-        <div>
-          <h4 className="font-bold text-gray-900 dark:text-white">
-            Customer Statement
-          </h4>
-          <p className="text-xs text-gray-500">
-            Period statement for any credit account. Itemised purchases/payments
-            with running balance.
-          </p>
-        </div>
+    <section className="space-y-4">
+      <div>
+        <h3 className="flex items-center gap-2 text-lg font-bold">
+          <FileText size={18} /> Customer statement
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          Everything a customer took and paid, with the balance after each line.
+        </p>
       </div>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Account</p>
+      <div className="card grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Customer">
           <select
+            className={inputClass}
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
-            className="px-2 py-1 rounded text-xs !min-h-0 h-8"
           >
-            <option value="">Select account…</option>
-            {(accounts || []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.customerName || a.name}
+            <option value="">Choose a customer</option>
+            {[...accounts]
+              .sort((a, b) => a.customerName.localeCompare(b.customerName))
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.customerName}
+                </option>
+              ))}
+          </select>
+        </Field>
+        <Field label="Period">
+          <select
+            className={inputClass}
+            defaultValue="all"
+            onChange={(e) => {
+              const p = e.target.value as keyof typeof PERIODS;
+              const r = periodRange(p);
+              setFrom(p === "all" ? "" : r.from);
+              setTo(p === "all" ? "" : r.to);
+            }}
+          >
+            {Object.entries(PERIODS).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>
-        </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">From</p>
+        </Field>
+        <Field label="From">
           <input
             type="date"
+            className={inputClass}
             value={from}
             onChange={(e) => setFrom(e.target.value)}
-            className="px-2 py-1 rounded text-xs"
           />
-        </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">To</p>
+        </Field>
+        <Field label="To">
           <input
             type="date"
+            className={inputClass}
             value={to}
             onChange={(e) => setTo(e.target.value)}
-            className="px-2 py-1 rounded text-xs"
           />
-        </div>
-        <button
-          onClick={exportCsv}
-          className="btn btn-primary !p-2 !text-xs"
-          disabled={!statement || statement.rows.length === 0}
-        >
-          <Download className="w-3 h-3" /> Export Statement
-        </button>
+        </Field>
       </div>
 
-      {/* Same account, same audience: give the customer a page they can open
-          instead of a CSV they have to be sent. Reuses the one link
-          implementation rather than a second copy of it. */}
-      <CustomerAccountLinkPanel
-        account={
-          account
-            ? {
-                id: account.id,
-                customerName: account.customerName || account.name,
-                balance: creditBalance(account),
-                creditLimit: account.creditLimit,
-                phone: account.phone,
-              }
-            : null
-        }
-        transactions={(transactions || []) as CreditTransactionInput[]}
-        invoices={invoices as InvoiceInput[]}
-        station={{
-          name: currentStation?.name,
-          phone: currentStation?.phone,
-          email: currentStation?.email,
-        }}
-        stationId={stationId}
-        currencySymbol={currency}
-        compact
-      />
-
-      {account && statement && (
+      {!account || !s ? (
+        <Empty>
+          {accounts.length
+            ? "Choose a customer to see the statement."
+            : "There are no credit accounts yet."}
+        </Empty>
+      ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-            <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
-              <p className="text-xs text-gray-500">Opening balance</p>
-              <p className="font-bold">{fmt(statement.opening)}</p>
-            </div>
-            <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
-              <p className="text-xs text-gray-500">Purchases</p>
-              <p className="font-bold text-red-600">
-                {fmt(statement.purchases)}
-              </p>
-            </div>
-            <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
-              <p className="text-xs text-gray-500">Payments</p>
-              <p className="font-bold text-emerald-600">
-                {fmt(statement.payments)}
-              </p>
-            </div>
-            <div className="rounded border border-gray-200 dark:border-gray-700 p-2">
-              <p className="text-xs text-gray-500">Closing balance</p>
-              <p className="font-bold">{fmt(statement.closing)}</p>
-            </div>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="Balance before" value={money(s.opening)} />
+            <Stat label="Taken" value={money(s.purchases)} />
+            <Stat label="Paid" value={money(s.payments)} tone="good" />
+            <Stat
+              label={s.closing < 0 ? "Paid ahead" : "Owed"}
+              value={money(Math.abs(s.closing))}
+              tone={s.closing > 0 ? "warn" : "good"}
+            />
           </div>
-          <div className="max-h-64 overflow-auto rounded border border-gray-200 dark:border-gray-700">
-            {statement.rows.length === 0 ? (
-              <p className="p-3 text-xs text-gray-500">
-                No transactions in this period.
-              </p>
-            ) : (
-              <table className="w-full text-xs">
-                <thead className="bg-gray-100 dark:bg-gray-800 sticky top-0">
-                  <tr>
-                    <th className="text-left px-2 py-1.5">Date</th>
-                    <th className="text-left px-2 py-1.5">Type</th>
-                    <th className="text-left px-2 py-1.5">Description</th>
-                    <th className="text-right px-2 py-1.5">Amount</th>
-                    <th className="text-right px-2 py-1.5">Balance</th>
+          {Math.abs(unlisted) >= 0.01 && (
+            <p
+              role="status"
+              className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-100"
+            >
+              The account says {money(account.balanceUsed)} is owed, but{" "}
+              {money(Math.abs(unlisted))} of that is in no purchase or payment.
+              Credit Accounts can list it as brought forward.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() =>
+                void pdf().catch((e) => toastError((e as Error).message))
+              }
+            >
+              <Download size={16} /> PDF
+            </button>
+            <button type="button" className="btn btn-outline" onClick={print}>
+              <Printer size={16} /> Print
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() =>
+                downloadCsv(
+                  `statement-${account.customerName.replace(/\s+/g, "-")}-${todayLocalISO()}.csv`,
+                  [
+                    head,
+                    ["", "Balance before", "", "", s.opening],
+                    ...s.rows.map((r) => [
+                      recordDay(r.date || r.createdAt),
+                      r.description || r.type,
+                      r.delta > 0 ? r.delta : "",
+                      r.delta < 0 ? -r.delta : "",
+                      r.balance,
+                    ]),
+                    ["", "Total", s.purchases, s.payments, s.closing],
+                  ],
+                )
+              }
+            >
+              CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={whatsapp}
+            >
+              <MessageCircle size={16} /> WhatsApp
+            </button>
+          </div>
+          {s.rows.length === 0 ? (
+            <Empty>Nothing was taken or paid in this period.</Empty>
+          ) : (
+            <div className="card overflow-x-auto">
+              <table className="w-full min-w-[34rem] text-sm tabular-nums">
+                <thead>
+                  <tr className="border-b border-gray-300 dark:border-gray-600">
+                    {head.map((h, i) => (
+                      <th
+                        key={h}
+                        className={`p-2 ${i > 1 ? "text-right" : "text-left"}`}
+                      >
+                        {h}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {statement.rows.map((r) => (
+                  {s.rows.map((r) => (
                     <tr
                       key={r.id}
-                      className="border-t border-gray-100 dark:border-gray-800"
+                      className="border-b border-gray-100 dark:border-gray-800"
                     >
-                      <td className="px-2 py-1.5 whitespace-nowrap">
-                        {recordDay(r.date || r.createdAt) || "—"}
-                      </td>
-                      <td className="px-2 py-1.5 capitalize">{r.type}</td>
-                      <td className="px-2 py-1.5 max-w-[220px] truncate">
-                        {r.description || "—"}
-                      </td>
-                      <td
-                        className={`px-2 py-1.5 text-right ${r.delta >= 0 ? "text-red-600" : "text-emerald-600"}`}
-                      >
-                        {r.delta >= 0 ? "+" : "−"}
-                        {fmt(Math.abs(r.delta))}
-                      </td>
-                      <td className="px-2 py-1.5 text-right font-semibold">
-                        {fmt(r.balance)}
-                      </td>
+                      {line(r).map((c, i) => (
+                        <td
+                          key={i}
+                          className={`p-2 ${i > 1 ? "text-right" : ""} ${i === 4 ? "font-semibold" : ""}`}
+                        >
+                          {c}
+                        </td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>
               </table>
-            )}
-          </div>
+            </div>
+          )}
+          <CustomerAccountLinkPanel
+            account={{
+              id: account.id,
+              customerName: account.customerName,
+              balance: account.balanceUsed,
+              creditLimit: account.creditLimit,
+              phone: account.phone,
+            }}
+            transactions={entries as CreditTransactionInput[]}
+            invoices={invoices as InvoiceInput[]}
+            station={{
+              name: currentStation?.name,
+              phone: currentStation?.phone,
+              email: currentStation?.email,
+            }}
+            stationId={currentStation?.id}
+            currencySymbol={currency}
+            compact
+          />
         </>
       )}
-    </div>
+    </section>
   );
 }

@@ -1,855 +1,839 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+/* Reminders for customers who owe money. The list and the amounts come from
+ * the credit accounts and fuel statements, so nothing is typed twice. */
 import {
+  Bell,
+  Clock,
+  Download,
+  Mail,
+  MessageCircle,
+  Pause,
+  Play,
+  Plus,
   Save,
   Trash2,
-  MessageCircle,
-  Mail,
-  CheckCircle2,
-  AlertTriangle,
-  Clock,
-  Plus,
-  Bell,
 } from "lucide-react";
-import { useFuel } from "@/react-app/context/FuelContext";
-import { useStations } from "@/react-app/context/StationContext";
+import { useMemo, useState } from "react";
 import ExportDropdown from "@/react-app/components/ExportDropdown";
 import {
-  exportDebtPDF,
+  Ask,
+  Empty,
+  Field,
+  inputClass,
+  Stat,
+} from "@/react-app/components/ui/Bits";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
+import { resolveCurrencySymbol } from "@/react-app/lib/currency";
+import { sameCustomer } from "@/react-app/lib/customer-records";
+import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
+import { normalizeDocumentsConfig } from "@/react-app/lib/invoice-config";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
+import { buildWhatsAppWebUrl } from "@/react-app/lib/payslip-delivery";
+import {
+  dueAt,
+  formatReminderMessage,
+  isDue,
+  nextTime,
+  SCHEDULED_REMINDERS_KEY,
+  sent,
+  type ReminderMethod,
+  type ScheduledReminder,
+} from "@/react-app/lib/scheduled-reminder-service";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import {
   exportDebtExcel,
+  exportDebtPDF,
   exportDebtTXT,
 } from "@/react-app/utils/exportUtils";
-import {
-  formatAmountWithCommas,
-  parseNumberFromFormatted,
-  formatNumber,
-} from "@/react-app/utils/formatUtils";
-import {
-  resolveCurrencySymbol,
-  getDetectedCountryCode,
-} from "@/react-app/lib/currency";
-import {
-  switchToTab,
-  navigateToTab,
-  type CreditPrefill,
-} from "@/react-app/lib/mpesa-integration-service";
-import { isWindowVisible } from "@/react-app/lib/visibility";
-import {
-  getScheduledReminders,
-  addScheduledReminder,
-  deleteScheduledReminder,
-  toggleScheduledReminder,
-  checkAndFireDueReminders,
-  computeNextFireTime,
-  formatReminderMessage,
-  type ScheduledReminder,
-  type ReminderMethod,
-} from "@/react-app/lib/scheduled-reminder-service";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { formatNumber } from "@/react-app/utils/formatUtils";
+
+const TEMPLATE =
+  "Dear {{name}}, this is a reminder that {{currency}} {{amount}} for fuel supplied remains unpaid. Kindly settle the amount. Thank you.";
+const DAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+const num = (v: unknown) => Number(String(v ?? "").replace(/,/g, "")) || 0;
+
+interface Letter {
+  name: string;
+  amount: string;
+  till: string;
+  bank: string;
+  acName: string;
+  acNo: string;
+  contact: string;
+  email: string;
+  manager: string;
+}
+const NO_PLAN = {
+  name: "",
+  contact: "",
+  amount: "",
+  method: "whatsapp" as ReminderMethod,
+  message: TEMPLATE,
+  every: "month" as "day" | "week" | "month" | "once",
+  time: "09:00",
+  day: "1",
+  weekday: "1",
+  date: "",
+};
 
 export default function DebtReminder() {
   const { state, dispatch } = useFuel();
-  const currencySymbol = resolveCurrencySymbol(
-    state.companyData?.currency,
-    undefined,
-  );
-  const [debtCustomerName, setDebtCustomerName] = useState("");
-  const [debtAmount, setDebtAmount] = useState("");
-  const [buyGoodsNo, setBuyGoodsNo] = useState("");
-  const [bankName, setBankName] = useState("");
-  const [accountName, setAccountName] = useState("");
-  const [accountNo, setAccountNo] = useState("");
-  const [whatsappNo, setWhatsappNo] = useState("");
-  const [managerName, setManagerName] = useState("");
-  const [contactMethod, setContactMethod] = useState("WhatsApp");
-  const [toast, setToast] = useState<string | null>(null);
-  const [nameError, setNameError] = useState(false);
-  const [deleteKey, setDeleteKey] = useState<string | null>(null);
-
-  // ===== Scheduled Auto-Reminder state =====
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const [scheduledReminders, setScheduledReminders] = useState<
-    ScheduledReminder[]
-  >([]);
-  const [showScheduleForm, setShowScheduleForm] = useState(false);
-  const [schedCustomerName, setSchedCustomerName] = useState("");
-  const [schedAmount, setSchedAmount] = useState("");
-  const [schedContact, setSchedContact] = useState("");
-  const [schedMethod, setSchedMethod] = useState<ReminderMethod>("whatsapp");
-  const [schedMessage, setSchedMessage] = useState(
-    "Dear {{name}}, this is a reminder that {{currency}} {{amount}} for fuel supplied remains unpaid. Kindly settle the amount. Thank you.",
+  const currency = resolveCurrencySymbol(
+    state.companyData?.currency,
+    currentStation?.currency,
   );
-  const [schedMinute, setSchedMinute] = useState<string>(""); // "" = every
-  const [schedHour, setSchedHour] = useState<string>("9"); // default 9 AM
-  const [schedDayOfMonth, setSchedDayOfMonth] = useState<string>(""); // "" = every
-  const [schedMonth, setSchedMonth] = useState<string>(""); // "" = every
-  const [schedRecurring, setSchedRecurring] = useState(true);
-  const fireCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3000);
-  }, []);
-
-  // Load scheduled reminders on mount + station change.
-  const loadScheduledReminders = useCallback(async () => {
-    try {
-      const data = await getScheduledReminders(stationId);
-      setScheduledReminders(data);
-    } catch (err) {
-      console.error("Failed to load scheduled reminders:", err);
-    }
-  }, [stationId]);
-
-  useEffect(() => {
-    loadScheduledReminders();
-  }, [loadScheduledReminders]);
-
-  // Fire a reminder via the appropriate channel. Only WhatsApp/Email can be
-  // auto-opened from the browser; SMS shows a toast (requires a gateway).
-  const fireReminder = useCallback(
-    (reminder: ScheduledReminder, message: string) => {
-      const cleanContact = reminder.contact.replace(/\D/g, "");
-      if (reminder.method === "whatsapp" && cleanContact) {
-        const url = `https://wa.me/${cleanContact}?text=${encodeURIComponent(message)}`;
-        window.open(url, "_blank");
-      } else if (reminder.method === "email") {
-        const url = `mailto:${reminder.contact}?subject=${encodeURIComponent("Payment Reminder")}&body=${encodeURIComponent(message)}`;
-        window.open(url, "_blank");
-      }
-      // SMS: no browser-native send; gateway integration needed.
-      showToast(
-        `Auto-reminder sent to ${reminder.customerName} via ${reminder.method}`,
-      );
-    },
-    [showToast],
+  const { customers, debts, total, overdue } = useCustomerDebts();
+  const owing = debts.filter((d) => d.owed > 0.005);
+  const { data: documents } = useCloudKV<unknown>(
+    "documents_config",
+    stationId,
+  );
+  const { data: plans, setData: setPlans } = useCloudKV<ScheduledReminder[]>(
+    SCHEDULED_REMINDERS_KEY,
+    stationId,
+    [],
+  );
+  const history = useMemo(
+    () =>
+      Object.entries(state.debtHistory || {}).sort(([a], [b]) =>
+        b.localeCompare(a),
+      ),
+    [state.debtHistory],
   );
 
-  // Background interval: check every 30s for due reminders — skip the
-  // work (cloud reads + auto-opens) while the tab is hidden/backgrounded;
-  // the visibilitychange sync in StationContext/cloud-storage-service
-  // re-checks on return.
-  useEffect(() => {
-    const check = () => {
-      if (!isWindowVisible()) return;
-      checkAndFireDueReminders(stationId, fireReminder)
-        .then((fired) => {
-          if (fired.length > 0) {
-            loadScheduledReminders();
-          }
-        })
-        .catch((err) => console.error("Scheduled reminder check failed:", err));
-    };
-    // Check immediately on mount.
-    check();
-    fireCheckRef.current = setInterval(check, 30_000);
-    return () => {
-      if (fireCheckRef.current) clearInterval(fireCheckRef.current);
-    };
-  }, [stationId, fireReminder, loadScheduledReminders]);
-
-  const handleAddScheduledReminder = async () => {
-    if (!schedCustomerName.trim()) {
-      showToast("Please enter a customer name");
-      return;
-    }
-    if (!schedContact.trim()) {
-      showToast("Please enter a contact (phone or email)");
-      return;
-    }
-    const parseOrNull = (v: string): number | null => {
-      const t = v.trim();
-      if (t === "") return null;
-      const n = parseInt(t, 10);
-      return Number.isFinite(n) ? n : null;
-    };
-    try {
-      await addScheduledReminder(
-        {
-          customerName: schedCustomerName.trim(),
-          amount: parseNumberFromFormatted(schedAmount) || 0,
-          currency: currencySymbol,
-          contact: schedContact.trim(),
-          method: schedMethod,
-          messageFormat: schedMessage,
-          minute: parseOrNull(schedMinute),
-          hour: parseOrNull(schedHour),
-          dayOfMonth: parseOrNull(schedDayOfMonth),
-          month: parseOrNull(schedMonth),
-          recurring: schedRecurring,
-          enabled: true,
-        },
-        stationId,
-      );
-      showToast(`Scheduled reminder for ${schedCustomerName} created`);
-      // Reset form.
-      setSchedCustomerName("");
-      setSchedAmount("");
-      setSchedContact("");
-      setSchedMessage(
-        "Dear {{name}}, this is a reminder that {{currency}} {{amount}} for fuel supplied remains unpaid. Kindly settle the amount. Thank you.",
-      );
-      setSchedMinute("");
-      setSchedHour("9");
-      setSchedDayOfMonth("");
-      setSchedMonth("");
-      setSchedRecurring(true);
-      setShowScheduleForm(false);
-      loadScheduledReminders();
-    } catch (err) {
-      console.error("Failed to add scheduled reminder:", err);
-      showToast("Failed to create scheduled reminder");
-    }
-  };
-
-  const handleDeleteScheduled = async (id: string) => {
-    try {
-      await deleteScheduledReminder(id, stationId);
-      loadScheduledReminders();
-      showToast("Scheduled reminder deleted");
-    } catch (err) {
-      console.error("Failed to delete scheduled reminder:", err);
-    }
-  };
-
-  const handleToggleScheduled = async (id: string) => {
-    try {
-      await toggleScheduledReminder(id, stationId);
-      loadScheduledReminders();
-    } catch (err) {
-      console.error("Failed to toggle scheduled reminder:", err);
-    }
-  };
-
-  const formatSchedule = (r: ScheduledReminder): string => {
-    const parts: string[] = [];
-    parts.push(
-      r.minute !== null
-        ? `:${String(r.minute).padStart(2, "0")}`
-        : "every minute",
-    );
-    parts.push(
-      r.hour !== null ? `${String(r.hour).padStart(2, "0")}h` : "every hour",
-    );
-    parts.push(r.dayOfMonth !== null ? `day ${r.dayOfMonth}` : "every day");
-    parts.push(r.month !== null ? `month ${r.month}` : "every month");
-    return parts.join(", ");
-  };
-
-  const handleAmountChange = (value: string) => {
-    const formatted = formatAmountWithCommas(value);
-    setDebtAmount(formatted);
-  };
-
-  const clearDebtForm = () => {
-    setDebtCustomerName("");
-    setDebtAmount("");
-    setBuyGoodsNo("");
-    setBankName("");
-    setAccountName("");
-    setAccountNo("");
-    setWhatsappNo("");
-    setManagerName("");
-  };
-
-  const getDebtData = () => {
+  // Payment details are the same in every letter: take the last ones used.
+  const details = useMemo(() => {
+    const last = (history[0]?.[1] || {}) as any;
+    const bank = normalizeDocumentsConfig(documents).bankDetails;
     return {
-      name: debtCustomerName || "[Customer Name]",
-      amount: formatNumber(parseNumberFromFormatted(debtAmount) || 0),
-      till: buyGoodsNo || "[Till]",
-      bank: bankName || "[Bank]",
-      acName: accountName || "[A/C Name]",
-      acNo: accountNo || "[A/C No.]",
-      contact: whatsappNo || "[Contact]",
-      method: contactMethod,
-      manager: managerName || "[Manager]",
+      till: last.till || "",
+      bank: last.bank || bank.bankName,
+      acName: last.acName || bank.accountName,
+      acNo: last.acNo || bank.accountNumber,
+      manager: last.manager || "",
     };
+  }, [history, documents]);
+  const [draft, setDraft] = useState<Partial<Letter>>({});
+  const letter: Letter = {
+    name: "",
+    amount: "",
+    contact: "",
+    email: "",
+    ...details,
+    ...draft,
+  };
+  const set = (key: keyof Letter) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setDraft((d) => ({ ...d, [key]: e.target.value }));
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [plan, setPlan] = useState<typeof NO_PLAN | null>(null);
+
+  const owes = (name: string) =>
+    customers.find((c) => sameCustomer(c.name, name));
+  const pick = (name: string) => {
+    const c = owes(name);
+    setDraft((d) => ({
+      ...d,
+      name,
+      ...(c
+        ? {
+            amount: c.owed > 0 ? c.owed.toFixed(2) : "",
+            contact: c.phone || "",
+            email: c.email || "",
+          }
+        : {}),
+    }));
   };
 
-  const saveDebtReminder = () => {
-    const name = debtCustomerName.trim();
-    if (!name) {
-      setNameError(true);
-      showToast("Please enter a customer name");
-      return;
+  const company = state.companyData;
+  /** Only the lines that have something to say. */
+  const text = (l: Letter) =>
+    [
+      `Dear ${l.name},`,
+      "",
+      `This is a gentle reminder that ${currency} ${formatNumber(num(l.amount), 2)} for fuel supplied remains unpaid.`,
+      ...(l.till
+        ? ["", `Kindly settle the amount via Till:`, `Buy Goods: ${l.till}`]
+        : []),
+      ...(l.bank || l.acNo
+        ? [
+            "",
+            "For bank transfer:",
+            ...(l.bank ? [`Bank: ${l.bank}`] : []),
+            ...(l.acName ? [`A/C Name: ${l.acName}`] : []),
+            ...(l.acNo ? [`A/C No.: ${l.acNo}`] : []),
+          ]
+        : []),
+      "",
+      "Please send us the confirmation after you pay. Thank you.",
+      "",
+      ...(l.manager ? [l.manager] : []),
+      company?.name || currentStation?.name || "Fuel station",
+      ...(company?.contacts ? [company.contacts] : []),
+    ].join("\n");
+
+  const send = (
+    method: ReminderMethod,
+    to: string,
+    message: string,
+  ): boolean => {
+    if (method === "email") {
+      window.location.href = `mailto:${to}?subject=${encodeURIComponent("Payment reminder")}&body=${encodeURIComponent(message)}`;
+      return true;
     }
-    setNameError(false);
-
-    const data = {
-      name: debtCustomerName,
-      amount: parseNumberFromFormatted(debtAmount) || 0,
-      till: buyGoodsNo,
-      bank: bankName,
-      acName: accountName,
-      acNo: accountNo,
-      contact: whatsappNo,
-      method: contactMethod,
-      manager: managerName,
-    };
-
-    const date = todayLocalISO();
-    const key = `${date}_${name.replace(/\s+/g, "_")}`;
-
-    dispatch({
-      type: "SET_DEBT_HISTORY",
-      payload: { ...state.debtHistory, [key]: data },
-    });
-
-    showToast(`Debt reminder for ${name} saved`);
+    const url =
+      method === "sms"
+        ? `sms:${to}?body=${encodeURIComponent(message)}`
+        : to
+          ? buildWhatsAppWebUrl(to, message)
+          : `https://wa.me/?text=${encodeURIComponent(message)}`;
+    return Boolean(window.open(url, "_blank", "noopener")) || true;
   };
-
-  const loadDebt = (key: string) => {
-    const item = state.debtHistory[key];
-    if (!item) return;
-
-    setDebtCustomerName(item.name || "");
-    setDebtAmount(
-      typeof item.amount === "number"
-        ? formatNumber(item.amount)
-        : String(item.amount || ""),
+  const check = () => {
+    if (!letter.name.trim()) toastError("Choose the customer first.");
+    else if (!(num(letter.amount) > 0)) toastError("Enter the amount.");
+    else return true;
+    return false;
+  };
+  const remindNow = (name: string) => {
+    const c = owes(name)!;
+    send(
+      "whatsapp",
+      c.phone,
+      text({ ...letter, name, amount: c.owed.toFixed(2) }),
     );
-    setBuyGoodsNo(item.till || "");
-    setBankName(item.bank || "");
-    setAccountName(item.acName || "");
-    setAccountNo(item.acNo || "");
-    setWhatsappNo(item.contact || "");
-    setManagerName(item.manager || "");
-    setContactMethod(item.method || "WhatsApp");
   };
 
-  const deleteDebt = (key: string) => {
-    const updatedHistory = { ...state.debtHistory };
-    delete updatedHistory[key];
-    dispatch({ type: "SET_DEBT_HISTORY", payload: updatedHistory });
-    setDeleteKey(null);
-    showToast("Reminder deleted");
-  };
-
-  const sendWhatsApp = () => {
-    const data = getDebtData();
-    const msg = `Dear ${data.name},%0A%0AThis is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.%0A%0AKindly settle the amount via Till:%0ABuy Goods: ${data.till}%0A%0AFor bank transfer:%0ABank: ${data.bank}%0AA/C Name: ${data.acName}%0AA/C No.: ${data.acNo}%0A%0AAfter payment, share the confirmation with us via ${data.method}: ${data.contact}%0A%0AThank you.%0A%0ABest regards,%0A${data.manager}%0AManager%0A${state.companyData.name}%0A%0AP.O. Box: ${state.companyData.poBox || "N/A"}%0ACONTACTS: ${state.companyData.contacts || "N/A"}%0AEMAIL: ${state.companyData.email || "N/A"}`;
-    const url = `https://wa.me/${data.contact.replace(/\D/g, "")}?text=${msg}`;
-    window.open(url, "_blank");
-  };
-
-  const sendEmail = () => {
-    const data = getDebtData();
-    const subject = `Fuel Debt Reminder - ${data.amount}`;
-    const body = `Dear ${data.name},\n\nThis is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.\n\nKindly settle the amount via Till:\nBuy Goods: ${data.till}\n\nFor bank transfer:\nBank: ${data.bank}\nA/C Name: ${data.acName}\nA/C No.: ${data.acNo}\n\nAfter payment, share the confirmation with us via ${data.method}: ${data.contact}\n\nThank you.\n\nBest regards,\n${data.manager}\nManager\n${state.companyData.name}\n\nP.O. Box: ${state.companyData.poBox || "N/A"}\nCONTACTS: ${state.companyData.contacts || "N/A"}\nEMAIL: ${state.companyData.email || "N/A"}`;
-    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  };
-
-  const exportHandlers = {
-    pdf: async () =>
-      await exportDebtPDF({
-        ...state,
-        debtData: getDebtData(),
-      }),
-    excel: () =>
-      exportDebtExcel({
-        ...state,
-        debtData: getDebtData(),
-      }),
-    txt: () =>
-      exportDebtTXT({
-        ...state,
-        debtData: getDebtData(),
-      }),
-    whatsapp: () => {
-      const data = getDebtData();
-      const msg = `*${state.companyData.name}*\n\n*Fuel Debt Payment Reminder*\n\nDear ${data.name},\n\nThis is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.\n\nKindly settle the amount via Till:\nBuy Goods: ${data.till}\n\nFor bank transfer:\nBank: ${data.bank}\nA/C Name: ${data.acName}\nA/C No.: ${data.acNo}\n\nAfter payment, share the confirmation with us via ${data.method}: ${data.contact}\n\nThank you.\n\nBest regards,\n${data.manager}\nManager\n${state.companyData.name}\n\n*P.O. Box:* ${state.companyData.poBox || "N/A"}\n*CONTACTS:* ${state.companyData.contacts || "N/A"}\n*EMAIL:* ${state.companyData.email || "N/A"}`;
-      const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
-      window.open(url, "_blank");
+  const exportData = () => ({
+    ...state,
+    debtData: {
+      ...letter,
+      amount: formatNumber(num(letter.amount), 2),
+      method: "WhatsApp",
     },
-    email: () => {
-      const data = getDebtData();
-      const subject = `Fuel Debt Payment Reminder - ${data.amount}`;
-      const body = `${state.companyData.name}\n\nFuel Debt Payment Reminder\n\nDear ${data.name},\n\nThis is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.\n\nKindly settle the amount via Till:\nBuy Goods: ${data.till}\n\nFor bank transfer:\nBank: ${data.bank}\nA/C Name: ${data.acName}\nA/C No.: ${data.acNo}\n\nAfter payment, share the confirmation with us via ${data.method}: ${data.contact}\n\nThank you.\n\nBest regards,\n${data.manager}\nManager\n${state.companyData.name}\n\nP.O. Box: ${state.companyData.poBox || "N/A"}\nCONTACTS: ${state.companyData.contacts || "N/A"}\nEMAIL: ${state.companyData.email || "N/A"}`;
-      window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    },
+  });
+  const guarded = (run: () => unknown) => async () => {
+    if (check()) await run();
+  };
+
+  const savePlan = () => {
+    if (!plan) return;
+    if (!plan.name.trim()) return toastError("Choose the customer.");
+    if (!plan.contact.trim())
+      return toastError("Enter a phone number or email address.");
+    const [hour, minute] = plan.time.split(":").map(Number);
+    const once = plan.every === "once" ? plan.date.split("-").map(Number) : [];
+    if (plan.every === "once" && once.length !== 3)
+      return toastError("Choose the date.");
+    const at = {
+      hour,
+      minute,
+      weekday: plan.every === "week" ? Number(plan.weekday) : null,
+      dayOfMonth:
+        plan.every === "month"
+          ? Math.min(31, Math.max(1, Number(plan.day) || 1))
+          : (once[2] ?? null),
+      month: once[1] ?? null,
+    };
+    const now = Date.now();
+    setPlans((list) => [
+      {
+        ...at,
+        id: `reminder_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        customerName: plan.name.trim(),
+        amount: num(plan.amount),
+        currency,
+        contact: plan.contact.trim(),
+        method: plan.method,
+        messageFormat: plan.message,
+        recurring: plan.every !== "once",
+        enabled: true,
+        createdAt: now,
+        lastFiredAt: null,
+        nextFireAt: nextTime(at, now),
+      },
+      ...(list || []),
+    ]);
+    toastSuccess("Reminder planned.");
+    setPlan(null);
+  };
+  const live = (r: ScheduledReminder) => {
+    const c = owes(r.customerName);
+    return c ? c.owed : r.amount;
+  };
+  const due = (plans || []).filter((r) => isDue(r));
+  const change = (r: ScheduledReminder, to: ScheduledReminder | null) =>
+    setPlans((list) =>
+      (list || []).flatMap((x) => (x.id !== r.id ? [x] : to ? [to] : [])),
+    );
+  const fire = (r: ScheduledReminder) => {
+    const amount = live(r);
+    if (amount > 0)
+      send(
+        r.method,
+        r.contact,
+        formatReminderMessage(r.messageFormat, {
+          name: r.customerName,
+          amount,
+          currency: r.currency || currency,
+        }),
+      );
+    change(r, sent(r));
+  };
+  const when = (r: ScheduledReminder) => {
+    const at = dueAt(r);
+    return at === null
+      ? "Off"
+      : `Next: ${localDateISO(new Date(at))} ${new Date(at).toTimeString().slice(0, 5)}`;
   };
 
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div className="card">
-        <div className="flex justify-between items-center mb-6 pb-4 border-b border-gray-200 dark:border-gray-700">
-          <h2 className="text-2xl font-bold text-blue-900 dark:text-blue-200">
-            Fuel Debt Payment Reminder
-          </h2>
-          <div className="flex gap-2">
-            <button onClick={saveDebtReminder} className="btn btn-primary">
-              <Save size={16} />
-              Save
-            </button>
-            <button onClick={clearDebtForm} className="btn btn-outline">
-              <Trash2 size={16} />
-              Clear
-            </button>
-          </div>
-        </div>
-
-        {/* Form Fields */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div className="form-group">
-            <label>Customer Name</label>
-            <input
-              type="text"
-              value={debtCustomerName}
-              onChange={(e) => {
-                setDebtCustomerName(e.target.value);
-                if (nameError) setNameError(false);
-              }}
-              placeholder="Customer name"
-              className={nameError ? "border-red-500" : ""}
-            />
-            {nameError && (
-              <p className="text-xs text-red-500 mt-1">
-                Customer name is required
-              </p>
-            )}
-          </div>
-          <div className="form-group">
-            <label>{`Amount (${currencySymbol})`}</label>
-            <input
-              type="text"
-              value={debtAmount}
-              onChange={(e) => handleAmountChange(e.target.value)}
-              placeholder="0"
-            />
-          </div>
-          <div className="form-group">
-            <label>Buy Goods Number</label>
-            <input
-              type="text"
-              value={buyGoodsNo}
-              onChange={(e) => setBuyGoodsNo(e.target.value)}
-              placeholder="e.g. 123456"
-            />
-          </div>
-          <div className="form-group">
-            <label>Bank Name</label>
-            <input
-              type="text"
-              value={bankName}
-              onChange={(e) => setBankName(e.target.value)}
-              placeholder="e.g. Equity Bank"
-            />
-          </div>
-          <div className="form-group">
-            <label>A/C Name</label>
-            <input
-              type="text"
-              value={accountName}
-              onChange={(e) => setAccountName(e.target.value)}
-              placeholder="Account holder name"
-            />
-          </div>
-          <div className="form-group">
-            <label>A/C No.</label>
-            <input
-              type="text"
-              value={accountNo}
-              onChange={(e) => setAccountNo(e.target.value)}
-              placeholder="Account number"
-            />
-          </div>
-          <div className="form-group">
-            <label>WhatsApp Number</label>
-            <input
-              type="text"
-              value={whatsappNo}
-              onChange={(e) => setWhatsappNo(e.target.value)}
-              placeholder="+1 555 000 0000"
-            />
-          </div>
-          <div className="form-group">
-            <label>Manager Name</label>
-            <input
-              type="text"
-              value={managerName}
-              onChange={(e) => setManagerName(e.target.value)}
-              placeholder="Manager name"
-            />
-          </div>
-          <div className="form-group">
-            <label>Contact Method</label>
-            <select
-              value={contactMethod}
-              onChange={(e) => setContactMethod(e.target.value)}
-            >
-              <option value="WhatsApp">WhatsApp</option>
-              <option value="Email">Email</option>
-            </select>
-          </div>
-        </div>
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Customers who owe" value={owing.length} />
+        <Stat
+          label="Owed together"
+          value={`${currency} ${formatNumber(total, 2)}`}
+          tone={total > 0 ? "warn" : "good"}
+        />
+        <Stat
+          label="Overdue"
+          value={`${currency} ${formatNumber(overdue, 2)}`}
+          tone={overdue > 0 ? "bad" : "good"}
+        />
+        <Stat
+          label="Reminders due"
+          value={due.length}
+          tone={due.length ? "warn" : "plain"}
+        />
       </div>
 
-      {/* Client History */}
-      <div className="card">
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="text-xl font-bold">Client History</h3>
-          <div className="flex gap-2">
-            <button
-              onClick={() => switchToTab("credit")}
-              className="text-xs btn btn-secondary"
-            >
-              Credit Accounts
-            </button>
-            <button
-              onClick={() => switchToTab("invoice")}
-              className="text-xs btn btn-secondary"
-            >
-              New Invoice
-            </button>
-            <button
-              onClick={() => switchToTab("pos")}
-              className="text-xs btn btn-secondary"
-            >
-              Point of Sale
-            </button>
-          </div>
-        </div>
-        <div className="history-panel">
-          {Object.keys(state.debtHistory).length === 0 ? (
-            <div className="text-center py-8 text-gray-400">
-              <Bell className="w-12 h-12 mx-auto mb-2 opacity-50" />
-              <p>No debt reminders yet</p>
-              <p className="text-xs mt-1">
-                Fill the form above to create your first debt payment reminder
-              </p>
-            </div>
-          ) : (
-            Object.keys(state.debtHistory)
-              .sort(
-                (a, b) =>
-                  new Date(b.split("_")[0]).getTime() -
-                  new Date(a.split("_")[0]).getTime(),
-              )
-              .map((key) => {
-                const item = state.debtHistory[key];
-                return (
-                  <div key={key} className="history-item">
-                    <span>
-                      {item.name} - {currencySymbol}{" "}
-                      {formatNumber(
-                        typeof item.amount === "number"
-                          ? item.amount
-                          : parseNumberFromFormatted(String(item.amount)) || 0,
-                      )}
-                    </span>
-                    <div className="flex gap-2">
-                      <button onClick={() => loadDebt(key)} className="text-xs">
-                        Load
-                      </button>
-                      <button
-                        onClick={() =>
-                          navigateToTab("credit", {
-                            customerName: item.name,
-                            subTab: "portal",
-                          } as CreditPrefill)
-                        }
-                        className="text-xs text-emerald-600"
-                        title="Create a private account page this customer can open"
-                      >
-                        Account Page
-                      </button>
-                      <button
-                        onClick={() => setDeleteKey(key)}
-                        className="text-xs text-red-500"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-          )}
-        </div>
-      </div>
-
-      {/* Actions */}
-      <div className="card">
-        <div className="flex gap-4 flex-wrap">
-          <ExportDropdown onExport={exportHandlers} title="Export Reminder" />
-          <button onClick={sendWhatsApp} className="btn btn-secondary">
-            <MessageCircle size={16} />
-            WhatsApp
-          </button>
-          <button onClick={sendEmail} className="btn btn-outline">
-            <Mail size={16} />
-            Email
-          </button>
-        </div>
-      </div>
-
-      {/* Delete confirmation modal */}
-      {deleteKey && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl p-6 max-w-sm w-full shadow-2xl">
-            <div className="flex items-center gap-2 mb-4">
-              <AlertTriangle className="text-red-500" size={20} />
-              <h3 className="text-lg font-semibold dark:text-white">
-                Delete Reminder?
-              </h3>
-            </div>
-            <p className="text-sm text-gray-500 mb-4">
-              This will permanently delete this debt reminder. This cannot be
-              undone.
-            </p>
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => setDeleteKey(null)}
-                className="px-4 py-2 bg-gray-200 dark:bg-gray-700 rounded-lg text-sm dark:text-white"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => deleteDebt(deleteKey)}
-                className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
+      {due.length > 0 && (
+        <section className="card space-y-2 border-amber-400" data-due>
+          <h3 className="flex items-center gap-2 font-bold">
+            <Bell size={18} /> Due now
+          </h3>
+          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+            {due.map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{r.customerName}</span>
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">
+                    {live(r) > 0
+                      ? `${currency} ${formatNumber(live(r), 2)}, ${r.contact}`
+                      : "Has paid everything"}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary !py-1.5"
+                  onClick={() => fire(r)}
+                >
+                  {live(r) > 0 ? "Send" : "Skip"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
-      {/* ===== Scheduled Auto-Reminders ===== */}
-      <div className="card">
-        <div className="flex justify-between items-center mb-4 pb-3 border-b border-gray-200 dark:border-gray-700">
-          <h3 className="text-lg font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
-            <Bell size={18} />
-            Scheduled Auto-Reminders
-          </h3>
+      <section className="card">
+        <h3 className="mb-3 font-bold">Who owes you</h3>
+        {owing.length === 0 ? (
+          <Empty>
+            Nobody owes you money in Credit Accounts or Fuel Statement Report.
+          </Empty>
+        ) : (
+          <ul className="max-h-96 divide-y divide-gray-200 overflow-y-auto dark:divide-gray-700">
+            {owing.map((d) => (
+              <li
+                key={d.name}
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
+              >
+                <span className="min-w-[9rem] flex-1">
+                  <span className="font-medium">{d.name}</span>
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">
+                    {d.phone || "No phone number"}
+                    {d.overdue > 0 &&
+                      `, ${currency} ${formatNumber(d.overdue, 2)} overdue`}
+                  </span>
+                </span>
+                <span className="font-bold tabular-nums">
+                  {currency} {formatNumber(d.owed, 2)}
+                </span>
+                <span className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary !py-1.5 !text-sm"
+                    onClick={() => remindNow(d.name)}
+                  >
+                    <MessageCircle size={14} /> WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline !py-1.5 !text-sm"
+                    onClick={() => pick(d.name)}
+                  >
+                    Letter
+                  </button>
+                  {d.accountId && (
+                    <button
+                      type="button"
+                      className="btn btn-outline !py-1.5 !text-sm"
+                      onClick={() =>
+                        navigateToTab("credit", {
+                          customerName: d.name,
+                          subTab: "portal",
+                        })
+                      }
+                    >
+                      Account page
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Plan reminders for ${d.name}`}
+                    className="btn btn-outline !py-1.5 !text-sm"
+                    onClick={() =>
+                      setPlan({
+                        ...NO_PLAN,
+                        name: d.name,
+                        contact: d.phone || d.email,
+                        method: d.phone || !d.email ? "whatsapp" : "email",
+                      })
+                    }
+                  >
+                    <Clock size={14} />
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="card space-y-4">
+        <h3 className="font-bold">Reminder letter</h3>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Field label="Customer name">
+            <input
+              className={inputClass}
+              list="reminder-customers"
+              value={letter.name}
+              onChange={(e) => pick(e.target.value)}
+            />
+            <datalist id="reminder-customers">
+              {customers.map((c) => (
+                <option key={c.name} value={c.name} />
+              ))}
+            </datalist>
+          </Field>
+          <Field label={`Amount (${currency})`}>
+            <input
+              className={inputClass}
+              inputMode="decimal"
+              value={letter.amount}
+              onChange={set("amount")}
+            />
+          </Field>
+          <Field label="WhatsApp number">
+            <input
+              className={inputClass}
+              inputMode="tel"
+              value={letter.contact}
+              onChange={set("contact")}
+            />
+          </Field>
+          <Field label="Email">
+            <input
+              className={inputClass}
+              type="email"
+              value={letter.email}
+              onChange={set("email")}
+            />
+          </Field>
+          <Field label="Buy Goods till">
+            <input
+              className={inputClass}
+              value={letter.till}
+              onChange={set("till")}
+            />
+          </Field>
+          <Field label="Bank">
+            <input
+              className={inputClass}
+              value={letter.bank}
+              onChange={set("bank")}
+            />
+          </Field>
+          <Field label="Account name">
+            <input
+              className={inputClass}
+              value={letter.acName}
+              onChange={set("acName")}
+            />
+          </Field>
+          <Field label="Account number">
+            <input
+              className={inputClass}
+              value={letter.acNo}
+              onChange={set("acNo")}
+            />
+          </Field>
+          <Field label="Signed by">
+            <input
+              className={inputClass}
+              value={letter.manager}
+              onChange={set("manager")}
+            />
+          </Field>
+        </div>
+        {letter.name && (
+          <div>
+            <p className="mb-1 text-sm font-medium">What the customer gets</p>
+            <pre className="whitespace-pre-wrap rounded-lg bg-gray-50 p-3 font-sans text-sm dark:bg-gray-900/40">
+              {text(letter)}
+            </pre>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => setShowScheduleForm(!showScheduleForm)}
-            className="btn btn-primary text-sm"
+            type="button"
+            className="btn btn-secondary"
+            onClick={() =>
+              check() && send("whatsapp", letter.contact, text(letter))
+            }
           >
-            <Plus size={14} />
-            Schedule Reminder
+            <MessageCircle size={16} /> WhatsApp
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => check() && send("email", letter.email, text(letter))}
+          >
+            <Mail size={16} /> Email
+          </button>
+          <ExportDropdown
+            title="Export Reminder"
+            onExport={{
+              pdf: guarded(() => exportDebtPDF(exportData())),
+              excel: guarded(() => exportDebtExcel(exportData())),
+              txt: guarded(() => exportDebtTXT(exportData())),
+              whatsapp: () => {
+                if (check()) send("whatsapp", letter.contact, text(letter));
+              },
+              email: () => {
+                if (check()) send("email", letter.email, text(letter));
+              },
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              if (!check()) return;
+              const key = `${todayLocalISO()}_${letter.name.trim().replace(/\s+/g, "_")}`;
+              dispatch({
+                type: "SET_DEBT_HISTORY",
+                payload: {
+                  ...state.debtHistory,
+                  [key]: { ...letter, amount: num(letter.amount) },
+                },
+              });
+              toastSuccess(`Reminder for ${letter.name.trim()} saved.`);
+            }}
+          >
+            <Save size={16} /> Save
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setDraft({})}
+          >
+            Clear
           </button>
         </div>
+      </section>
 
-        {showScheduleForm && (
-          <div className="mb-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-gray-500">Customer Name *</label>
+      <section className="card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 font-bold">
+            <Clock size={18} /> Planned reminders
+          </h3>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setPlan(plan ? null : NO_PLAN)}
+          >
+            <Plus size={16} /> Plan a reminder
+          </button>
+        </div>
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          On the day, the reminder waits here under “Due now” with what the
+          customer owes by then. You send it with one tap.
+        </p>
+        {plan && (
+          <form
+            className="space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-gray-900/40"
+            onSubmit={(e) => {
+              e.preventDefault();
+              savePlan();
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Field label="Customer">
                 <input
-                  type="text"
-                  value={schedCustomerName}
-                  onChange={(e) => setSchedCustomerName(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="e.g. John Mwangi"
+                  className={inputClass}
+                  list="reminder-customers"
+                  value={plan.name}
+                  onChange={(e) => {
+                    const c = owes(e.target.value);
+                    setPlan({
+                      ...plan,
+                      name: e.target.value,
+                      contact: c?.phone || c?.email || plan.contact,
+                    });
+                  }}
                 />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">
-                  Amount ({currencySymbol})
-                </label>
-                <input
-                  type="text"
-                  value={schedAmount}
-                  onChange={(e) => setSchedAmount(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="e.g. 5,000"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">
-                  Contact (phone/email) *
-                </label>
-                <input
-                  type="text"
-                  value={schedContact}
-                  onChange={(e) => setSchedContact(e.target.value)}
-                  className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder={`e.g. ${getDetectedCountryCode() === "US" ? "15551234567" : getDetectedCountryCode() === "KE" ? "254712345678" : "1000000000"} or john@email.com`}
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Method</label>
+              </Field>
+              <Field label="Send by">
                 <select
-                  value={schedMethod}
+                  className={inputClass}
+                  value={plan.method}
                   onChange={(e) =>
-                    setSchedMethod(e.target.value as ReminderMethod)
+                    setPlan({
+                      ...plan,
+                      method: e.target.value as ReminderMethod,
+                    })
                   }
-                  className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
                 >
                   <option value="whatsapp">WhatsApp</option>
+                  <option value="sms">SMS</option>
                   <option value="email">Email</option>
-                  <option value="sms">SMS (requires gateway)</option>
                 </select>
-              </div>
-            </div>
-
-            {/* Schedule fields */}
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div>
-                <label className="text-xs text-gray-500">Minute</label>
+              </Field>
+              <Field
+                label={plan.method === "email" ? "Email address" : "Phone"}
+              >
                 <input
-                  type="text"
-                  value={schedMinute}
-                  onChange={(e) => setSchedMinute(e.target.value)}
-                  className="w-full px-2 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="every"
+                  className={inputClass}
+                  value={plan.contact}
+                  onChange={(e) =>
+                    setPlan({ ...plan, contact: e.target.value })
+                  }
                 />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Hour</label>
-                <input
-                  type="text"
-                  value={schedHour}
-                  onChange={(e) => setSchedHour(e.target.value)}
-                  className="w-full px-2 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="every"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Day of Month</label>
-                <input
-                  type="text"
-                  value={schedDayOfMonth}
-                  onChange={(e) => setSchedDayOfMonth(e.target.value)}
-                  className="w-full px-2 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="every"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Month (1-12)</label>
-                <input
-                  type="text"
-                  value={schedMonth}
-                  onChange={(e) => setSchedMonth(e.target.value)}
-                  className="w-full px-2 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                  placeholder="every"
-                />
-              </div>
-              <div className="flex items-end">
-                <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300 cursor-pointer">
+              </Field>
+              {!owes(plan.name) && (
+                <Field label={`Amount (${currency})`}>
                   <input
-                    type="checkbox"
-                    checked={schedRecurring}
-                    onChange={(e) => setSchedRecurring(e.target.checked)}
-                    className="rounded"
+                    className={inputClass}
+                    inputMode="decimal"
+                    value={plan.amount}
+                    onChange={(e) =>
+                      setPlan({ ...plan, amount: e.target.value })
+                    }
                   />
-                  Recurring
-                </label>
-              </div>
+                </Field>
+              )}
+              <Field label="How often">
+                <select
+                  className={inputClass}
+                  value={plan.every}
+                  onChange={(e) =>
+                    setPlan({
+                      ...plan,
+                      every: e.target.value as typeof plan.every,
+                    })
+                  }
+                >
+                  <option value="month">Every month</option>
+                  <option value="week">Every week</option>
+                  <option value="day">Every day</option>
+                  <option value="once">Once</option>
+                </select>
+              </Field>
+              {plan.every === "month" && (
+                <Field label="Day of the month">
+                  <input
+                    className={inputClass}
+                    inputMode="numeric"
+                    value={plan.day}
+                    onChange={(e) => setPlan({ ...plan, day: e.target.value })}
+                  />
+                </Field>
+              )}
+              {plan.every === "week" && (
+                <Field label="Day">
+                  <select
+                    className={inputClass}
+                    value={plan.weekday}
+                    onChange={(e) =>
+                      setPlan({ ...plan, weekday: e.target.value })
+                    }
+                  >
+                    {DAYS.map((d, i) => (
+                      <option key={d} value={i}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {plan.every === "once" && (
+                <Field label="Date">
+                  <input
+                    type="date"
+                    className={inputClass}
+                    min={todayLocalISO()}
+                    value={plan.date}
+                    onChange={(e) => setPlan({ ...plan, date: e.target.value })}
+                  />
+                </Field>
+              )}
+              <Field label="Time">
+                <input
+                  type="time"
+                  className={inputClass}
+                  value={plan.time}
+                  onChange={(e) =>
+                    setPlan({ ...plan, time: e.target.value || "09:00" })
+                  }
+                />
+              </Field>
             </div>
-            <p className="text-[10px] text-gray-400">
-              Leave a field empty for "every". Example: Hour=9, Minute=0, Day=1
-              = every 1st of the month at 9:00 AM. Hour=9 only = every day at
-              9:00 AM (every hour if Hour empty too).
-            </p>
-
-            <div>
-              <label className="text-xs text-gray-500">Message Format</label>
+            <Field
+              label="Message"
+              hint="{{name}}, {{amount}} and {{currency}} are filled in when it is sent."
+            >
               <textarea
-                value={schedMessage}
-                onChange={(e) => setSchedMessage(e.target.value)}
                 rows={3}
-                className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-white"
-                placeholder="Use {{name}}, {{amount}}, {{currency}}"
+                className={inputClass}
+                value={plan.message}
+                onChange={(e) => setPlan({ ...plan, message: e.target.value })}
               />
-            </div>
-
-            <div className="flex gap-2 justify-end">
+            </Field>
+            <div className="flex gap-2">
+              <button type="submit" className="btn btn-primary">
+                Save plan
+              </button>
               <button
-                onClick={() => setShowScheduleForm(false)}
-                className="px-4 py-2 bg-gray-200 dark:bg-gray-700 rounded-lg text-sm dark:text-white"
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setPlan(null)}
               >
                 Cancel
               </button>
-              <button
-                onClick={handleAddScheduledReminder}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium"
-              >
-                Create Reminder
-              </button>
             </div>
-          </div>
+          </form>
         )}
-
-        {/* List of scheduled reminders */}
-        {scheduledReminders.length === 0 ? (
-          <p className="text-sm text-gray-400 text-center py-6">
-            No scheduled auto-reminders yet. Click "Schedule Reminder" to
-            automate debt collection notifications.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {scheduledReminders.map((r) => (
-              <div
-                key={r.id}
-                className={`flex items-center justify-between p-3 rounded-lg border ${r.enabled ? "bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800" : "bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700"}`}
-              >
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm dark:text-white">
-                      {r.customerName}
-                    </span>
-                    <span className="text-xs text-gray-400">
-                      {currencySymbol} {formatNumber(r.amount)}
-                    </span>
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full ${r.enabled ? "bg-green-500/10 text-green-600" : "bg-gray-500/10 text-gray-500"}`}
-                    >
-                      {r.enabled ? "Active" : "Paused"}
-                    </span>
-                    {!r.recurring && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600">
-                        One-time
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 mt-1 text-[11px] text-gray-400">
-                    <span className="flex items-center gap-1">
-                      <Clock size={11} />
-                      {formatSchedule(r)}
-                    </span>
-                    <span>
-                      {r.method === "whatsapp"
-                        ? "📱 WhatsApp"
-                        : r.method === "email"
-                          ? "✉️ Email"
-                          : "💬 SMS"}
-                    </span>
-                    <span>→ {r.contact}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => handleToggleScheduled(r.id)}
-                    className="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg"
-                    title={r.enabled ? "Pause" : "Enable"}
-                  >
-                    <Bell
-                      size={14}
-                      className={r.enabled ? "text-green-600" : "text-gray-400"}
-                    />
-                  </button>
-                  <button
-                    onClick={() => handleDeleteScheduled(r.id)}
-                    className="p-1.5 hover:bg-red-100 dark:hover:bg-red-900/30 rounded-lg"
-                    title="Delete"
-                  >
-                    <Trash2 size={14} className="text-red-500" />
-                  </button>
-                </div>
-              </div>
+        {(plans || []).length > 0 && (
+          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+            {(plans || []).map((r) => (
+              <li key={r.id} className="flex items-center gap-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{r.customerName}</span>
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">
+                    {when(r)}, {currency} {formatNumber(live(r), 2)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="p-2"
+                  aria-label={r.enabled ? "Pause" : "Turn on"}
+                  onClick={() =>
+                    change(r, {
+                      ...r,
+                      enabled: !r.enabled,
+                      // Not every reminder missed while it was off.
+                      lastFiredAt: r.enabled ? r.lastFiredAt : Date.now(),
+                    })
+                  }
+                >
+                  {r.enabled ? <Pause size={16} /> : <Play size={16} />}
+                </button>
+                <button
+                  type="button"
+                  className="p-2 text-red-600"
+                  aria-label="Delete planned reminder"
+                  onClick={() => change(r, null)}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </section>
 
-      {/* Toast notification */}
-      {toast && (
-        <div className="fixed bottom-6 right-6 bg-gray-900 dark:bg-gray-700 text-white px-4 py-3 rounded-xl shadow-2xl text-sm font-medium z-50 flex items-center gap-2">
-          <CheckCircle2 size={16} className="text-green-400" />
-          {toast}
-        </div>
+      {history.length > 0 && (
+        <section className="card">
+          <h3 className="mb-2 font-bold">Saved letters</h3>
+          <ul className="max-h-72 divide-y divide-gray-200 overflow-y-auto dark:divide-gray-700">
+            {history.map(([key, h]: [string, any]) => (
+              <li key={key} className="flex items-center gap-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{h.name}</span>
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">
+                    {key.split("_")[0]}, {currency}{" "}
+                    {formatNumber(num(h.amount), 2)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline !py-1.5 !text-sm"
+                  onClick={() =>
+                    setDraft({
+                      name: h.name || "",
+                      amount: String(num(h.amount) || ""),
+                      till: h.till || "",
+                      bank: h.bank || "",
+                      acName: h.acName || "",
+                      acNo: h.acNo || "",
+                      contact: h.contact || "",
+                      email: h.email || "",
+                      manager: h.manager || "",
+                    })
+                  }
+                >
+                  <Download size={14} /> Open
+                </button>
+                <button
+                  type="button"
+                  className="p-2 text-red-600"
+                  aria-label={`Delete the letter to ${h.name}`}
+                  onClick={() => setDeleting(key)}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {deleting && (
+        <Ask
+          title="Delete this letter?"
+          yes="Delete"
+          onNo={() => setDeleting(null)}
+          onYes={() => {
+            const { [deleting]: _gone, ...rest } = state.debtHistory;
+            dispatch({ type: "SET_DEBT_HISTORY", payload: rest });
+            setDeleting(null);
+          }}
+        >
+          The saved letter is deleted. What the customer owes does not change.
+        </Ask>
       )}
     </div>
   );

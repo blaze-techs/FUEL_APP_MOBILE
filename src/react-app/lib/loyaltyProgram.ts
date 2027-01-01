@@ -270,17 +270,19 @@ export function generateCardNumber(
   return `${prefix}${number}${checkDigit}`;
 }
 
-function calculateCheckDigit(cardNumber: string): string {
+export function calculateCheckDigit(cardNumber: string): string {
   let sum = 0;
-  for (let i = 0; i < cardNumber.length; i++) {
-    const digit = parseInt(cardNumber[i], 10);
-    sum += i % 2 === 0 ? digit * 1 : digit * 3;
+  // Only the digits count: with the letters in front every card ended in "NaN".
+  const digits = cardNumber.replace(/\D/g, "");
+  for (let i = 0; i < digits.length; i++) {
+    const digit = Number(digits[i]);
+    sum += i % 2 === 0 ? digit : digit * 3;
   }
   return ((10 - (sum % 10)) % 10).toString();
 }
 
 export function validateCardNumber(cardNumber: string): boolean {
-  if (cardNumber.length !== 10) return false;
+  if (cardNumber.length !== 11) return false;
   const base = cardNumber.slice(0, -1);
   const checkDigit = cardNumber.slice(-1);
   return calculateCheckDigit(base) === checkDigit;

@@ -21,10 +21,10 @@ host tab.
 | `sales` | `SalesTracking.tsx` | single | compact blob (`fuelPumpsByType`, `fuelTankValuesByType`, `fuelPricesByType`) |
 | `livetransaction` | `LiveTransaction.tsx` | STK modal, sources | `mpesa_config`, `kopokopo_config`, `payhero_config`, `mpesa_transactions`, `payment_sources` |
 | `offloading` | `FuelOffloading.tsx` | records / recon / tankers | compact blob (`offloading_records`), `delivery_recons`, `tankers` |
-| `delivery` | `DeliveryTracker.tsx` | single | compact blob (`deliveryRecords`) |
+| `delivery` | `DeliveryTracker.tsx` | single | compact blob (`deliveryData`, `clients`), `delivery_signatures`; prices from `fuel_types_config` and `customer_price_lists` (read) |
 | `inventory` | `InventoryManagement.tsx` | products / tankmonitor / telemetry / calibration / dipcalc / watertrace / abc / meterproving / movements / valuation / adjustments / transfers / counts / wastage / reorders / history / price-scheduler | `products`, `inventory_transactions`, `stock_transfers`, `tank_readings` (`tankReadings`), `theft_anomaly_threshold_pct`, `price_schedules`, `pump_control` (PCB), `auto_replenishment_target_days`, `dip_chart_points`, `meter_proving_log` |
 | `fuelsalesreport` | `FuelSalesReport.tsx` | report / analysis / vehicles / services / payrecon / mix | `pos_transactions` (read), `nozzle_analysis` etc. (computed), `fuel_mix` (computed from POS) |
-| `invoice` | `Invoice.tsx` | invoice / sales-invoices | compact blob (`invoices`, `clients`), `sales_enhanced` (read) |
+| `invoice` | `Invoice.tsx` | invoice / sales-invoices / quotations / custom-receipt | compact blob (`invoices`, `clients`), `quotations`, `custom_receipts`, `documents_config`; `pos_transactions` and `sales_enhanced` (read) |
 | `credit` | `CreditManagement.tsx` | accounts / fleet / reminders / statements / portal / aging / pricelists / emissions | `credit_accounts`, `credit_transactions`, `fleet_cards`, `fleet_telemetry` (alarms), `farm_equipment`, `fleet_emissions`, `customer_price_lists`, `debt_reminders` |
 | `customers` | `CustomerLoyalty.tsx` | customers / segments / promos / punchcards / history / complaints / tiers | `loyalty_customers`, `promoRules`, `punch_cards`, `customer_complaints`, `loyalty_tier_config` |
 | `mpesa` | `MPESAAnalyzer.tsx` | pattern / AI | `mpesa_transactions` (write/sync via `addBatchTransactions`), `mpesa_config` |
@@ -33,7 +33,8 @@ host tab.
 | `expenses` | `ExpenseTracker.tsx` | expense / analytics | `expenses_data`, `expense_budget` |
 | `fueltypes` | `FuelTypesManager.tsx` | main / priceboard / fuel-quality / rate-history | `fuel_types_config` (+ derives compact-blob prices), `fuel_quality_records`, `price_history_data` |
 | `team` | `TeamManager.tsx` | team / role / shifts / activity/health | `team_members`, `team_invites`, `role_tab_grants`, `custom_roles`, `__perm_overrides__`, `shift_data`, `shift_employees`, `station_access_codes` (table), `attendant_kpi` |
-| `maintenance` | `MaintenanceTracker.tsx` | maintenance + stacked panels | `maintenance_records`, `generator_fuel_tracker`, `utility_readings`, `power_outages`, `energy_mix_log`, `battery_health`, `hose_log`, `pm_checklists` |
+| `generator` | `GeneratorFuelTracker.tsx` | runtime, fuel, readings, cuts, setup | `generator_fuel_tracker`, `power_outages`, `expenses_data` (refuels kept as expenses) |
+| `maintenance` | `MaintenanceTracker.tsx` | maintenance + stacked panels | `maintenance_records`, `utility_readings`, `power_outages`, `energy_mix_log`, `battery_health`, `hose_log`, `pm_checklists` |
 | `reports` | `ReportsCenter.tsx` | overall / daybook / losscontrol / bankledger / cashflow / stationpnl / profit-loss / expenses / vat-return / daily-sales / kra-summary | `daybook_entries` (`daybook`), `bank_ledger_accounts`, `bank_ledger_entries`, derived from POS + compact blob |
 | `analytics` | `AdvancedAnalytics.tsx` | single | `sales_enhanced`, `inventory`, `pumps` DB tables (read) + compact blob |
 | `audit` | `AuditTrail.tsx` | single | `audit_log` |
@@ -46,7 +47,6 @@ host tab.
 | `terminal` | `TerminalSessions.tsx` | single (opens/closes sessions) | DB `terminal_sessions` (table), `shift_handovers`, `gift_vouchers`, `discount_approvals` |
 | `automation` | `AutomationPanel.tsx` | settings / reorders / log | `automation_config_*`, `automation_reorder_log` |
 | `settings` | `GeneralSettings.tsx` | general / module-behavior / api / deployment | general_settings_v1 (cloud), `prefs.defaultTab`, `prefs.rememberLastTab` |
-| `documents` (legacy page) | `Documents.tsx` | — | not rendered in Home; kept for reference |
 
 Within InventoryManagement the Tank Monitor stack is now: **TankMonitor +
 TheftAnomalyDetector + AutoReplenishment + EvaporationDriftDetector +
@@ -86,6 +86,26 @@ feature allowed to write it; every other feature MUST read through the same
 | App KV envelope (`app_kv`) | all cloud features via `cloudStorageService` | DataManager.Storage&Egress introspection, Founder `Cloud KV Inspector` |
 
 ---
+
+### 2.1 Where shared figures come from (use these, never add up again)
+
+| Figure | Take it from |
+| -- | -- |
+| Fuel sold by day, month, nozzle or kind | `lib/fuel-sales.ts` (`soldShifts`, `fuelMix`, `nozzleSales`) |
+| Monthly Fuel Sales Report | `components/MonthlySalesReport.tsx`, shown in both Sales and Reports |
+| Money in and out | `cashFlow` in `lib/fuel-sales.ts` |
+| A credit account and its entries | `useCreditBook()` |
+| Who owes what, in all | `useCustomerDebts()` |
+| Every known customer, for a name field | `useKnownCustomers()` |
+| A customer's fuel statement | `lib/delivery-ledger.ts` |
+| What is left of an invoice, and whether it is late | `lib/invoices.ts` |
+| Members, points and rewards | `useLoyalty()` |
+| A PDF to preview, download or share | `lib/invoice-pdf.ts`, `lib/statement-pdf.ts` with `components/PdfPreview.tsx` |
+| The generator's hours and burn | `lib/generator.ts` |
+| The folder of a document | `lib/document-filing.ts` |
+
+`lib/data-matrix.ts` lists which screens write and read each shared record, and
+a test fails when one of them is cut off. Add a new tab there.
 
 ## 3. Event-driven architecture (existing buses + missing ones)
 

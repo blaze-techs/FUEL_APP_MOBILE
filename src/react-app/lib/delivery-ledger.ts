@@ -2,6 +2,7 @@
  * The fuel statement ledger. `debt` is a RUNNING balance, so what is owed is
  * the last row's figure, never the sum of the column.
  */
+import { recordDay } from "./record-fields";
 import type { DeliveryData } from "@/react-app/context/FuelContext";
 
 /** Rows POS used to add as debt for card/bank sales to a named customer. */
@@ -64,4 +65,84 @@ export function isDeliverySale(row: {
       POS_PAID_REG.toUpperCase(),
     ].includes(reg) && Number(row.amount) > 0
   );
+}
+
+const sameName = (a: string, b: string) =>
+  a.trim().replace(/\s+/g, " ").toLowerCase() ===
+  b.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Every customer's statement, worked out again. The open sheet is newer than
+ * its saved copy. */
+export function statementSheets(data: {
+  clients?: Record<string, any>;
+  deliveredTo?: string;
+  deliveryData?: { rows?: any[] };
+}): { name: string; sheet: DeliveryData }[] {
+  const out: { name: string; rows: any[] }[] = [];
+  for (const [key, c] of Object.entries(data.clients || {}))
+    if (Array.isArray(c?.rows))
+      out.push({ name: c.deliveredTo || key, rows: c.rows });
+  const open = data.deliveredTo;
+  if (open && data.deliveryData?.rows?.length) {
+    const rows = data.deliveryData.rows;
+    const at = out.findIndex((s) => sameName(s.name, open));
+    if (at >= 0) out[at] = { name: open, rows };
+    else out.push({ name: open, rows });
+  }
+  return out.map(({ name, rows }) => ({
+    name,
+    sheet: recalculateLedger({
+      columns: [],
+      rows,
+      totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
+    }),
+  }));
+}
+
+/** What all statement customers of a station owe together. */
+export const statementDebt = (
+  data: Parameters<typeof statementSheets>[0],
+): number =>
+  statementSheets(data).reduce(
+    (s, { sheet }) => s + Math.max(0, sheet.totals.balanceDue),
+    0,
+  );
+
+export interface StatementPart {
+  /** Owed before the first row that is shown. */
+  brought: number;
+  rows: any[];
+  supplied: number;
+  paid: number;
+  balance: number;
+}
+
+/** A statement between two days. What was owed before is brought forward. */
+export function statementBetween(
+  data: DeliveryData,
+  from: string,
+  to: string,
+): StatementPart {
+  const { rows } = recalculateLedger(data);
+  let brought = 0;
+  const shown: any[] = [];
+  for (const r of rows) {
+    const day = recordDay(r.date);
+    if (to && day && day > to) continue;
+    // Debt from an older sheet has no day: it was there before the first one.
+    if (from && (!day || day < from)) brought += Number(r.amount) || 0;
+    else shown.push(r);
+  }
+  const part = recalculateLedger({
+    columns: [],
+    totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
+    rows: [{ reg: "Carried Over Debt", amount: brought } as any, ...shown],
+  });
+  return {
+    brought,
+    rows: part.rows.slice(1),
+    supplied: part.totals.totalSupplied,
+    paid: part.totals.totalPayments,
+    balance: part.totals.balanceDue,
+  };
 }

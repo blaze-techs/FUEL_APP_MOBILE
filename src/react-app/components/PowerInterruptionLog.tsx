@@ -2,7 +2,8 @@
  * logs grid interruptions (start → end), computes downtime and whether the
  * backup generator picked up the load. Cloud KV `power_outages`.
  */
-import { Zap, ZapOff, Plus } from "lucide-react";
+import { Plus, Trash2, Zap, ZapOff } from "lucide-react";
+import { toastError } from "@/react-app/lib/toast";
 import { useMemo, useState } from "react";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
@@ -31,7 +32,8 @@ export default function PowerInterruptionLog() {
 
   const addOutage = () => {
     const d = Number(duration);
-    if (!startTime.trim() || !d || d <= 0) return;
+    if (!startTime.trim()) return toastError("Enter when the power went.");
+    if (!(d > 0)) return toastError("Enter how many minutes it lasted.");
     setOutages((prev) => [
       ...(prev || []),
       {
@@ -103,9 +105,7 @@ export default function PowerInterruptionLog() {
       </div>
       <div className="space-y-1.5">
         {(outages || []).length === 0 ? (
-          <p className="text-sm text-gray-500 py-2">
-            No outages logged — great connectivity.
-          </p>
+          <p className="text-sm text-gray-500 py-2">No power cuts logged.</p>
         ) : (
           [...(outages || [])]
             .reverse()
@@ -131,6 +131,18 @@ export default function PowerInterruptionLog() {
                 >
                   {o.generatorRan ? "Generator OK" : "No backup"}
                 </span>
+                <button
+                  type="button"
+                  aria-label={`Delete the outage of ${o.date} ${o.startTime}`}
+                  className="p-1 text-red-600"
+                  onClick={() =>
+                    setOutages((prev) =>
+                      (prev || []).filter((x) => x.id !== o.id),
+                    )
+                  }
+                >
+                  <Trash2 size={14} />
+                </button>
               </div>
             ))
         )}

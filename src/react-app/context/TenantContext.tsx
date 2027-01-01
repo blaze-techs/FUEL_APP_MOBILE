@@ -272,6 +272,7 @@ export function getVisibleTabs(
     { id: "fueltypes", required: "fueltypes" },
     { id: "quality", required: "quality" },
     { id: "maintenance", required: "maintenance" },
+    { id: "generator", required: "maintenance" },
     { id: "regional", required: "compliance" },
     { id: "integration", required: "integrations" },
     { id: "communication", required: "email" },

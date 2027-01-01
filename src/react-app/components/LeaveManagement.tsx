@@ -253,16 +253,16 @@ export default function LeaveManagement() {
       CLOUD_LEAVE_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
-          setRequests(normalizeRequests(val));
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val)) setRequests(normalizeRequests(val));
       },
     );
     const unsubT = cloudStorageService.subscribe<unknown[]>(
       CLOUD_TYPES_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
-          setTypes(normalizeTypes(val));
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val)) setTypes(normalizeTypes(val));
       },
     );
     return () => {

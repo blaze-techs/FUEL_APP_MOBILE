@@ -12,6 +12,7 @@ import {
   decompressBlob,
 } from "@/react-app/lib/compression";
 import cloudStorageService from "./cloud-storage-service";
+import { shownTags, tagsOf, type Facts } from "./document-filing";
 
 const BUCKET = "fuelpro-files";
 
@@ -25,7 +26,8 @@ interface DocMetadata {
   uploadedAt: string;
   updatedAt: string;
   folderPath?: string;
-  content?: string;
+  /** What it is, in a few words. */
+  summary?: string;
   thumbnail?: string;
   stationId?: string | null;
 }
@@ -61,147 +63,18 @@ function rowToMeta(r: DocRow): DocMetadata {
     uploadedAt: r.created_at,
     updatedAt: r.updated_at || r.created_at,
     folderPath: r.folder_path || "",
+    summary: r.description || "",
     thumbnail: r.thumbnail || undefined,
     stationId: r.station_id,
   };
-}
-
-/** Map a business category to a default folder name (used for auto-sorting). */
-const CATEGORY_TO_FOLDER: Record<string, string> = {
-  "M-PESA Receipt": "M-PESA Receipts",
-  Invoice: "Invoices",
-  "Delivery Note": "Delivery Notes",
-  Payroll: "Payroll",
-  "Sales Report": "Sales Reports",
-  "Expense Claim": "Expense Claims",
-  Compliance: "Compliance",
-  Inventory: "Inventory",
-  "Fuel Document": "Fuel Documents",
-  Legal: "Legal",
-  Report: "Reports",
-  General: "General",
-};
-
-/**
- * Silently read a file's text content (best-effort) and classify it into a
- * business category. For text-like files we inspect the content; for binary
- * files (PDF/images/archives/media) we fall back to filename heuristics.
- */
-async function classifyFile(
-  file: File,
-): Promise<{ category: string; folder: string }> {
-  const lowerName = file.name.toLowerCase();
-  const mime = (file.type || "").toLowerCase();
-
-  // Attempt to read text content for text-like files (txt, csv, json, md, plain).
-  let text = "";
-  const isTextish =
-    mime.startsWith("text/") ||
-    mime.includes("csv") ||
-    mime.includes("json") ||
-    /\.(txt|csv|json|md|rst|log|xml|html?)$/i.test(lowerName);
-  if (isTextish) {
-    try {
-      text = (await file.text()).toLowerCase().slice(0, 20000);
-    } catch {
-      text = "";
-    }
-  }
-
-  const haystack = `${lowerName}\n${text}`;
-  const match = (re: RegExp) => re.test(haystack);
-
-  // M-PESA / payment receipts — strong signals in content (M-PESA confirmation
-  // codes, amounts, phone numbers) plus filename hints.
-  if (
-    match(
-      /mpesa|m-pesa|lipa\s?na\s?mpesa|stk\s?push|confirmation\s?code|transaction\s?id|paid\s?(ksh|kes)|payment\s?received|receipt\s?no/i,
-    )
-  ) {
-    return cat("M-PESA Receipt");
-  }
-  if (
-    match(
-      /invoice|proforma|bill\s?to|tax\s?invoice|vat|amount\s?due|balance\s?due|subtotal|total\s?due/i,
-    )
-  ) {
-    return cat("Invoice");
-  }
-  if (
-    match(
-      /delivery\s?note|waybill|dispatch|consignment|goods\s?received|grn|received\s?from|delivered/i,
-    )
-  ) {
-    return cat("Delivery Note");
-  }
-  if (
-    match(
-      /payroll|payslip|salary|gross\s?pay|net\s?pay|nhif|nssf|sha|paye|overtime|deductions/i,
-    )
-  ) {
-    return cat("Payroll");
-  }
-  if (
-    match(
-      /sales\s?report|daily\s?sales|shift\s?report|pump\s?reading|revenue|closing\s?stock|closing\s?sales|litres\s?sold/i,
-    )
-  ) {
-    return cat("Sales Report");
-  }
-  if (
-    match(
-      /expense|petty\s?cash|reimburse|voucher|claim|spent|paid\s?for|petrol\s?expense/i,
-    )
-  ) {
-    return cat("Expense Claim");
-  }
-  if (
-    match(
-      /compliance|audit|kra|tax\s?pin|nema|epra|license|permit|regulation|certificate/i,
-    )
-  ) {
-    return cat("Compliance");
-  }
-  if (
-    match(
-      /inventory|stock|dip\s?reading|tank|reconcil|opening\s?stock|closing\s?stock|stock\s?count/i,
-    )
-  ) {
-    return cat("Inventory");
-  }
-  if (
-    match(
-      /fuel|diesel|petrol|gas\s?oil|lpg|kerosene|octane|litres?\s?delivered|fuel\s?delivery/i,
-    )
-  ) {
-    return cat("Fuel Document");
-  }
-  if (
-    match(
-      /contract|agreement|legal|memo|clause|party\s?of|terms\s?and\s?conditions|non-?disclosure/i,
-    )
-  ) {
-    return cat("Legal");
-  }
-  if (match(/report|monthly|annual|quarterly|summary|statement|performance/i)) {
-    return cat("Report");
-  }
-  return cat("General");
-
-  function cat(c: string): { category: string; folder: string } {
-    return { category: c, folder: CATEGORY_TO_FOLDER[c] || "General" };
-  }
 }
 
 export async function saveDocument(
   file: File,
   opts?: {
     folderPath?: string;
-    content?: string;
     thumbnail?: string;
     stationId?: string | null;
-    /** When true (default), auto-sort the file into a folder by content. */
-    autoSort?: boolean;
   },
 ): Promise<DocMetadata> {
   const supabase = getSupabaseClient();
@@ -210,21 +83,6 @@ export async function saveDocument(
   } = await supabase.auth.getUser();
   if (!user) throw new Error("Not authenticated — cannot upload document.");
 
-  const autoSort = opts?.autoSort !== false;
-  // Classify by reading the file content (best-effort). This runs silently.
-  let category = autoCategorize(file.name);
-  let folder = opts?.folderPath || "";
-  if (autoSort) {
-    try {
-      const classified = await classifyFile(file);
-      category = classified.category;
-      // An explicit folder wins over auto-sort; otherwise use the classified folder.
-      if (!folder) folder = classified.folder;
-    } catch {
-      // Fall back to filename-based categorization + empty folder.
-    }
-  }
-  const tags = getTags(file.name, category);
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
   const baseFilePath = `documents/${user.id}/${Date.now()}-${safeName}`;
 
@@ -268,10 +126,10 @@ export async function saveDocument(
       file_type: file.type || "application/octet-stream",
       file_size: storedSize,
       mime_type: file.type || null,
-      category,
+      category: "General",
       storage_bucket: BUCKET,
-      tags,
-      folder_path: folder || "",
+      tags: fileTags(file.name),
+      folder_path: opts?.folderPath || "",
       thumbnail: opts?.thumbnail || null,
     })
     .select()
@@ -323,57 +181,31 @@ export async function getDocument(
 }
 
 export async function listDocuments(opts?: {
-  category?: string;
-  search?: string;
-  folderPath?: string;
   stationId?: string | null;
+  throwOnFailure?: boolean;
 }): Promise<DocMetadata[]> {
   const supabase = getSupabaseClient();
-  let query = supabase
-    .from("user_documents")
-    .select("*")
-    .order("created_at", { ascending: false });
-  // Station scoping (sub-user isolation). null stationId => user-level docs only.
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
+  const out: DocMetadata[] = [];
+  // The server gives at most 1000 at a time.
+  for (let from = 0; ; from += 1000) {
+    let query = supabase
+      .from("user_documents")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .range(from, from + 999);
+    // Station scoping (sub-user isolation). No station: user-level docs only.
+    query = opts?.stationId
+      ? query.eq("station_id", opts.stationId)
+      : query.is("station_id", null);
+    const { data, error } = await query;
+    if (error || !data) {
+      if (opts?.throwOnFailure)
+        throw new Error(error?.message || "The documents could not be read");
+      return out;
+    }
+    out.push(...(data as DocRow[]).map(rowToMeta));
+    if (data.length < 1000) return out;
   }
-  if (opts?.category && opts.category !== "All") {
-    query = query.eq("category", opts.category);
-  }
-  if (opts?.search) {
-    query = query.ilike("file_name", `%${opts.search}%`);
-  }
-  if (opts?.folderPath !== undefined) {
-    query = query.eq("folder_path", opts.folderPath);
-  }
-  const { data, error } = await query;
-  if (error || !data) return [];
-  return (data as DocRow[]).map(rowToMeta);
-}
-
-/** List every distinct folder (folder_path) for the current user/station. */
-export async function listFolders(opts?: {
-  stationId?: string | null;
-}): Promise<string[]> {
-  const supabase = getSupabaseClient();
-  let query = supabase
-    .from("user_documents")
-    .select("folder_path")
-    .order("folder_path", { ascending: true });
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
-  }
-  const { data, error } = await query;
-  if (error || !data) return [];
-  const set = new Set<string>();
-  (data as { folder_path: string | null }[]).forEach((d) => {
-    if (d.folder_path) set.add(d.folder_path);
-  });
-  return Array.from(set).sort((a, b) => a.localeCompare(b));
 }
 
 const FOLDERS_KEY = "document_folders";
@@ -436,68 +268,82 @@ export async function renameDocument(
   if (error) throw new Error(`Rename failed: ${error.message}`);
 }
 
-/**
- * Rename a folder: update folder_path on every document currently in that
- * folder to the new name (within the same station scope).
- */
+/** The folder itself, or one inside it. */
+export const inFolder = (path: string, folder: string) =>
+  path === folder || path.startsWith(`${folder}/`);
+
+/** Give every document in a folder, and in the ones inside it, a new path. */
+async function movePaths(
+  folder: string,
+  to: (path: string) => string,
+  stationId?: string | null,
+): Promise<number> {
+  const docs = (
+    await listDocuments({ stationId, throwOnFailure: true })
+  ).filter((d) => inFolder(d.folderPath || "", folder));
+  for (const path of new Set(docs.map((d) => d.folderPath!))) {
+    const { error } = await getSupabaseClient()
+      .from("user_documents")
+      .update({ folder_path: to(path), updated_at: new Date().toISOString() })
+      .in(
+        "id",
+        docs.filter((d) => d.folderPath === path).map((d) => d.id),
+      );
+    if (error) throw new Error(`The files were not moved: ${error.message}`);
+  }
+  return docs.length;
+}
+
+/** Rename a folder. The folders inside it come along. */
 export async function renameFolder(
   oldName: string,
   newName: string,
   opts?: { stationId?: string | null },
 ): Promise<number> {
   if (!oldName || oldName === newName) return 0;
-  const supabase = getSupabaseClient();
-  let query = supabase
-    .from("user_documents")
-    .update({ folder_path: newName, updated_at: new Date().toISOString() })
-    .eq("folder_path", oldName);
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
-  }
-  const { data, error } = await query.select("id");
-  if (error) throw new Error(`Rename folder failed: ${error.message}`);
-  return data?.length || 0;
+  const to = (path: string) => newName + path.slice(oldName.length);
+  const moved = await movePaths(oldName, to, opts?.stationId);
+  await updateSavedFolders(
+    (list) => [...list.map((f) => (inFolder(f, oldName) ? to(f) : f)), newName],
+    opts?.stationId,
+  );
+  return moved;
 }
 
-/**
- * Delete a folder by moving all its documents to a target folder (or to the
- * unfiled/root bucket if none provided). Returns the number of moved docs.
- */
+/** Delete a folder and the ones inside it. Their documents become unfiled. */
 export async function deleteFolder(
   folderName: string,
-  opts?: { stationId?: string | null; moveTo?: string },
+  opts?: { stationId?: string | null },
 ): Promise<number> {
-  const supabase = getSupabaseClient();
-  const target = opts?.moveTo ?? "";
-  let query = supabase
-    .from("user_documents")
-    .update({ folder_path: target, updated_at: new Date().toISOString() })
-    .eq("folder_path", folderName);
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
-  }
-  const { data, error } = await query.select("id");
-  if (error) throw new Error(`Delete folder failed: ${error.message}`);
-  return data?.length || 0;
+  const moved = await movePaths(folderName, () => "", opts?.stationId);
+  await updateSavedFolders(
+    (list) => list.filter((f) => !inFolder(f, folderName)),
+    opts?.stationId,
+  );
+  return moved;
 }
 
-/** Re-sort an already-uploaded document into the best folder by re-classifying. */
-export async function autoSortDocument(id: string): Promise<void> {
+/** Keep what was found in a document, and put it in its folder. */
+export async function fileDocument(
+  doc: DocMetadata,
+  found: Facts,
+  folderPath: string,
+): Promise<void> {
   const supabase = getSupabaseClient();
-  const { data: row } = await supabase
+  const { error } = await supabase
     .from("user_documents")
-    .select("*")
-    .eq("id", id)
-    .single();
-  if (!row) return;
-  const r = row as DocRow;
-  const category = autoCategorize(r.file_name);
-  const folder = CATEGORY_TO_FOLDER[category] || "General";
-  await updateDocumentFolder(id, folder);
+    .update({
+      category: found.category,
+      description: found.summary || null,
+      tags: [
+        ...doc.tags.filter((t) => shownTags([t]).length),
+        ...tagsOf(found),
+      ],
+      folder_path: folderPath,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", doc.id);
+  if (error) throw new Error(`The document was not filed: ${error.message}`);
 }
 
 export async function deleteDocument(id: string): Promise<void> {
@@ -520,76 +366,27 @@ export async function deleteDocument(id: string): Promise<void> {
   }
 }
 
-export async function countDocuments(opts?: {
-  stationId?: string | null;
-}): Promise<number> {
-  const supabase = getSupabaseClient();
-  let query = supabase
-    .from("user_documents")
-    .select("*", { count: "exact", head: true });
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
-  }
-  const { count, error } = await query;
-  if (error) return 0;
-  return count || 0;
-}
-
-export async function getTotalStorageUsed(opts?: {
-  stationId?: string | null;
-}): Promise<number> {
-  const supabase = getSupabaseClient();
-  let query = supabase.from("user_documents").select("file_size");
-  if (opts?.stationId !== undefined && opts.stationId !== null) {
-    query = query.eq("station_id", opts.stationId);
-  } else {
-    query = query.is("station_id", null);
-  }
-  const { data, error } = await query;
-  if (error || !data) return 0;
-  return (data as { file_size: number }[]).reduce(
-    (sum, d) => sum + (d.file_size || 0),
-    0,
-  );
-}
-
-// Auto-categorization engine
-function autoCategorize(filename: string): string {
-  const name = filename.toLowerCase();
-  if (/receipt|mpesa|payment|transaction|lipa|stk/i.test(name))
-    return "M-PESA Receipt";
-  if (/invoice|bill|quote|proforma/i.test(name)) return "Invoice";
-  if (/delivery|waybill|dispatch|consignment|grn/i.test(name))
-    return "Delivery Note";
-  if (/payroll|salary|staff|wage|payslip|nhif|nssf|sha/i.test(name))
-    return "Payroll";
-  if (/sales|daily|shift|pump|revenue|closing/i.test(name))
-    return "Sales Report";
-  if (/expense|petty|reimburs|voucher|claim/i.test(name))
-    return "Expense Claim";
-  if (/audit|compliance|kra|tax|nema|epra|license/i.test(name))
-    return "Compliance";
-  if (/stock|inventory|dip|tank|reconcil/i.test(name)) return "Inventory";
-  if (/fuel|diesel|petrol|gas|oil|lpg/i.test(name)) return "Fuel Document";
-  if (/contract|agreement|legal|memo/i.test(name)) return "Legal";
-  if (/report|monthly|annual|quarterly/i.test(name)) return "Report";
-  return "General";
-}
-
-function getTags(filename: string, category: string): string[] {
-  const name = filename.toLowerCase();
-  const tags: string[] = [category];
-  if (/\.pdf$/i.test(name)) tags.push("pdf");
-  if (/\.docx?$/i.test(name)) tags.push("word");
-  if (/\.xlsx?$/i.test(name)) tags.push("excel");
-  if (/\.csv$/i.test(name)) tags.push("csv");
-  if (/\.(jpg|jpeg|png|gif|webp)$/i.test(name)) tags.push("image");
-  if (/\.(txt|md|rst)$/i.test(name)) tags.push("text");
-  if (/\.zip$/i.test(name)) tags.push("archive");
-  if (/202\d/.test(name)) tags.push(name.match(/202\d/)?.[0] || "2025");
-  return tags;
+/** What kind of file it is. What it says is added once it is read. */
+function fileTags(filename: string): string[] {
+  const ext = filename.toLowerCase().split(".").pop() || "";
+  const kinds: Record<string, string> = {
+    pdf: "pdf",
+    doc: "word",
+    docx: "word",
+    xls: "excel",
+    xlsx: "excel",
+    csv: "csv",
+    jpg: "image",
+    jpeg: "image",
+    png: "image",
+    gif: "image",
+    webp: "image",
+    heic: "image",
+    txt: "text",
+    md: "text",
+    zip: "archive",
+  };
+  return kinds[ext] ? [kinds[ext]] : [];
 }
 
 // Ordered so related types sit together: payments/sales paperwork, then
@@ -607,6 +404,9 @@ export const CATEGORIES = [
   "Compliance",
   "Legal",
   "Fuel Document",
+  "Customer Fuel",
+  "Bank Statement",
+  "Letter",
   "General",
 ] as const;
 

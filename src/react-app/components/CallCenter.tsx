@@ -348,16 +348,16 @@ export default function CallCenter() {
       CLOUD_CALLS_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
-          setCalls(normalizeCalls(val));
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val)) setCalls(normalizeCalls(val));
       },
     );
     const unsubQ = cloudStorageService.subscribe<unknown[]>(
       CLOUD_QUEUES_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
-          setQueues(normalizeQueues(val));
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val)) setQueues(normalizeQueues(val));
       },
     );
     return () => {

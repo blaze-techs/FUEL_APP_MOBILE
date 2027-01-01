@@ -1,224 +1,211 @@
-/* PunchCardLoyalty — reverse-engineered Veira CRM "Punch Card System" mode:
- * visit-count-based rewards — e.g. "10th visit free" — where each customer
- * visit stamps their card and a full card redeems the reward. Complements
- * the points-based Customer Loyalty tab (which tracks spend points) with a
- * visits-based scheme. Cloud KV `punch_cards` (station-scoped).
- */
-import { Gift, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+/* Punch cards: a stamp a visit, and a reward when the card is full. A sale at
+ * the till to a member with a card stamps it, once a day. */
+import { Gift, Plus, Stamp, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import { toastSuccess, toastError } from "@/react-app/lib/toast";
-
-const KEY = "punch_cards";
-const GOAL_KEY = "punch_card_goal";
-
-interface PunchCard {
-  id: string;
-  customerName: string;
-  visits: number;
-  reward: string;
-}
-
-function id() {
-  return `pc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-}
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { useLoyalty, type PunchCard } from "@/react-app/lib/useLoyalty";
 
 export default function PunchCardLoyalty() {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const { data: cards, setData: setCards } = useCloudKV<PunchCard[]>(
-    KEY,
+  const { customers } = useLoyalty(stationId);
+  const { data, setData: setCards } = useCloudKV<PunchCard[]>(
+    "punch_cards",
     stationId,
     [],
   );
   const { data: goal, setData: setGoal } = useCloudKV<number>(
-    GOAL_KEY,
+    "punch_card_goal",
     stationId,
     10,
   );
+  const cards = Array.isArray(data) ? data : [];
+  const target = Number(goal) > 0 ? Number(goal) : 10;
+  const [name, setName] = useState("");
+  const [reward, setReward] = useState("");
+  const [newGoal, setNewGoal] = useState("");
+  const full = cards.filter((c) => c.visits >= target);
 
-  const [form, setForm] = useState({ customerName: "", reward: "" });
-  const [goalInput, setGoalInput] = useState("");
-
-  const target = goal ?? 10;
-
-  const addCard = () => {
-    const name = form.customerName.trim();
-    if (!name) return toastError("Customer name is required.");
-    setCards([
-      ...(cards || []),
+  const change = (id: string, d: Partial<PunchCard>) =>
+    setCards((list) =>
+      (list || []).map((c) => (c.id === id ? { ...c, ...d } : c)),
+    );
+  const add = () => {
+    const who = name.trim();
+    if (!who) return toastError("Choose or type the customer.");
+    if (cards.some((c) => c.customerName.toLowerCase() === who.toLowerCase()))
+      return toastError(`${who} already has a card.`);
+    const member = customers.find(
+      (c) => c.name.toLowerCase() === who.toLowerCase(),
+    );
+    setCards((list) => [
       {
-        id: id(),
-        customerName: name,
+        id: `pc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+        customerName: who,
+        customerId: member?.id,
         visits: 0,
-        reward: form.reward.trim() || "Free reward",
+        reward: reward.trim() || "Free reward",
       },
+      ...(list || []),
     ]);
-    setForm({ customerName: "", reward: "" });
-    toastSuccess(`Punch card created for ${name}.`);
+    setName("");
+    toastSuccess(`Punch card made for ${who}.`);
   };
-
-  const stamp = (card: PunchCard) => {
-    setCards(
-      (cards || []).map((c) =>
-        c.id === card.id ? { ...c, visits: c.visits + 1 } : c,
-      ),
-    );
-    toastSuccess(`${card.customerName}: ${card.visits + 1}/${target} stamps.`);
-  };
-
-  const redeem = (card: PunchCard) => {
-    if (card.visits < target) {
-      return toastError(
-        `Not full yet — ${target - card.visits} visit(s) left.`,
-      );
-    }
-    setCards(
-      (cards || []).map((c) => (c.id === card.id ? { ...c, visits: 0 } : c)),
-    );
-    toastSuccess(
-      `"${card.reward}" redeemed for ${card.customerName}. Card reset.`,
-    );
-  };
-
-  const remove = (card: PunchCard) => {
-    setCards((cards || []).filter((c) => c.id !== card.id));
-    toastSuccess("Card removed.");
-  };
-
-  const applyGoal = () => {
-    const n = parseInt(goalInput, 10);
-    if (Number.isFinite(n) && n > 0 && n <= 100) {
-      setGoal(n);
-      setGoalInput("");
-      toastSuccess(`Punch goal set to ${n} visits.`);
-    } else {
-      toastError("Enter a goal between 1 and 100 visits.");
-    }
-  };
-
-  const fullCards = useMemo(
-    () => (cards || []).filter((c) => c.visits >= target),
-    [cards, target],
-  );
 
   return (
-    <div className="card space-y-4 rounded border">
-      <div className="flex items-center gap-2">
-        <Gift className="w-5 h-5 text-pink-500" />
-        <div>
-          <h4 className="font-bold text-gray-900 dark:text-white">
-            Punch Cards (Visits-based Loyalty)
-          </h4>
-          <p className="text-xs text-gray-500">
-            Veira punch-card mode: {fullCards.length} card(s) ready to redeem of{" "}
-            {(cards || []).length}.
-          </p>
-        </div>
+    <section className="space-y-4">
+      <div>
+        <h3 className="flex items-center gap-2 text-lg font-bold">
+          <Gift size={18} /> Punch cards
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          {target} visits fill a card. The till stamps the cards of members; use
+          Stamp for everyone else.
+        </p>
       </div>
-
-      <div className="flex items-center gap-2 text-xs">
-        <span className="text-gray-500">Goal:</span>
-        <input
-          type="number"
-          min={1}
-          max={100}
-          value={goalInput}
-          onChange={(e) => setGoalInput(e.target.value)}
-          placeholder={`${target} visits`}
-          className="w-20 px-2 py-1 rounded text-xs"
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <Stat label="Cards" value={cards.length} />
+        <Stat
+          label="Full, ready to redeem"
+          value={full.length}
+          tone={full.length ? "good" : "plain"}
         />
+        <Stat
+          label="Rewards given"
+          value={cards.reduce((s, c) => s + (c.redeemed || 0), 0)}
+        />
+      </div>
+      <div className="card grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Field label="Customer">
+          <input
+            className={inputClass}
+            list="punch-members"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <datalist id="punch-members">
+            {customers.map((c) => (
+              <option key={c.id} value={c.name} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Reward">
+          <input
+            className={inputClass}
+            placeholder="e.g. Free 5 L of fuel"
+            value={reward}
+            onChange={(e) => setReward(e.target.value)}
+          />
+        </Field>
+        <button type="button" className="btn btn-primary" onClick={add}>
+          <Plus size={16} /> New card
+        </button>
+        <Field label="Visits to fill a card">
+          <input
+            className={inputClass}
+            inputMode="numeric"
+            placeholder={String(target)}
+            value={newGoal}
+            onChange={(e) => setNewGoal(e.target.value)}
+          />
+        </Field>
         <button
-          onClick={applyGoal}
-          className="btn btn-secondary !p-1.5 !text-xs"
+          type="button"
+          className="btn btn-outline"
+          onClick={() => {
+            const n = Math.trunc(Number(newGoal));
+            if (!(n >= 1 && n <= 100))
+              return toastError("Enter a number from 1 to 100.");
+            setGoal(n);
+            setNewGoal("");
+            toastSuccess(`${n} visits now fill a card.`);
+          }}
         >
           Set
         </button>
       </div>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Customer</p>
-          <input
-            value={form.customerName}
-            onChange={(e) =>
-              setForm((f) => ({ ...f, customerName: e.target.value }))
-            }
-            placeholder="Customer name"
-            className="px-2 py-1 rounded text-xs"
-          />
-        </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Reward</p>
-          <input
-            value={form.reward}
-            onChange={(e) => setForm((f) => ({ ...f, reward: e.target.value }))}
-            placeholder="e.g. Free 5L fuel"
-            className="px-2 py-1 rounded text-xs"
-          />
-        </div>
-        <button onClick={addCard} className="btn btn-primary !p-2 !text-xs">
-          <Plus className="w-3 h-3" /> New Card
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-        {(cards || []).map((card) => {
-          const full = card.visits >= target;
-          const pct = Math.min(100, (card.visits / target) * 100);
-          return (
-            <div
-              key={card.id}
-              className={`rounded border p-3 space-y-2 ${full ? "border-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20" : "border-gray-200 dark:border-gray-700"}`}
-            >
-              <div className="flex items-center justify-between">
-                <p className="font-semibold text-sm">{card.customerName}</p>
-                <button
-                  onClick={() => remove(card)}
-                  className="text-red-500"
-                  aria-label="Remove card"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-              <p className="text-xs text-gray-500">{card.reward}</p>
-              <div className="h-2 bg-gray-100 dark:bg-gray-800 rounded overflow-hidden">
-                <div
-                  className={`h-full ${full ? "bg-emerald-500" : "bg-pink-500"}`}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span>
-                  {card.visits}/{target} visits
-                </span>
-                <div className="flex gap-1">
+      {cards.length === 0 ? (
+        <Empty>No punch cards yet.</Empty>
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {cards.map((c) => {
+            const done = c.visits >= target;
+            return (
+              <li key={c.id} className="card space-y-2 !p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold">{c.customerName}</p>
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      {c.reward}
+                    </p>
+                  </div>
                   <button
-                    onClick={() => stamp(card)}
-                    className="btn btn-secondary !p-1 !text-xs"
-                    disabled={full}
+                    type="button"
+                    aria-label={`Delete the card of ${c.customerName}`}
+                    className="p-1 text-red-600"
+                    onClick={() =>
+                      setCards((list) =>
+                        (list || []).filter((x) => x.id !== c.id),
+                      )
+                    }
                   >
-                    Stamp
-                  </button>
-                  <button
-                    onClick={() => redeem(card)}
-                    className="btn btn-primary !p-1 !text-xs"
-                    disabled={!full}
-                  >
-                    Redeem
+                    <Trash2 size={16} />
                   </button>
                 </div>
-              </div>
-            </div>
-          );
-        })}
-        {(cards || []).length === 0 && (
-          <p className="text-xs text-gray-500 col-span-full">
-            No punch cards yet — create one per frequent customer.
-          </p>
-        )}
-      </div>
-    </div>
+                <div
+                  className="flex flex-wrap gap-1"
+                  role="img"
+                  aria-label={`${c.visits} of ${target} stamps`}
+                >
+                  {Array.from({ length: Math.min(target, 20) }, (_, i) => (
+                    <span
+                      key={i}
+                      className={`h-4 w-4 rounded-full border ${i < (c.visits / target) * Math.min(target, 20) ? "border-amber-600 bg-amber-500" : "border-gray-400"}`}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm tabular-nums">
+                    {Math.min(c.visits, target)} of {target}
+                  </span>
+                  {done ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary !py-1.5 !text-sm"
+                      onClick={() => {
+                        change(c.id, {
+                          visits: 0,
+                          redeemed: (c.redeemed || 0) + 1,
+                        });
+                        toastSuccess(`${c.reward} given to ${c.customerName}.`);
+                      }}
+                    >
+                      Redeem
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-outline !py-1.5 !text-sm"
+                      onClick={() =>
+                        change(c.id, {
+                          visits: c.visits + 1,
+                          lastStamp: todayLocalISO(),
+                        })
+                      }
+                    >
+                      <Stamp size={14} /> Stamp
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }

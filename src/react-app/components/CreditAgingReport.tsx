@@ -1,185 +1,188 @@
-/* CreditAgingReport — classic debt-aging buckets (eVMI/credit-analytics
- * style): reads `credit_accounts` and `credit_transactions` cloud KVs and
- * groups outstanding balances into 0–30 / 31–60 / 61–90 / 90+ day buckets
- * based on the last purchase date, with a risk flag for aged debt.
- */
-import { CalendarClock, Link2 } from "lucide-react";
-import { useMemo } from "react";
-import { useStations } from "@/react-app/context/StationContext";
-import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+/* How old each debt is. Payments settle the oldest purchases first; the part
+ * still unpaid is put in the column of its own age. */
+import { CalendarClock, Download, Printer } from "lucide-react";
+import { Empty, Stat } from "@/react-app/components/ui/Bits";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { BUCKETS } from "@/react-app/lib/customer-ledger";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import {
   navigateToTab,
   type CreditPrefill,
 } from "@/react-app/lib/mpesa-integration-service";
-import { creditBalance } from "@/react-app/lib/record-fields";
+import { toastError } from "@/react-app/lib/toast";
+import { printHtml } from "@/react-app/lib/unified-print";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
-interface AccountLike {
-  id?: string;
-  customerName?: string;
-  name?: string;
-  createdDate?: string;
-}
-
-interface TxnLike {
-  accountId?: string;
-  type?: string;
-  date?: string;
-  createdAt?: string;
-}
-
-interface AgingRow {
-  customer: string;
-  balance: number;
-  days: number;
-  bucket: "0-30" | "31-60" | "61-90" | "90+";
-}
+const esc = (s: string) => s.replace(/[<>&]/g, "");
 
 export default function CreditAgingReport() {
-  const { currentStation } = useStations();
-  const stationId = currentStation?.id;
   const currency = getCurrencySymbol();
-  const { data: accounts } = useCloudKV<AccountLike[]>(
-    "credit_accounts",
-    stationId,
-    [],
-  );
-  const { data: txns } = useCloudKV<TxnLike[]>(
-    "credit_transactions",
-    stationId,
-    [],
-  );
+  const { debts, total, overdue } = useCustomerDebts();
+  const rows = debts
+    .filter((d) => d.owed > 0.005)
+    .sort((a, b) => b.oldestDays - a.oldestDays);
+  const fmt = (v: number) => (v ? formatNumber(v, 2) : "");
+  const sum = (b: (typeof BUCKETS)[number]) =>
+    rows.reduce((s, r) => s + r.buckets[b], 0);
+  const head = [
+    "Customer",
+    ...BUCKETS.map((b) => `${b} days`),
+    "Owes",
+    "Overdue",
+  ];
 
-  const rows = useMemo<AgingRow[]>(() => {
-    const now = Date.now();
-    return (accounts || [])
-      .filter((a) => creditBalance(a) > 0)
-      .map((a) => {
-        const purchases = (txns || []).filter(
-          (t) =>
-            t.accountId === a.id &&
-            (t.type === "purchase" || t.type === "Purchase"),
-        );
-        const last =
-          purchases
-            .map((t) => t.date || t.createdAt || "")
-            .sort()
-            .pop() ||
-          a.createdDate ||
-          "";
-        const days = last
-          ? Math.max(0, Math.floor((now - new Date(last).getTime()) / 86400000))
-          : 0;
-        const bucket: AgingRow["bucket"] =
-          days <= 30
-            ? "0-30"
-            : days <= 60
-              ? "31-60"
-              : days <= 90
-                ? "61-90"
-                : "90+";
-        return {
-          customer: a.customerName || a.name || a.id || "Customer",
-          balance: creditBalance(a),
-          days,
-          bucket,
-        };
-      })
-      .sort((a, b) => b.days - a.days);
-  }, [accounts, txns]);
-
-  const summaries = useMemo(() => {
-    const buckets: Record<string, { count: number; total: number }> = {
-      "0-30": { count: 0, total: 0 },
-      "31-60": { count: 0, total: 0 },
-      "61-90": { count: 0, total: 0 },
-      "90+": { count: 0, total: 0 },
-    };
-    for (const r of rows) {
-      buckets[r.bucket].count++;
-      buckets[r.bucket].total += r.balance;
-    }
-    return buckets;
-  }, [rows]);
+  const print = () =>
+    void printHtml(
+      `<h2>Debts by age, ${todayLocalISO()}</h2><table><thead><tr>${head
+        .map((h) => `<th>${h}</th>`)
+        .join("")}</tr></thead><tbody>${rows
+        .map(
+          (r) =>
+            `<tr><td>${esc(r.name)}</td>${[...BUCKETS.map((b) => r.buckets[b]), r.owed, r.overdue].map((v) => `<td style="text-align:right">${fmt(v)}</td>`).join("")}</tr>`,
+        )
+        .join(
+          "",
+        )}<tr><th>Total</th>${[...BUCKETS.map(sum), total, overdue].map((v) => `<th style="text-align:right">${formatNumber(v, 2)}</th>`).join("")}</tr></tbody></table>`,
+      { title: "Debts by age" },
+    ).catch((e) => toastError((e as Error).message));
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-      <h3 className="font-semibold text-gray-900 dark:text-gray-900 dark:text-white flex items-center gap-2">
-        <CalendarClock size={16} /> Credit Aging Report
-      </h3>
-      <p className="text-xs text-gray-500 mb-4">
-        Outstanding credit balances grouped by days since last purchase.
-      </p>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
-        {Object.entries(summaries).map(([bucket, s]) => (
-          <div
-            key={bucket}
-            className={`rounded-lg p-3 text-center border ${bucket === "90+" ? "border-red-300 bg-red-50 dark:bg-red-900/20" : bucket === "61-90" ? "border-amber-300 bg-amber-50 dark:bg-amber-900/20" : "border-gray-200 dark:border-gray-600"}`}
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-lg font-bold">
+            <CalendarClock size={18} /> Debts by age
+          </h3>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Credit accounts and fuel statements together. A statement counts as
+            overdue after 30 days.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={!rows.length}
+            onClick={() =>
+              downloadCsv(`debts-by-age-${todayLocalISO()}.csv`, [
+                head,
+                ...rows.map((r) => [
+                  r.name,
+                  ...BUCKETS.map((b) => r.buckets[b]),
+                  r.owed.toFixed(2),
+                  r.overdue.toFixed(2),
+                ]),
+              ])
+            }
           >
-            <p className="text-xs text-gray-500">{bucket} days</p>
-            <p className="font-bold text-gray-900 dark:text-gray-900 dark:text-white">
-              {currency}
-              {s.total.toLocaleString()}
-            </p>
-            <p className="text-[11px] text-gray-500">{s.count} accounts</p>
-          </div>
+            <Download size={16} /> CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={!rows.length}
+            onClick={print}
+          >
+            <Printer size={16} /> Print
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {BUCKETS.map((b) => (
+          <Stat
+            key={b}
+            label={`${b} days`}
+            value={`${currency} ${formatNumber(sum(b), 2)}`}
+            tone={
+              !sum(b) || b === "0-30" ? "plain" : b === "90+" ? "bad" : "warn"
+            }
+            note={`${rows.filter((r) => r.buckets[b] > 0).length} customers`}
+          />
         ))}
       </div>
       {rows.length === 0 ? (
-        <p className="text-sm text-gray-500">No outstanding credit balances.</p>
+        <Empty>Nobody owes you money.</Empty>
       ) : (
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-left text-gray-500 border-b dark:border-gray-700">
-              <th className="py-2">Customer</th>
-              <th className="text-right">Balance</th>
-              <th className="text-right">Days</th>
-              <th className="text-right">Bucket</th>
-              <th className="text-right">Page</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr
-                key={r.customer}
-                className="border-b border-gray-100 dark:border-gray-700/60"
-              >
-                <td className="py-1.5 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                  {r.customer}
-                </td>
-                <td className="text-right">
-                  {currency}
-                  {r.balance.toLocaleString()}
-                </td>
-                <td className="text-right">{r.days}</td>
-                <td className="text-right">
-                  <span
-                    className={`rounded px-2 py-0.5 text-xs font-medium ${r.bucket === "90+" ? "bg-red-100 text-red-700" : r.bucket === "61-90" ? "bg-amber-100 text-amber-700" : "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300"}`}
+        <div className="card overflow-x-auto">
+          <table className="w-full min-w-[46rem] text-sm tabular-nums">
+            <thead>
+              <tr className="border-b border-gray-300 dark:border-gray-600">
+                {[...head, ""].map((h, i) => (
+                  <th
+                    key={i}
+                    className={`p-2 ${i ? "text-right" : "text-left"}`}
                   >
-                    {r.bucket}
-                  </span>
-                </td>
-                <td className="text-right">
-                  {/* Aged debt is the case most in need of a statement the
-                      customer can open, so the page is one click away here. */}
-                  <button
-                    onClick={() =>
-                      navigateToTab("credit", {
-                        customerName: r.customer,
-                        subTab: "portal",
-                      } as CreditPrefill)
-                    }
-                    className="inline-flex items-center gap-1 text-xs text-emerald-600 hover:underline"
-                    title="Create a private account page this customer can open"
-                  >
-                    <Link2 size={12} /> Page
-                  </button>
-                </td>
+                    {h}
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr
+                  key={r.name}
+                  className="border-b border-gray-100 dark:border-gray-800"
+                >
+                  <td className="p-2 font-medium">{r.name}</td>
+                  {BUCKETS.map((b) => (
+                    <td key={b} className="p-2 text-right">
+                      {fmt(r.buckets[b])}
+                    </td>
+                  ))}
+                  <td className="p-2 text-right font-semibold">
+                    {formatNumber(r.owed, 2)}
+                  </td>
+                  <td className="p-2 text-right text-red-700 dark:text-red-400">
+                    {fmt(r.overdue)}
+                  </td>
+                  <td className="p-2 text-right">
+                    {r.accountId && (
+                      <>
+                        <button
+                          type="button"
+                          className="text-sm font-medium text-blue-700 underline dark:text-blue-300"
+                          onClick={() =>
+                            navigateToTab("credit", {
+                              customerName: r.name,
+                            } satisfies CreditPrefill)
+                          }
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          className="ml-3 text-sm font-medium text-blue-700 underline dark:text-blue-300"
+                          onClick={() =>
+                            navigateToTab("credit", {
+                              customerName: r.name,
+                              subTab: "portal",
+                            } satisfies CreditPrefill)
+                          }
+                        >
+                          Account page
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              <tr className="font-bold">
+                <td className="p-2">Total</td>
+                {BUCKETS.map((b) => (
+                  <td key={b} className="p-2 text-right">
+                    {formatNumber(sum(b), 2)}
+                  </td>
+                ))}
+                <td className="p-2 text-right">{formatNumber(total, 2)}</td>
+                <td className="p-2 text-right">{formatNumber(overdue, 2)}</td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
+        </div>
       )}
-    </div>
+    </section>
   );
 }

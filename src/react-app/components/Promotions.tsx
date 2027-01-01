@@ -36,10 +36,12 @@ import {
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
+import { toastError } from "@/react-app/lib/toast";
+import { useLoyalty } from "@/react-app/lib/useLoyalty";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
 const DEFAULTS: LoyaltySettings = {
-  basePointsPerLitre: 10,
+  basePointsPerLitre: 1,
   redemptionPointsPerCurrency: 100,
   redemptionRate: 100,
   rules: [],
@@ -55,11 +57,17 @@ export default function Promotions() {
     currentStation?.currency,
   );
 
-  const { data: settings, setData: setSettings } = useCloudKV<LoyaltySettings>(
+  const { config } = useLoyalty(stationId);
+  const { data: saved, setData } = useCloudKV<LoyaltySettings | null>(
     CLOUD_KEYS.promoRules,
     stationId,
-    DEFAULTS,
+    null,
   );
+  // Until something is set here, the till gives the programme's own rate.
+  const start = { ...DEFAULTS, basePointsPerLitre: config.pointsPerLiter };
+  const settings = { ...start, ...saved, rules: saved?.rules || [] };
+  const setSettings = (change: (s: LoyaltySettings) => LoyaltySettings) =>
+    setData((prev) => change({ ...start, ...prev, rules: prev?.rules || [] }));
 
   const fuelOptions = useMemo(() => {
     const fts = fuelTypeApi.fuelTypes ?? [];
@@ -94,7 +102,10 @@ export default function Promotions() {
   const saveRule = () => {
     const r = Number(rate);
     const m = Number(mult) || 1;
-    if (!label || !(r > 0)) return;
+    if (!label.trim()) return toastError("Give the promotion a name.");
+    if (!(r > 0)) return toastError("Enter the points a litre.");
+    if (from && to && from > to)
+      return toastError("The last day is before the first.");
     const rule: PromoRule = {
       id: editingId ?? `promo_${Date.now()}`,
       label,

@@ -45,6 +45,11 @@ import {
   withPrice,
 } from "@/react-app/lib/station-fuel-list";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
+import {
+  mergeEdits,
+  rulesFor,
+  sameValue,
+} from "@/react-app/lib/three-way-merge";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { lastReadShift } from "@/react-app/lib/shift-close";
 
@@ -572,7 +577,7 @@ const initialState: FuelState = {
   },
   invoiceItems: [],
   invoiceSettings: {
-    quantityLabel: "Qty (DAYS)",
+    quantityLabel: "Qty",
   },
   invoiceCounter: 1,
   clients: {},
@@ -765,11 +770,19 @@ const initialState: FuelState = {
       visible: true,
     },
     {
+      id: "generator",
+      label: "Generator / Power Fuel Tracker",
+      originalLabel: "Generator / Power Fuel Tracker",
+      description: "How long the generator's fuel lasts, refuels and burn rate",
+      order: 17,
+      visible: true,
+    },
+    {
       id: "maintenance",
       label: "Maintenance",
       originalLabel: "Maintenance",
       description: "Equipment maintenance & servicing schedules",
-      order: 17,
+      order: 18,
       visible: true,
     },
     // ─── ANALYTICS & REPORTING TABS (Regularly Used) ───
@@ -778,7 +791,7 @@ const initialState: FuelState = {
       label: "Reports Center",
       originalLabel: "Reports Center",
       description: "Generate business reports and analytics",
-      order: 18,
+      order: 19,
       visible: true,
     },
     {
@@ -786,7 +799,7 @@ const initialState: FuelState = {
       label: "Analytics",
       originalLabel: "Analytics",
       description: "Predictions, trends & business intelligence",
-      order: 19,
+      order: 20,
       visible: true,
     },
     {
@@ -794,7 +807,7 @@ const initialState: FuelState = {
       label: "Audit Trail",
       originalLabel: "Audit Trail",
       description: "Complete activity log for compliance",
-      order: 20,
+      order: 21,
       visible: true,
     },
     // ─── ADMINISTRATIVE TABS (Occasionally Used) ───
@@ -1783,6 +1796,71 @@ const FALLBACK_FUEL_CONTEXT: FuelContextType = {
   },
 };
 
+/**
+ * The part of the state that is saved. Lists are always there, also when they
+ * are empty: a missing list reads as "no change", so the last deleted row used
+ * to come back from the other device.
+ */
+export function compactOf(s: FuelState): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    theme: s.theme,
+    themeSettings: s.themeSettings,
+    userPreferences: s.userPreferences,
+    clients: s.clients || {},
+    invoices: s.invoices || {},
+    debtHistory: s.debtHistory || {},
+    salesHistory: s.salesHistory || {},
+    invoiceSettings: s.invoiceSettings,
+    invoiceItems: s.invoiceItems || [],
+    fuelPumpsByType: s.fuelPumpsByType || {},
+    fuelPricesByType: s.fuelPricesByType || {},
+    fuelTankValuesByType: s.fuelTankValuesByType || {},
+    expenses: s.expenses || [],
+    offloadingRecords: s.offloadingRecords || [],
+    tillPayment: s.tillPayment || 0,
+    pmsTankOpening: s.pmsTankOpening || 0,
+    pmsTankClosing: s.pmsTankClosing || 0,
+    agoTankOpening: s.agoTankOpening || 0,
+    agoTankClosing: s.agoTankClosing || 0,
+    pmsPrice: s.pmsPrice,
+    agoPrice: s.agoPrice,
+    petrolPrice: s.petrolPrice,
+    dieselPrice: s.dieselPrice,
+    deliveredTo: s.deliveredTo || "",
+    totalOrder: s.totalOrder || "",
+    employees: s.employees || [],
+    payrollRecords: s.payrollRecords || [],
+  };
+  if (s.companyData) out.companyData = s.companyData;
+  if (s.signatures?.manager || s.signatures?.director)
+    out.signatures = s.signatures;
+  if (s.invoiceCounter > 1) out.invoiceCounter = s.invoiceCounter;
+  if (s.deliveryData) out.deliveryData = s.deliveryData;
+  if (s.pmsPumps?.length > 0) out.pmsPumps = s.pmsPumps;
+  if (s.agoPumps?.length > 0) out.agoPumps = s.agoPumps;
+  // Today and Day are what the app opens with, so only others are kept.
+  if (s.salesDate !== todayLocalISO()) out.salesDate = s.salesDate;
+  if (s.shift !== "Day") out.shift = s.shift;
+  if (s.deliveryYear !== initialState.deliveryYear)
+    out.deliveryYear = s.deliveryYear;
+  if (!sameValue(s.tabVisibility, initialState.tabVisibility))
+    out.tabVisibility = s.tabVisibility;
+  if (
+    s.tabConfigurations?.some((t) => t.label !== t.originalLabel || !t.visible)
+  )
+    out.tabConfigurations = s.tabConfigurations;
+  if (s.mpesaTransactions?.length > 0)
+    out.mpesaTransactions = s.mpesaTransactions.slice(-100);
+  if (s.stations?.length > 0) out.stations = s.stations;
+  if (Object.keys(s.stationData || {}).length > 0)
+    out.stationData = s.stationData;
+  if (!sameValue(s.reportSettings, initialState.reportSettings))
+    out.reportSettings = s.reportSettings;
+  if (s.chatHistory?.length > 0) out.chatHistory = s.chatHistory.slice(-50);
+  if (s.dataBackups?.length > 0) out.dataBackups = s.dataBackups.slice(-3);
+  return out;
+}
+
 export function FuelProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(fuelReducer, initialState);
   const { user } = useAuth();
@@ -1903,14 +1981,35 @@ export function FuelProvider({ children }: { children: ReactNode }) {
     cloudLoadCompleteRef.current = false;
   }, [user]);
 
-  // Real-time echo guard: set before saveToCloud writes so the real-time
-  // subscription knows to skip the echo of our own write.
-  const skipRemoteUpdateRef = useRef(false);
-  // Tracks the timestamp of our most recent successful cloud save. Used for
-  // conflict resolution when two devices are open simultaneously: a real-time
-  // update from the other device is only applied if it is NEWER than our last
-  // save, preventing a stale remote write from clobbering our unsaved edits.
-  const lastLocalSaveTsRef = useRef(0);
+  /** The station record as it was last loaded, saved or received. */
+  const syncedRef = useRef<Record<string, unknown> | null>(null);
+  useEffect(() => {
+    syncedRef.current = null;
+  }, [user, stationId]);
+
+  /** Take over what another device saved, keeping edits not yet saved here. */
+  const applyRemote = useCallback((value: Record<string, unknown>) => {
+    const { lastSavedAt: _when, currentStationId: _id, ...remote } = value;
+    if (sameValue(remote, syncedRef.current)) return;
+    const merged = syncedRef.current
+      ? {
+          // Left out when they have these values.
+          salesDate: todayLocalISO(),
+          shift: "Day",
+          ...mergeEdits(
+            syncedRef.current,
+            remote,
+            compactOf(stateRef.current),
+            rulesFor("_compact"),
+          ),
+        }
+      : remote;
+    syncedRef.current = remote;
+    dispatch({
+      type: "LOAD_FROM_STORAGE",
+      payload: merged as Partial<FuelState>,
+    });
+  }, []);
 
   // ============================================================
   // FUEL TYPE / PRICE INTERLINK (FuelContext <-> fuel_types_config)
@@ -1952,100 +2051,9 @@ export function FuelProvider({ children }: { children: ReactNode }) {
 
   const saveToStorage = useCallback(() => {
     try {
-      const s = stateRef.current;
-      // Compact storage is the ONLY local persistence snapshot. It is a
-      // read-through offline cache, never an independent business-data source.
+      // A read-through offline copy, never a separate source.
       const userKey = compactCloudKey(user?.id, stationIdRef.current);
-
-      // Create compact data object with only non-empty values
-      const compactData: any = {
-        theme: s.theme,
-        themeSettings: s.themeSettings,
-        userPreferences: s.userPreferences,
-      };
-
-      // Only include non-empty data to minimize storage
-      // Always save companyData if it exists (even without name, for logo persistence)
-      if (s.companyData) compactData.companyData = s.companyData;
-      if (s.signatures?.manager || s.signatures?.director)
-        compactData.signatures = s.signatures;
-      if (s.invoiceCounter > 1) compactData.invoiceCounter = s.invoiceCounter;
-      if (Object.keys(s.clients).length > 0) compactData.clients = s.clients;
-      if (Object.keys(s.invoices).length > 0) compactData.invoices = s.invoices;
-      if (Object.keys(s.debtHistory).length > 0)
-        compactData.debtHistory = s.debtHistory;
-      if (Object.keys(s.salesHistory).length > 0)
-        compactData.salesHistory = s.salesHistory;
-      if (s.deliveryData?.rows?.length > 0)
-        compactData.deliveryData = s.deliveryData;
-      if (s.invoiceItems?.length > 0) compactData.invoiceItems = s.invoiceItems;
-      // Always save invoiceSettings — the old "!== Qty (DAYS)" conditional caused
-      // the label to be dropped from storage, then the load effect overwrote the
-      // user's custom label with the default on every state change.
-      compactData.invoiceSettings = s.invoiceSettings;
-      if (s.tillPayment !== 0) compactData.tillPayment = s.tillPayment;
-      if (s.pmsPumps?.length > 0) compactData.pmsPumps = s.pmsPumps;
-      if (s.agoPumps?.length > 0) compactData.agoPumps = s.agoPumps;
-      if (s.fuelPumpsByType && Object.keys(s.fuelPumpsByType).length > 0)
-        compactData.fuelPumpsByType = s.fuelPumpsByType;
-      if (s.fuelPricesByType && Object.keys(s.fuelPricesByType).length > 0)
-        compactData.fuelPricesByType = s.fuelPricesByType;
-      if (
-        s.fuelTankValuesByType &&
-        Object.keys(s.fuelTankValuesByType).length > 0
-      )
-        compactData.fuelTankValuesByType = s.fuelTankValuesByType;
-      if (s.expenses?.length > 0) compactData.expenses = s.expenses;
-      if (s.salesDate !== todayLocalISO()) compactData.salesDate = s.salesDate;
-      if (s.shift !== "Day") compactData.shift = s.shift;
-      if (s.pmsTankOpening !== 0) compactData.pmsTankOpening = s.pmsTankOpening;
-      if (s.pmsTankClosing !== 0) compactData.pmsTankClosing = s.pmsTankClosing;
-      if (s.agoTankOpening !== 0) compactData.agoTankOpening = s.agoTankOpening;
-      if (s.agoTankClosing !== 0) compactData.agoTankClosing = s.agoTankClosing;
-      compactData.pmsPrice = s.pmsPrice; // always save (station-specific)
-      compactData.agoPrice = s.agoPrice; // always save (station-specific)
-      // always save
-      compactData.petrolPrice = s.petrolPrice; // always save (station-specific)
-      // always save
-      compactData.dieselPrice = s.dieselPrice; // always save (station-specific)
-      if (s.deliveredTo) compactData.deliveredTo = s.deliveredTo;
-      if (s.totalOrder) compactData.totalOrder = s.totalOrder;
-      if (s.deliveryYear !== initialState.deliveryYear)
-        compactData.deliveryYear = s.deliveryYear;
-      if (s.offloadingRecords?.length > 0)
-        compactData.offloadingRecords = s.offloadingRecords;
-      if (
-        JSON.stringify(s.tabVisibility) !==
-        JSON.stringify(initialState.tabVisibility)
-      )
-        compactData.tabVisibility = s.tabVisibility;
-      if (
-        s.tabConfigurations?.some(
-          (t) => t.label !== t.originalLabel || !t.visible,
-        )
-      )
-        compactData.tabConfigurations = s.tabConfigurations;
-      if (s.employees?.length > 0) compactData.employees = s.employees;
-      if (s.payrollRecords?.length > 0)
-        compactData.payrollRecords = s.payrollRecords;
-      if (s.mpesaTransactions?.length > 0)
-        compactData.mpesaTransactions = s.mpesaTransactions;
-      // Multi-station support - always save station data
-      if (s.stations?.length > 0) compactData.stations = s.stations;
-      // currentStationId is derived from StationContext and intentionally NOT
-      // persisted in the FuelContext compact snapshot. Persisting it created a
-      // second station-selection authority.
-      if (Object.keys(s.stationData || {}).length > 0)
-        compactData.stationData = s.stationData;
-      if (
-        JSON.stringify(s.reportSettings) !==
-        JSON.stringify(initialState.reportSettings)
-      )
-        compactData.reportSettings = s.reportSettings;
-      if (s.chatHistory?.length > 0)
-        compactData.chatHistory = s.chatHistory.slice(-50); // Keep only last 50 messages
-      if (s.dataBackups?.length > 0)
-        compactData.dataBackups = s.dataBackups.slice(-5); // Keep only last 5 backups
+      const compactData = compactOf(stateRef.current);
 
       // Save as single compressed JSON string
       localStorage.setItem(userKey, JSON.stringify(compactData));
@@ -2076,124 +2084,21 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       }
 
       try {
+        const compactData = compactOf(stateRef.current);
+        // Showing a change from another device must not save it again: two open
+        // devices kept answering each other, each time with their own copy.
+        if (sameValue(compactData, syncedRef.current)) return;
+
         setIsCloudSaving(true);
-
-        const s = stateRef.current;
-        // Create compact data object (same as localStorage logic)
-        const compactData: any = {
-          theme: s.theme,
-          themeSettings: s.themeSettings,
-          userPreferences: s.userPreferences,
-        };
-
-        // Only include non-default/non-empty values for maximum compression
-        // Always save companyData if it exists (even without name, for logo persistence)
-        if (s.companyData) compactData.companyData = s.companyData;
-        if (s.signatures?.manager || s.signatures?.director)
-          compactData.signatures = s.signatures;
-        if (s.invoiceCounter > 1) compactData.invoiceCounter = s.invoiceCounter;
-        if (Object.keys(s.clients).length > 0) compactData.clients = s.clients;
-        if (Object.keys(s.invoices).length > 0)
-          compactData.invoices = s.invoices;
-        if (Object.keys(s.debtHistory).length > 0)
-          compactData.debtHistory = s.debtHistory;
-        if (Object.keys(s.salesHistory).length > 0)
-          compactData.salesHistory = s.salesHistory;
-        if (s.deliveryData?.rows?.length > 0)
-          compactData.deliveryData = s.deliveryData;
-        if (s.invoiceItems?.length > 0)
-          compactData.invoiceItems = s.invoiceItems;
-        // Always save invoiceSettings (see saveToStorage comment).
-        compactData.invoiceSettings = s.invoiceSettings;
-        if (s.tillPayment !== 0) compactData.tillPayment = s.tillPayment;
-        if (s.pmsPumps?.length > 0) compactData.pmsPumps = s.pmsPumps;
-        if (s.agoPumps?.length > 0) compactData.agoPumps = s.agoPumps;
-        if (s.fuelPumpsByType && Object.keys(s.fuelPumpsByType).length > 0)
-          compactData.fuelPumpsByType = s.fuelPumpsByType;
-        if (s.fuelPricesByType && Object.keys(s.fuelPricesByType).length > 0)
-          compactData.fuelPricesByType = s.fuelPricesByType;
-        if (
-          s.fuelTankValuesByType &&
-          Object.keys(s.fuelTankValuesByType).length > 0
-        )
-          compactData.fuelTankValuesByType = s.fuelTankValuesByType;
-        if (s.expenses?.length > 0) compactData.expenses = s.expenses;
-        if (s.salesDate !== todayLocalISO())
-          compactData.salesDate = s.salesDate;
-        if (s.shift !== "Day") compactData.shift = s.shift;
-        if (s.pmsTankOpening !== 0)
-          compactData.pmsTankOpening = s.pmsTankOpening;
-        if (s.pmsTankClosing !== 0)
-          compactData.pmsTankClosing = s.pmsTankClosing;
-        if (s.agoTankOpening !== 0)
-          compactData.agoTankOpening = s.agoTankOpening;
-        if (s.agoTankClosing !== 0)
-          compactData.agoTankClosing = s.agoTankClosing;
-        compactData.pmsPrice = s.pmsPrice; // always save (station-specific)
-        compactData.agoPrice = s.agoPrice; // always save (station-specific)
-        // always save
-        compactData.petrolPrice = s.petrolPrice; // always save (station-specific)
-        // always save
-        compactData.dieselPrice = s.dieselPrice; // always save (station-specific)
-        if (s.deliveredTo) compactData.deliveredTo = s.deliveredTo;
-        if (s.totalOrder) compactData.totalOrder = s.totalOrder;
-        if (s.deliveryYear !== initialState.deliveryYear)
-          compactData.deliveryYear = s.deliveryYear;
-        if (s.offloadingRecords?.length > 0)
-          compactData.offloadingRecords = s.offloadingRecords;
-        if (
-          JSON.stringify(s.tabVisibility) !==
-          JSON.stringify(initialState.tabVisibility)
-        )
-          compactData.tabVisibility = s.tabVisibility;
-        if (
-          s.tabConfigurations?.some(
-            (t) => t.label !== t.originalLabel || !t.visible,
-          )
-        )
-          compactData.tabConfigurations = s.tabConfigurations;
-        if (s.employees?.length > 0) compactData.employees = s.employees;
-        if (s.payrollRecords?.length > 0)
-          compactData.payrollRecords = s.payrollRecords;
-        if (s.mpesaTransactions?.length > 0)
-          compactData.mpesaTransactions = s.mpesaTransactions.slice(-100); // Keep only last 100 transactions
-        // Multi-station support - always save station data
-        if (s.stations?.length > 0) compactData.stations = s.stations;
-        if (s.currentStationId)
-          compactData.currentStationId = s.currentStationId;
-        if (Object.keys(s.stationData || {}).length > 0)
-          compactData.stationData = s.stationData;
-        if (
-          JSON.stringify(s.reportSettings) !==
-          JSON.stringify(initialState.reportSettings)
-        )
-          compactData.reportSettings = s.reportSettings;
-        if (s.chatHistory?.length > 0)
-          compactData.chatHistory = s.chatHistory.slice(-50); // Keep only last 50 messages
-        if (s.dataBackups?.length > 0)
-          compactData.dataBackups = s.dataBackups.slice(-3); // Keep only last 3 backups in cloud
-
-        // Timestamp for conflict resolution: when two devices are open
-        // simultaneously, a real-time update from the other device should only
-        // overwrite local state if it is NEWER than our last save. This prevents
-        // a stale remote echo from clobbering unsaved local edits.
-        compactData.lastSavedAt = Date.now();
-
-        // Persist to Supabase app_kv (cross-device). Keyed per-user + per-station
-        // so each station has its own isolated FuelContext blob (companyData,
-        // salesHistory, debtHistory, etc.). RLS-protected by owner_id. localStorage
-        // remains a read-through cache via saveToStorage for offline reads.
-        const cloudKey = compactCloudKey(user?.id, stationIdRef.current);
-        // Set the echo-skip flag so the real-time subscription doesn't
-        // re-dispatch our own write as if it came from another device.
-        skipRemoteUpdateRef.current = true;
-        // Record our save timestamp so the real-time handler can reject stale
-        // remote updates that predate our latest local write.
-        lastLocalSaveTsRef.current = compactData.lastSavedAt;
+        const savedStation = stationIdRef.current;
+        syncedRef.current = compactData;
+        // Edits made elsewhere meanwhile are joined with these by the service,
+        // which then shows the result through the subscription below.
         await cloudStorageService.set(
-          cloudKey,
-          compactData,
-          stationIdRef.current,
+          compactCloudKey(user?.id, savedStation),
+          { ...compactData, lastSavedAt: Date.now() },
+          savedStation,
+          { quiet: true },
         );
 
         setLastCloudSave(new Date());
@@ -2225,53 +2130,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       >(cloudKey, stationIdRef.current)) as Record<string, unknown> | null;
 
       if (compactData && Object.keys(compactData).length > 0) {
-        // Validate that the loaded data has meaningful content. The check
-        // MUST include ALL business-data collections (salesHistory,
-        // debtHistory, expenses, invoices, clients, etc.) — not just a
-        // subset. Previously salesHistory was missing from this list, so a
-        // user whose only data was saved sales records would see an empty
-        // Fuel Sales tab on a new device (the blob existed in the cloud but
-        // was never loaded → false "no data" → stale default state).
-        const cd = compactData as any;
-        const hasData =
-          cd.companyData?.name ||
-          cd.companyData?.logo ||
-          (cd.deliveryData?.rows && cd.deliveryData.rows.length > 0) ||
-          (cd.invoiceItems && cd.invoiceItems.length > 0) ||
-          (cd.pmsPumps && cd.pmsPumps.length > 0) ||
-          (cd.agoPumps && cd.agoPumps.length > 0) ||
-          (cd.stations && cd.stations.length > 0) ||
-          (cd.salesHistory && Object.keys(cd.salesHistory).length > 0) ||
-          (cd.debtHistory && Object.keys(cd.debtHistory).length > 0) ||
-          (cd.invoices && Object.keys(cd.invoices).length > 0) ||
-          (cd.clients && Object.keys(cd.clients).length > 0) ||
-          (cd.expenses && cd.expenses.length > 0) ||
-          (cd.employees && cd.employees.length > 0) ||
-          (cd.payrollRecords && cd.payrollRecords.length > 0) ||
-          (cd.offloadingRecords && cd.offloadingRecords.length > 0) ||
-          (cd.mpesaTransactions && cd.mpesaTransactions.length > 0) ||
-          (cd.stationData && Object.keys(cd.stationData).length > 0) ||
-          cd.tillPayment;
-
-        if (hasData || cd.theme || cd.tabConfigurations) {
-          // Cloud is authoritative when it has a newer revision. On initial
-          // hydration (lastLocalSaveTs=0) always accept it. During polling,
-          // never let an older cloud snapshot replace newer local edits.
-          const remoteTs =
-            typeof cd.lastSavedAt === "number" ? cd.lastSavedAt : 0;
-          const localTs = lastLocalSaveTsRef.current;
-          if (localTs === 0 || remoteTs === 0 || remoteTs >= localTs) {
-            if (remoteTs > 0) lastLocalSaveTsRef.current = remoteTs;
-            dispatch({ type: "LOAD_FROM_STORAGE", payload: cd });
-            console.log("Data loaded from cloud (Supabase) successfully");
-          } else {
-            console.log(
-              "[FuelContext] Ignoring older cloud snapshot during refresh",
-            );
-          }
-        } else {
-          console.log("Cloud data appears empty, keeping current state");
-        }
+        applyRemote(compactData);
       } else {
         console.log("No data found in cloud storage");
       }
@@ -2280,7 +2139,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       // Re-throw so the caller can fall back to loadFromStorage.
       throw error;
     }
-  }, [user]);
+  }, [user, applyRemote]);
 
   const loadFromStorage = useCallback(() => {
     try {
@@ -2671,9 +2530,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
   // and dispatches LOAD_FROM_STORAGE so the new data is reflected here with
   // zero delay — no polling, no reload required.
   //
-  // A `skipRemoteUpdateRef` guard prevents echo: when THIS device writes, the
-  // real-time event comes back to us. We skip it because saveToCloud already
-  // updated local state synchronously.
+  // The storage service never sends a device its own save back.
   useEffect(() => {
     if (!user || !stationId) return;
 
@@ -2682,63 +2539,12 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       cloudKey,
       stationId,
       (value) => {
-        // Skip our own echo.
-        if (skipRemoteUpdateRef.current) {
-          skipRemoteUpdateRef.current = false;
-          return;
-        }
-        if (value && Object.keys(value).length > 0) {
-          const cd = value as any;
-          // CONFLICT RESOLUTION (two devices open simultaneously): only apply
-          // the remote update if it is NEWER than our last local save. If we
-          // have unsaved-or-just-saved local edits that are newer, keep them —
-          // applying a stale remote write would revert our changes and cause
-          // the "data keeps conflicting" flicker. The first load (lastLocalSaveTs
-          // === 0) always accepts the remote value.
-          const remoteTs =
-            typeof cd.lastSavedAt === "number" ? cd.lastSavedAt : 0;
-          if (
-            lastLocalSaveTsRef.current > 0 &&
-            remoteTs > 0 &&
-            remoteTs < lastLocalSaveTsRef.current
-          ) {
-            console.log(
-              "[FuelContext] Skipping stale remote update (remote ts",
-              remoteTs,
-              "< local ts",
-              lastLocalSaveTsRef.current,
-              ")",
-            );
-            return;
-          }
-          const hasData =
-            cd.companyData?.name ||
-            cd.companyData?.logo ||
-            (cd.deliveryData?.rows && cd.deliveryData.rows.length > 0) ||
-            (cd.invoiceItems && cd.invoiceItems.length > 0) ||
-            (cd.pmsPumps && cd.pmsPumps.length > 0) ||
-            (cd.agoPumps && cd.agoPumps.length > 0) ||
-            (cd.stations && cd.stations.length > 0) ||
-            (cd.salesHistory && Object.keys(cd.salesHistory).length > 0) ||
-            (cd.debtHistory && Object.keys(cd.debtHistory).length > 0) ||
-            (cd.invoices && Object.keys(cd.invoices).length > 0) ||
-            (cd.clients && Object.keys(cd.clients).length > 0) ||
-            (cd.expenses && cd.expenses.length > 0) ||
-            (cd.employees && cd.employees.length > 0) ||
-            (cd.payrollRecords && cd.payrollRecords.length > 0) ||
-            (cd.offloadingRecords && cd.offloadingRecords.length > 0) ||
-            (cd.mpesaTransactions && cd.mpesaTransactions.length > 0) ||
-            (cd.stationData && Object.keys(cd.stationData).length > 0) ||
-            cd.tillPayment;
-          if (hasData || cd.theme || cd.tabConfigurations) {
-            dispatch({ type: "LOAD_FROM_STORAGE", payload: cd });
-          }
-        }
+        if (value && Object.keys(value).length > 0) applyRemote(value);
       },
     );
 
     return () => unsub();
-  }, [user, stationId]);
+  }, [user, stationId, applyRemote]);
 
   // ------------------------------------------------------------
   // OFFLINE → ONLINE SYNC: when the offline write queue is flushed (by the

@@ -230,7 +230,8 @@ export default function ComplianceDocuments({
         COMPLIANCE_DOCS_KEY,
         stationId,
         (val) => {
-          if (Array.isArray(val) && !localModifiedRef.current) setDocs(val);
+          if (localModifiedRef.current) return false;
+          if (Array.isArray(val)) setDocs(val);
         },
       );
     })();

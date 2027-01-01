@@ -1,132 +1,188 @@
-/* CustomerPriceLists — B2B/contract pricing per customer (Pesapal/Shell
- * contract-pricing style): stores per-customer, per-fuel price overrides in
- * a station-scoped cloud KV. POS/Invoice can consult this list for the
- * standing price a fleet/customer agreed to.
- */
-import { Tag, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+/* Agreed prices per customer. The till, invoices and credit purchases use them
+ * when the customer and the fuel match, so both are picked from your lists. */
+import { Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
+import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
+import type { ContractPriceRule } from "@/react-app/lib/contract-pricing";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-
-interface PriceRule {
-  id: string;
-  customer: string;
-  fuelType: string;
-  price: number;
-}
+import { sameCustomer } from "@/react-app/lib/customer-records";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
 export default function CustomerPriceLists() {
   const { currentStation } = useStations();
-  const stationId = currentStation?.id;
   const currency = getCurrencySymbol();
-  const { data: rules, setData: setRules } = useCloudKV<PriceRule[]>(
+  const fuels = useStationFuelTypes(currentStation?.id);
+  const { customers } = useCustomerDebts();
+  const { data, setData: setRules } = useCloudKV<ContractPriceRule[]>(
     "customer_price_lists",
-    stationId,
+    currentStation?.id,
     [],
   );
+  const rules = useMemo(
+    () =>
+      [...(data || [])].sort((a, b) => a.customer.localeCompare(b.customer)),
+    [data],
+  );
   const [customer, setCustomer] = useState("");
-  const [fuelType, setFuelType] = useState("");
+  const [fuel, setFuel] = useState("");
   const [price, setPrice] = useState("");
 
-  const addRule = () => {
+  const labels = fuels.activeFuelTypes.map(
+    (f) => fuels.labelOf(f.name) || f.name,
+  );
+  const normal = (label: string) => {
+    const f = fuels.activeFuelTypes.find(
+      (x) => (fuels.labelOf(x.name) || x.name) === label,
+    );
+    return f ? fuels.getPriceFor(f.name) : undefined;
+  };
+  const gap = (rule: ContractPriceRule) => {
+    const pump = normal(rule.fuelType);
+    return pump ? rule.price - pump : null;
+  };
+
+  const save = () => {
     const p = Number(price);
-    if (!customer.trim() || !fuelType.trim() || !p || p <= 0) return;
-    setRules((prev) => [
-      ...(prev || []),
-      {
-        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    if (!customer.trim()) return toastError("Enter the customer.");
+    if (!fuel) return toastError("Choose the fuel.");
+    if (!(p > 0)) return toastError("Enter the price a litre.");
+    const same = (r: ContractPriceRule) =>
+      sameCustomer(r.customer, customer) &&
+      r.fuelType.toLowerCase() === fuel.toLowerCase();
+    setRules((list) => {
+      const old = (list || []).find(same);
+      const rule = {
+        id:
+          old?.id ||
+          `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         customer: customer.trim(),
-        fuelType: fuelType.trim(),
+        fuelType: fuel,
         price: p,
-      },
-    ]);
-    setCustomer("");
-    setFuelType("");
+      };
+      return [rule, ...(list || []).filter((r) => !same(r))];
+    });
+    toastSuccess(`${customer.trim()} pays ${currency} ${p} for ${fuel}.`);
     setPrice("");
   };
 
-  const removeRule = (id: string) =>
-    setRules((prev) => (prev || []).filter((r) => r.id !== id));
-
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-      <h3 className="font-semibold text-gray-900 dark:text-gray-900 dark:text-white flex items-center gap-2">
-        <Tag size={16} /> Customer Price Lists
-      </h3>
-      <p className="text-xs text-gray-500 mb-4">
-        Contract pricing per customer per fuel. {rules?.length || 0} active
-        rules.
-      </p>
-      <div className="flex flex-wrap gap-2 mb-3">
-        <input
-          value={customer}
-          onChange={(e) => setCustomer(e.target.value)}
-          placeholder="Customer"
-          className="w-40 rounded border px-2 py-1.5 text-sm dark:bg-gray-700 dark:border-gray-600"
-        />
-        <input
-          value={fuelType}
-          onChange={(e) => setFuelType(e.target.value)}
-          placeholder="Fuel type"
-          className="w-32 rounded border px-2 py-1.5 text-sm dark:bg-gray-700 dark:border-gray-600"
-        />
-        <input
-          value={price}
-          onChange={(e) => setPrice(e.target.value)}
-          type="number"
-          placeholder={`Price (${currency})`}
-          className="w-32 rounded border px-2 py-1.5 text-sm dark:bg-gray-700 dark:border-gray-600"
-        />
-        <button
-          onClick={addRule}
-          className="flex items-center gap-1 bg-amber-500 text-gray-900 rounded px-3 py-1.5 text-sm font-medium"
-        >
-          <Plus size={14} /> Add rule
-        </button>
-      </div>
-      {(rules || []).length === 0 ? (
-        <p className="text-sm text-gray-500">
-          No contract prices — add a rule to give a customer a standing fuel
-          price.
+    <section className="space-y-4">
+      <div>
+        <h3 className="flex items-center gap-2 text-lg font-bold">
+          <Tag size={18} /> Customer price lists
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          The price a customer agreed to. Point of Sale, Invoice and credit
+          purchases use it by themselves.
         </p>
-      ) : (
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-left text-gray-500 border-b dark:border-gray-700">
-              <th className="py-2">Customer</th>
-              <th>Fuel</th>
-              <th className="text-right">Contract price</th>
-              <th className="text-right"> </th>
-            </tr>
-          </thead>
-          <tbody>
-            {(rules || []).map((r) => (
-              <tr
-                key={r.id}
-                className="border-b border-gray-100 dark:border-gray-700/60"
-              >
-                <td className="py-1.5 font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                  {r.customer}
-                </td>
-                <td>{r.fuelType}</td>
-                <td className="text-right font-medium">
-                  {currency}
-                  {r.price.toLocaleString()}
-                </td>
-                <td className="text-right">
-                  <button
-                    onClick={() => removeRule(r.id)}
-                    className="text-red-500 hover:text-red-600"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </td>
-              </tr>
+      </div>
+      <form
+        className="card grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <Field label="Customer">
+          <input
+            className={inputClass}
+            list="price-list-customers"
+            value={customer}
+            onChange={(e) => setCustomer(e.target.value)}
+          />
+          <datalist id="price-list-customers">
+            {customers.map((c) => (
+              <option key={c.name} value={c.name} />
             ))}
-          </tbody>
-        </table>
+          </datalist>
+        </Field>
+        <Field label="Fuel">
+          <select
+            className={inputClass}
+            value={fuel}
+            onChange={(e) => setFuel(e.target.value)}
+          >
+            <option value="">Choose a fuel</option>
+            {labels.map((l) => (
+              <option key={l}>{l}</option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          label={`Price a litre (${currency})`}
+          hint={
+            fuel && normal(fuel)
+              ? `Pump price ${formatNumber(normal(fuel)!, 2)}`
+              : undefined
+          }
+        >
+          <input
+            className={inputClass}
+            inputMode="decimal"
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+          />
+        </Field>
+        <button type="submit" className="btn btn-primary">
+          <Plus size={16} /> Save price
+        </button>
+      </form>
+      {rules.length === 0 ? (
+        <Empty>No agreed prices. Everyone pays the pump price.</Empty>
+      ) : (
+        <ul className="card divide-y divide-gray-200 dark:divide-gray-700">
+          {rules.map((r) => {
+            const d = gap(r);
+            return (
+              <li key={r.id} className="flex flex-wrap items-center gap-3 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{r.customer}</span>
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">
+                    {r.fuelType}
+                    {d === null
+                      ? ", not in your fuel list, so never used"
+                      : d === 0
+                        ? ", same as the pump price"
+                        : `, ${currency} ${formatNumber(Math.abs(d), 2)} ${d < 0 ? "below" : "above"} the pump price`}
+                  </span>
+                </span>
+                <span className="font-bold tabular-nums">
+                  {currency} {formatNumber(r.price, 2)}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Change the price of ${r.customer}`}
+                  className="p-2"
+                  onClick={() => {
+                    setCustomer(r.customer);
+                    setFuel(labels.includes(r.fuelType) ? r.fuelType : "");
+                    setPrice(String(r.price));
+                  }}
+                >
+                  <Pencil size={16} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete the price of ${r.customer}`}
+                  className="p-2 text-red-600"
+                  onClick={() =>
+                    setRules((list) =>
+                      (list || []).filter((x) => x.id !== r.id),
+                    )
+                  }
+                >
+                  <Trash2 size={16} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </div>
+    </section>
   );
 }

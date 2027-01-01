@@ -18,6 +18,8 @@ import { getFuelLabel } from "@/react-app/config/pricing";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
+import { useCreditBook } from "@/react-app/hooks/useCreditBook";
+import { sameCustomer } from "@/react-app/lib/customer-records";
 import {
   CLOUD_KEYS,
   downloadCsv,
@@ -25,13 +27,6 @@ import {
   type FleetUsage,
 } from "@/react-app/lib/forecourt-features";
 import { todayLocalISO } from "@/react-app/lib/dates";
-
-interface CreditAccountLite {
-  id: string | number;
-  customerName: string;
-  balance?: number;
-  balanceUsed?: number;
-}
 
 /**
  * FleetCards — fleet & corporate fuel card management
@@ -41,11 +36,8 @@ interface CreditAccountLite {
  * Usage is recorded against the card and checked against its limits —
  * no fabricated data.
  */
-export default function FleetCards({
-  accounts,
-}: {
-  accounts: CreditAccountLite[];
-}) {
+export default function FleetCards() {
+  const { accounts, entries, record, remove } = useCreditBook();
   const { state } = useFuel();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
@@ -191,6 +183,20 @@ export default function FleetCards({
           c.id === card.id ? { ...c, balance: c.balance - amount } : c,
         ),
       );
+    } else {
+      // A card that is paid later is a purchase on the customer's account.
+      const account = accounts.find((a) =>
+        sameCustomer(a.customerName, card.accountName),
+      );
+      if (account)
+        record(account.id, {
+          type: "purchase",
+          amount,
+          litres: litres || undefined,
+          fuel: entry.fuelType,
+          description: `Card ${card.cardNumber}, ${card.plate}${litres ? `, ${litres} L` : ""}`,
+          sourceId: entry.id,
+        });
     }
     setUsageForm({ cardId: "", amount: "", litres: "", fuelType: "" });
     toastSuccess(`Usage recorded on ${card.plate} (${card.cardNumber}).`);
@@ -204,6 +210,31 @@ export default function FleetCards({
           : c,
       ),
     );
+  };
+
+  const removeUsage = (u: FleetUsage) => {
+    setUsage((prev) => prev.filter((x) => x.id !== u.id));
+    const card = cards.find((c) => c.id === u.cardId);
+    if (card?.prepaid)
+      setCards((prev) =>
+        prev.map((c) =>
+          c.id === card.id ? { ...c, balance: c.balance + u.amount } : c,
+        ),
+      );
+    const posted = entries.find((t) => t.sourceId === u.id);
+    if (posted) remove(posted);
+    toastSuccess("Card use deleted and the balance corrected.");
+  };
+
+  const topUp = (id: string) => {
+    const amount = Number(window.prompt("Amount paid in"));
+    if (!(amount > 0)) return;
+    setCards((prev) =>
+      prev.map((c) =>
+        c.id === id ? { ...c, balance: c.balance + amount } : c,
+      ),
+    );
+    toastSuccess("Card topped up.");
   };
 
   const handleDelete = (id: string) => {
@@ -459,6 +490,15 @@ export default function FleetCards({
                     )}
                     {c.status === "active" ? "Suspend" : "Activate"}
                   </button>
+                  {c.prepaid && (
+                    <button
+                      type="button"
+                      onClick={() => topUp(c.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-100"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Top up
+                    </button>
+                  )}
                   <button
                     onClick={() => handleDelete(c.id)}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:text-red-600"
@@ -556,6 +596,14 @@ export default function FleetCards({
                     <span className="text-gray-500 dark:text-gray-400">
                       {u.fuelType}
                     </span>
+                    <button
+                      type="button"
+                      aria-label="Delete this card use"
+                      className="ml-auto p-1 text-red-600"
+                      onClick={() => removeUsage(u)}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 );
               })}

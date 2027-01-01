@@ -299,7 +299,7 @@ export default function ExpenseTracker() {
       CLOUD_KEY,
       stationId,
       (val) => {
-        if (localModifiedRef.current) return;
+        if (localModifiedRef.current) return false;
         setExpenses(normalizeExpenses(val));
       },
     );

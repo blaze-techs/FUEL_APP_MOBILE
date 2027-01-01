@@ -272,7 +272,7 @@ const ADVANCED_TAB_STEPS: TutorialStep[] = [
     audience: "advanced",
     title: "Maintenance — equipment servicing",
     emoji: "🔧",
-    body: "Schedule and track equipment maintenance and servicing (pumps, generators, tanks). Avoid costly downtime.",
+    body: "Schedule and track equipment maintenance and servicing (pumps, tanks). Avoid costly downtime.",
     targetSelector: '[data-tab="maintenance"], [data-tab-id="maintenance"]',
     applies: (c) =>
       c.featureFlags.maintenance && c.availableTabs.includes("maintenance"),

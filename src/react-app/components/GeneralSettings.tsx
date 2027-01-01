@@ -480,7 +480,8 @@ export default function GeneralSettings() {
       SETTINGS_KEY,
       undefined,
       (cloud) => {
-        if (!localModifiedRef.current && cloud) {
+        if (localModifiedRef.current) return false;
+        if (cloud) {
           setConfig({ ...DEFAULT_CONFIG, ...cloud });
         }
       },

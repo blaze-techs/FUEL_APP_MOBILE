@@ -716,6 +716,19 @@ export default function PayrollSystem() {
     }
   }, [fuelState.companyData]);
 
+  // Staff added by a read document, or on another device, show at once.
+  useEffect(
+    () =>
+      cloudStorageService.subscribe<unknown[]>(
+        "payroll_employees",
+        stationId,
+        (list) => {
+          if (Array.isArray(list)) setEmployees(normalizeEmployees(list));
+        },
+      ),
+    [stationId],
+  );
+
   // Initialize data
   useEffect(() => {
     if (user) {

@@ -30,7 +30,6 @@ import {
   navigateToTab,
   type ExpensePrefill,
 } from "@/react-app/lib/mpesa-integration-service";
-import GeneratorFuelTracker from "@/react-app/components/GeneratorFuelTracker";
 import UtilityTracker from "@/react-app/components/UtilityTracker";
 import PowerInterruptionLog from "@/react-app/components/PowerInterruptionLog";
 import EnergyMixTracker from "@/react-app/components/EnergyMixTracker";
@@ -226,7 +225,7 @@ export default function MaintenanceTracker() {
         "maintenance_records",
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (!val) return;
           setRecords(normalizeMaintenanceRecords(val));
         },
       ),
@@ -567,7 +566,6 @@ export default function MaintenanceTracker() {
         </div>
       )}
 
-      <GeneratorFuelTracker />
       <UtilityTracker />
       <PowerInterruptionLog />
       <EnergyMixTracker />

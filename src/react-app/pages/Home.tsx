@@ -113,6 +113,9 @@ const DocumentCenter = lazy(
 const SupplierManagement = lazy(
   () => import("@/react-app/components/SupplierManagement"),
 );
+const GeneratorFuelTracker = lazy(
+  () => import("@/react-app/components/GeneratorFuelTracker"),
+);
 const MaintenanceTracker = lazy(
   () => import("@/react-app/components/MaintenanceTracker"),
 );
@@ -497,6 +500,7 @@ function HomeContent() {
       regional: "compliance",
       fueltypes: "fueltypes",
       maintenance: "maintenance",
+      generator: "maintenance",
     };
     const requiredFeature = tabFeatureMap[activeTab];
     if (requiredFeature && !featureFlags[requiredFeature]) {
@@ -644,6 +648,8 @@ function HomeContent() {
         return <DocumentCenter />;
       case "suppliers":
         return <SupplierManagement />;
+      case "generator":
+        return <GeneratorFuelTracker />;
       case "maintenance":
         return <MaintenanceTracker />;
       case "expenses":

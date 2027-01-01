@@ -143,16 +143,21 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     group: "Credit",
     domain: "Credit accounts & transactions",
     keys: ["credit_accounts", "credit_transactions"],
-    writers: ["CreditManagement.tsx"],
+    writers: ["CreditAccounts.tsx", "PointOfSale.tsx", "FleetCards.tsx"],
     readers: [
+      "CreditManagement.tsx",
       "CreditAgingReport.tsx",
       "CreditCustomerPortal.tsx",
       "CustomerStatement.tsx",
-      "FleetCards.tsx",
+      "CustomerPurchaseHistory.tsx",
+      "DebtReminder.tsx",
+      "Dashboard.tsx",
     ],
+    viaModule: "hooks/useCreditBook.ts",
     notes:
-      "All Credit sub-tabs (accounts, aging, statements, portal, fleet) read " +
-      "the same credit_accounts/credit_transactions cloud keys.",
+      "Read and change them through useCreditBook: a balance and its entries " +
+      "then always agree. What a customer owes in all comes from " +
+      "useCustomerDebts.",
   },
   {
     group: "Team Manager",
@@ -189,5 +194,52 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     notes:
       "Favorites/history/reminders/subtitle language are shared between the " +
       "Live Channels, Live TV and Live Radio sub-tabs.",
+  },
+  {
+    group: "Sales",
+    domain: "Invoices, quotations and receipts",
+    keys: ["documents_config", "quotations", "custom_receipts"],
+    writers: ["InvoiceEditor.tsx", "Quotations.tsx", "CustomReceipt.tsx"],
+    readers: ["SalesInvoices.tsx", "GeneralSettingsDocumentsTab.tsx"],
+    notes:
+      "Invoices are in state.invoices. lib/invoices says what is paid, left " +
+      "and overdue; lib/invoice-pdf makes the one PDF that is previewed, " +
+      "downloaded and shared.",
+  },
+  {
+    group: "Loyalty",
+    domain: "Members, points and rewards",
+    keys: [
+      "loyalty_customers",
+      "loyalty_transactions",
+      "loyalty_rewards",
+      "loyalty_config",
+    ],
+    writers: ["LoyaltyMembers.tsx", "LoyaltyTierConfig.tsx", "PointOfSale.tsx"],
+    readers: [
+      "CustomerSegments.tsx",
+      "CustomerPurchaseHistory.tsx",
+      "PunchCardLoyalty.tsx",
+      "Promotions.tsx",
+    ],
+    viaModule: "lib/useLoyalty.ts",
+    notes: "One programme: the till earns and the members' screen redeems.",
+  },
+  {
+    group: "Loyalty",
+    domain: "Complaints",
+    keys: ["customer_complaints"],
+    writers: ["CustomerComplaintsLog.tsx"],
+    readers: ["Communication.tsx", "ExternalMiniSiteManager.tsx"],
+  },
+  {
+    group: "Generator",
+    domain: "Generator fuel and power cuts",
+    keys: ["generator_fuel_tracker", "power_outages", "expenses_data"],
+    writers: ["GeneratorFuelTracker.tsx", "PowerInterruptionLog.tsx"],
+    readers: ["ExpenseTracker.tsx"],
+    notes:
+      "A refuel can be kept as an expense. Logged power cuts give the hours " +
+      "the generator ran.",
   },
 ];

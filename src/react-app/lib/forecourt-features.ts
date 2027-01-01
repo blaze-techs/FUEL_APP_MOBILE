@@ -410,20 +410,24 @@ export const SEGMENT_LABELS: Record<CustomerSegment, string> = {
   active: "Active",
   "at-risk": "At Risk (30+ days)",
   dormant: "Dormant (60+ days)",
-  new: "New (this month)",
+  new: "New (joined in 30 days)",
 };
 
 export function segmentOf(customer: {
   loyaltyPoints?: number;
   totalSpent?: number;
   lastVisit?: string;
+  joinDate?: string;
 }): CustomerSegment {
   const days = daysSince(customer.lastVisit);
+  const joined = daysSince(customer.joinDate);
   if (
     (customer.loyaltyPoints ?? 0) >= 2000 ||
     (customer.totalSpent ?? 0) >= 100000
   )
     return "vip";
+  // Their first visit is recent too, so they used to count as Active.
+  if (joined !== null && joined <= 30) return "new";
   if (days !== null && days > 60) return "dormant";
   if (days !== null && days > 30) return "at-risk";
   if (days !== null && days <= 30) return "active";

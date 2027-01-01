@@ -270,13 +270,11 @@ export default function ShiftManagement() {
         "shift_employees",
         stationId,
         (val) => {
-          if (Array.isArray(val) && !localModifiedRef.current)
-            setEmployees(normalizeEmployees(val));
+          if (Array.isArray(val)) setEmployees(normalizeEmployees(val));
         },
       ),
       cloudStorageService.subscribe<unknown>("shift_data", stationId, (val) => {
-        if (Array.isArray(val) && !localModifiedRef.current)
-          setShifts(normalizeShifts(val));
+        if (Array.isArray(val)) setShifts(normalizeShifts(val));
       }),
     ];
     return () => {

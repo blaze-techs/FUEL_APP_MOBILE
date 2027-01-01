@@ -22,26 +22,14 @@ import {
   type CommissionSetting,
   downloadCsv,
 } from "@/react-app/lib/forecourt-features";
+import PeriodPicker from "@/react-app/components/PeriodPicker";
+import { useReportPeriod } from "@/react-app/hooks/useReportPeriod";
+import { nozzleSales } from "@/react-app/lib/fuel-sales";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { getFuelLabel, normalizeFuelType } from "@/react-app/config/pricing";
 
-type Pump = {
-  id: string;
-  name?: string;
-  openingL?: number;
-  closingL?: number;
-  salesL?: number;
-};
-
 const pumpKey = (fuel: string, pumpId: string) => `${fuel}::${pumpId}`;
-
-/** Litres a pump dispensed, from its meters when no sales figure is stored. */
-function pumpLitres(p: Pump): number {
-  const sold = Number(p.salesL) || 0;
-  if (sold > 0) return sold;
-  return Math.max(0, (Number(p.closingL) || 0) - (Number(p.openingL) || 0));
-}
 
 export default function Commissions() {
   const { state } = useFuel();
@@ -73,17 +61,18 @@ export default function Commissions() {
     [employees],
   ) as string[];
 
+  // Everything the nozzles sold in the period. It used to be the litres of the
+  // one shift that happened to be open.
+  const { period, from, to, setPeriod } = useReportPeriod();
   const pumps = useMemo(
     () =>
-      Object.entries(state.fuelPumpsByType ?? {}).flatMap(([fuelType, list]) =>
-        ((list || []) as unknown as Pump[]).map((pump, i) => ({
-          fuelType,
-          pump,
-          key: pumpKey(fuelType, String(pump.id ?? i)),
-          label: `${getFuelLabel(fuelType)} · ${pump.name || `Pump ${i + 1}`}`,
-        })),
-      ),
-    [state.fuelPumpsByType],
+      nozzleSales(state.salesHistory, from, to).map((n) => ({
+        fuelType: n.fuel,
+        litres: n.litres,
+        key: pumpKey(n.fuel, n.pumpId),
+        label: `${getFuelLabel(n.fuel)} · ${n.name}`,
+      })),
+    [state.salesHistory, from, to],
   );
 
   const assign = (key: string, attendant: string) =>
@@ -99,10 +88,9 @@ export default function Commissions() {
       string,
       { attendant: string; litres: number; fuMap: Map<string, number> }
     >();
-    for (const { fuelType, pump, key } of pumps) {
+    for (const { fuelType, litres, key } of pumps) {
       const att = (assignments?.[key] || "").trim();
       if (!att) continue;
-      const litres = pumpLitres(pump);
       const row = map.get(att) ?? {
         attendant: att,
         litres: 0,
@@ -275,16 +263,19 @@ export default function Commissions() {
         <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-200 mb-1 flex items-center gap-2">
           <UserRound className="w-4 h-4 text-amber-500" /> Who worked each pump
         </h3>
-        <p className="text-xs text-gray-500 mb-3">
-          Litres come from the current shift in Sales Tracking.
-        </p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-gray-500">
+            Litres come from the saved shifts of this period.
+          </p>
+          <PeriodPicker value={period} onChange={setPeriod} />
+        </div>
         {pumps.length === 0 ? (
           <p className="text-sm text-gray-500">
             No pumps yet. Add them in Sales Tracking first.
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {pumps.map(({ key, label: pumpLabel, pump }) => (
+            {pumps.map(({ key, label: pumpLabel, litres }) => (
               <label
                 key={key}
                 className="flex items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-gray-700/50 px-3 py-2 text-sm"
@@ -292,7 +283,7 @@ export default function Commissions() {
                 <span className="min-w-0 text-gray-800 dark:text-gray-200">
                   {pumpLabel}
                   <span className="block text-xs text-gray-500">
-                    {formatNumber(pumpLitres(pump), 1)} L
+                    {formatNumber(litres, 1)} L
                   </span>
                 </span>
                 <input

@@ -1161,7 +1161,7 @@ export async function exportInvoicePDF(invoiceData: any) {
 
   // Items table with customizable quantity header
   if (invoiceData.invoiceItems && invoiceData.invoiceItems.length > 0) {
-    const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+    const quantityHeader = invoiceData.quantityLabel || "Qty";
     const headers = ["Description", quantityHeader, "Unit Price", "Total"];
     const data = invoiceData.invoiceItems.map((item: any) => [
       item.desc || "",
@@ -1283,7 +1283,7 @@ export function exportInvoiceExcel(invoiceData: any) {
   headerData.push([]);
 
   // Invoice items data
-  const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+  const quantityHeader = invoiceData.quantityLabel || "Qty";
   const itemsData =
     invoiceData.invoiceItems?.length > 0
       ? [
@@ -1291,8 +1291,9 @@ export function exportInvoiceExcel(invoiceData: any) {
           ...invoiceData.invoiceItems.map((item: any) => [
             item.desc || "",
             item.qty || 0,
-            `${currencySymbol}${formatNumber(item.price, 0)}`,
-            `${currencySymbol}${formatNumber(item.total, 0)}`,
+            // Real numbers, so that the sheet can add them up.
+            Number(item.price) || 0,
+            Number(item.total) || 0,
           ]),
         ]
       : [["No items added"]];
@@ -1300,9 +1301,13 @@ export function exportInvoiceExcel(invoiceData: any) {
   // Totals data
   const totalsData = [
     [],
-    [
-      ` Total Due: ${currencySymbol}${formatNumber(invoiceData.totalDue || 0, 0)}`,
-    ],
+    ...(invoiceData.taxAmount
+      ? [
+          ["", "", "Subtotal", invoiceData.subtotal || 0],
+          ["", "", `Tax ${invoiceData.taxRate}%`, invoiceData.taxAmount],
+        ]
+      : []),
+    ["", "", `Total (${currencySymbol})`, invoiceData.totalDue || 0],
     [],
     ["Payment Should Be Made Through"],
   ];
@@ -1359,9 +1364,6 @@ export function exportInvoiceTXT(invoiceData: any) {
   if (invoiceData.companyData?.name) {
     txt += `${invoiceData.companyData.name}\n`;
   }
-  if (invoiceData.companyData?.logo) {
-    txt += `[Company Logo: ${invoiceData.companyData.logo}]\n`;
-  }
 
   // P.O. Box and contacts on same line
   let contactLine = "";
@@ -1388,7 +1390,7 @@ export function exportInvoiceTXT(invoiceData: any) {
   txt += `Date: ${invoiceData.invoiceDate}\n\n`;
 
   // Items table
-  const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+  const quantityHeader = invoiceData.quantityLabel || "Qty";
   txt += `${"Description".padEnd(40)} ${quantityHeader.padEnd(12)} ${"Unit Price".padEnd(15)} ${"Total".padEnd(15)}\n`;
   txt += `${"-".repeat(85)}\n`;
 
@@ -1396,10 +1398,10 @@ export function exportInvoiceTXT(invoiceData: any) {
     invoiceData.invoiceItems.forEach((item: any) => {
       const desc = (item.desc || "").padEnd(40);
       const qty = (item.qty || 0).toString().padEnd(12);
-      const price = `${currencySymbol}${formatNumber(item.price, 0)}`.padEnd(
+      const price = `${currencySymbol}${formatNumber(item.price, 2)}`.padEnd(
         15,
       );
-      const total = `${currencySymbol}${formatNumber(item.total, 0)}`.padEnd(
+      const total = `${currencySymbol}${formatNumber(item.total, 2)}`.padEnd(
         15,
       );
       txt += `${desc} ${qty} ${price} ${total}\n`;
@@ -1411,7 +1413,9 @@ export function exportInvoiceTXT(invoiceData: any) {
   txt += `\n`;
 
   // Total with leading space
-  txt += ` Total Due: ${currencySymbol}${formatNumber(invoiceData.totalDue || 0, 0)}\n\n`;
+  if (invoiceData.taxAmount)
+    txt += ` Subtotal: ${currencySymbol}${formatNumber(invoiceData.subtotal || 0, 2)}\n Tax ${invoiceData.taxRate}%: ${currencySymbol}${formatNumber(invoiceData.taxAmount, 2)}\n`;
+  txt += ` Total Due: ${currencySymbol}${formatNumber(invoiceData.totalDue || 0, 2)}\n\n`;
 
   // Payment information
   txt += `Payment Should Be Made Through\n`;

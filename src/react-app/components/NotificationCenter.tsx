@@ -1,3 +1,17 @@
+import { formatNumber } from "@/react-app/utils/formatUtils";
+import {
+  balanceOf,
+  dueOf,
+  stateOf,
+  type SavedInvoice,
+} from "@/react-app/lib/invoices";
+import {
+  dueAt,
+  isDue,
+  SCHEDULED_REMINDERS_KEY,
+  type ScheduledReminder,
+} from "@/react-app/lib/scheduled-reminder-service";
+import { todayLocalISO } from "@/react-app/lib/dates";
 /**
  * NotificationCenter.tsx
  * Aggregates real-time alerts from across the app:
@@ -10,6 +24,8 @@
  *
  * Displays in a bell-icon dropdown in the Header.
  */
+import { agingOf } from "@/react-app/lib/customer-ledger";
+import type { StatementTxn } from "@/react-app/lib/credit-statement";
 import { useState, useEffect, useRef, useMemo } from "react";
 import {
   Bell,
@@ -98,28 +114,22 @@ export default function NotificationCenter() {
         }
 
         // 2. Unpaid invoices (from FuelContext state)
-        const invoicesRaw = state.invoices || {};
-        const invoices: any[] = Array.isArray(invoicesRaw)
-          ? invoicesRaw
-          : Object.values(invoicesRaw);
-        for (const inv of invoices) {
-          if (inv.status === "unpaid" || (!inv.status && inv.totalAmount)) {
-            const invDate = inv.date ? new Date(inv.date).getTime() : now;
-            const daysOverdue = Math.floor(
-              (now - invDate) / (1000 * 60 * 60 * 24),
-            );
-            if (daysOverdue > 7) {
-              items.push({
-                id: `invoice-${inv.id || inv.invoiceNumber}`,
-                type: daysOverdue > 30 ? "danger" : "warning",
-                category: "invoice",
-                title: `Overdue Invoice: ${inv.invoiceNumber || inv.id}`,
-                message: `${inv.customerName || "Unknown"} — ${daysOverdue} days overdue`,
-                tabId: "invoice",
-                timestamp: invDate,
-              });
-            }
-          }
+        for (const [no, inv] of Object.entries(state.invoices || {}) as [
+          string,
+          SavedInvoice,
+        ][]) {
+          if (!inv || stateOf(inv, todayLocalISO()) !== "overdue") continue;
+          const due = new Date(`${dueOf(inv)}T00:00:00`).getTime();
+          const late = Math.floor((now - due) / 86_400_000);
+          items.push({
+            id: `invoice-${no}`,
+            type: late > 30 ? "danger" : "warning",
+            category: "invoice",
+            title: `Overdue invoice: ${no}`,
+            message: `${inv.customer?.name || inv.customerName || "No name"} owes ${formatNumber(balanceOf(inv), 2)}, ${late} ${late === 1 ? "day" : "days"} late`,
+            tabId: "invoice",
+            timestamp: due,
+          });
         }
 
         // 3. Overdue credit accounts (from cloud)
@@ -129,34 +139,49 @@ export default function NotificationCenter() {
             stationId,
           );
           if (Array.isArray(creditAccounts)) {
+            const entries =
+              (await cloudStorageService.get<StatementTxn[]>(
+                "credit_transactions",
+                stationId,
+              )) || [];
             for (const acc of creditAccounts) {
-              const balance = creditBalance(acc);
-              if (balance > 0) {
-                // Accounts carry payment terms in days, not a due date.
-                const since = parseRecordDate(
-                  acc.lastPayment || acc.createdDate,
-                ).getTime();
-                const dueDate = acc.dueDate
-                  ? parseRecordDate(acc.dueDate).getTime()
-                  : Number.isFinite(since)
-                    ? since + (Number(acc.paymentTerms) || 0) * 86400000
-                    : 0;
-                if (dueDate && dueDate < now) {
-                  items.push({
-                    id: `credit-${acc.id}`,
-                    type: "danger",
-                    category: "credit",
-                    title: `Overdue Credit: ${acc.customerName || acc.name}`,
-                    message: `Balance: ${balance.toLocaleString()} — was due ${new Date(dueDate).toLocaleDateString()}`,
-                    tabId: "credit",
-                    timestamp: dueDate,
-                  });
-                }
-              }
+              const age = agingOf(acc, entries, todayLocalISO());
+              if (age.overdue > 0)
+                items.push({
+                  id: `credit-${acc.id}`,
+                  type: "danger",
+                  category: "credit",
+                  title: `Overdue Credit: ${acc.customerName || acc.name}`,
+                  message: `${age.overdue.toLocaleString()} is overdue, the oldest part for ${age.oldestDays} days`,
+                  tabId: "credit",
+                  timestamp: now - age.oldestDays * 86400000,
+                });
             }
           }
         } catch {
           // credit accounts may not exist yet
+        }
+
+        // Planned debt reminders that are waiting to be sent
+        try {
+          const plans =
+            (await cloudStorageService.get<ScheduledReminder[]>(
+              SCHEDULED_REMINDERS_KEY,
+              stationId,
+            )) || [];
+          for (const r of plans)
+            if (isDue(r, now))
+              items.push({
+                id: `reminder-${r.id}-${r.lastFiredAt ?? 0}`,
+                type: "warning",
+                category: "credit",
+                title: `Remind ${r.customerName}`,
+                message: "A planned payment reminder is ready to send",
+                tabId: "credit",
+                timestamp: dueAt(r) ?? now,
+              });
+        } catch {
+          // none planned
         }
 
         // 4. Low stock products (from Supabase products table)

@@ -267,6 +267,18 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
 
+  {
+    hostTab: "generator",
+    kind: "subtabbar",
+    subTabs: [
+      { id: "runtime", label: "Runtime & Target", keywords: "how long hours" },
+      { id: "fuel", label: "Fueling Log", keywords: "refuel refill litres" },
+      { id: "readings", label: "Level Readings", keywords: "gauge burn rate" },
+      { id: "cuts", label: "Power Cuts", keywords: "outage blackout kplc" },
+      { id: "setup", label: "Generator Setup", keywords: "tank size load" },
+    ],
+  },
+
   // ── Inline button-row hosts ──────────────────────────────────────────────
   {
     hostTab: "suppliers",

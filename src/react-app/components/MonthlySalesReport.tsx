@@ -1,9 +1,16 @@
 import { useMemo, useState } from "react";
-import { Copy, Download, MessageCircle, Printer } from "lucide-react";
+import {
+  Copy,
+  Download,
+  FileSpreadsheet,
+  MessageCircle,
+  Printer,
+} from "lucide-react";
 import { copyText, whatsapp } from "@/react-app/components/ShiftFormats";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import {
   fmt,
   monthReport,
@@ -32,6 +39,7 @@ const columns = (other: boolean) => [
   "Total Ksh",
   "Petrol L",
   "Diesel L",
+  ...(other ? ["Other L"] : []),
 ];
 
 const cells = (r: MonthReport["total"], other: boolean) => [
@@ -41,6 +49,7 @@ const cells = (r: MonthReport["total"], other: boolean) => [
   fmt(r.ksh),
   fmt(r.petrolL),
   fmt(r.dieselL),
+  ...(other ? [fmt(r.otherL)] : []),
 ];
 
 export async function monthPdf(m: MonthReport, station: string): Promise<void> {
@@ -123,6 +132,14 @@ export default function MonthlySalesReport() {
     () => monthReport(state.salesHistory, shown),
     [state.salesHistory, shown],
   );
+  const before = useMemo(() => {
+    const [y, mo] = shown.split("-").map(Number);
+    const last = new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7);
+    // The same number of days, so a month that is not over compares fairly.
+    const day = m.through?.slice(8);
+    return day ? monthReport(state.salesHistory, last, `${last}-${day}`) : null;
+  }, [state.salesHistory, shown, m.through]);
+  const days = new Set(m.rows.map((r) => r.key.slice(0, 10))).size;
   const other = m.total.otherKsh > 0;
   const text = monthFormat(m, station);
   const head = columns(other);
@@ -218,6 +235,19 @@ export default function MonthlySalesReport() {
               </div>
             ))}
           </dl>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {fmt(m.total.ksh / Math.max(1, days))} Ksh a day on average.
+            {before && before.total.ksh > 0 && (
+              <>
+                {" "}
+                {m.total.ksh >= before.total.ksh ? "Up" : "Down"}{" "}
+                {Math.abs(
+                  ((m.total.ksh - before.total.ksh) / before.total.ksh) * 100,
+                ).toFixed(1)}
+                % on the same days of {monthName(before.month)}.
+              </>
+            )}
+          </p>
           {m.missing.length > 0 && (
             <p
               role="status"
@@ -237,6 +267,27 @@ export default function MonthlySalesReport() {
               }
             >
               <Download size={16} /> Download PDF
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() =>
+                downloadCsv(`fuel-sales-${shown}.csv`, [
+                  head,
+                  ...[...m.rows, { key: "", ...m.total }].map((r) => [
+                    r.key.replace("_", " ") || "Total",
+                    r.petrolKsh,
+                    r.dieselKsh,
+                    ...(other ? [r.otherKsh] : []),
+                    r.ksh,
+                    r.petrolL,
+                    r.dieselL,
+                    ...(other ? [r.otherL] : []),
+                  ]),
+                ])
+              }
+            >
+              <FileSpreadsheet size={16} /> CSV
             </button>
             <button type="button" className="btn btn-outline" onClick={print}>
               <Printer size={16} /> Print

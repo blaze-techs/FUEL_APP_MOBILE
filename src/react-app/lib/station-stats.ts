@@ -3,6 +3,8 @@
 // Defensive by design — station.data is a free-form blob and must never crash the UI.
 
 import { getCurrencySymbol as resolveCurrencySymbol } from "./currency";
+import { parseRecordDate } from "./record-fields";
+import { shiftTotals } from "./shift-totals";
 
 export type StationStatus = "active" | "inactive" | "maintenance";
 
@@ -51,6 +53,9 @@ function extractSaleEntries(data: any): any[] {
 
 function entryAmount(e: any): number {
   if (!e || typeof e !== "object") return 0;
+  // A saved shift has no total of its own; its station showed no revenue.
+  if (e.fuelPumpsByType || e.pmsPumps || e.agoPumps || e.posSales)
+    return shiftTotals(e).amount;
   if (e.total != null) return toNumber(e.total);
   if (e.totalAmount != null) return toNumber(e.totalAmount);
   if (e.amount != null) return toNumber(e.amount);
@@ -62,7 +67,7 @@ function entryAmount(e: any): number {
 function entryTimestamp(e: any): number | null {
   const raw = e?.timestamp ?? e?.date ?? e?.createdAt ?? e?.time;
   if (!raw) return null;
-  const t = new Date(raw).getTime();
+  const t = parseRecordDate(raw).getTime();
   return isFinite(t) ? t : null;
 }
 
