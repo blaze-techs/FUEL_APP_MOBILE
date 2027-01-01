@@ -41,7 +41,12 @@ export interface PageReading {
   blocks: ReadBlock[];
   totalSales: Num;
   tills: number[];
+  /** The last Cash on the page: what was handed over. */
   cash: Num;
+  /** An earlier Cash line, before "Less" was taken off. */
+  cashBefore?: Num;
+  /** Taken out of the cash, written as "Less". */
+  less?: Num;
   expenses: ReadExpense[];
   dips: Record<string, Num>;
   uncertain: string[];
@@ -470,6 +475,11 @@ export function placeBlocks(
       continue;
     }
     const { n } = match;
+    const label = fuelOf(raw.fuel) ?? fuelOf(raw.number);
+    if (label && label !== n.fuel)
+      conflicts.push(
+        `No.${n.no} is saved as ${title(n.fuel)}, but the page calls it ${title(label)}. Change its fuel below if the page is right.`,
+      );
     const { block, completed } = completeBlock(match.block, n);
     const b = tidyBlock(block, false);
     if (!taken.has(n.id)) {
@@ -492,6 +502,160 @@ export function placeBlocks(
     lines.set(n.id, line);
   }
   return { lines: [...lines.values()], unplaced, conflicts };
+}
+
+export const LESS = "Less";
+const isLess = (e: DraftExpense) => /^less$/i.test(e.name.trim());
+
+/**
+ * "Less" is money taken out of the cash. Some pages write Cash before it is
+ * taken off, some after. The page's own total says which: till, expenses, Less
+ * and the cash that is left make the sales.
+ */
+export function settleLess(draft: ShiftDraft): {
+  draft: ShiftDraft;
+  note: string | null;
+} {
+  const less = draft.expenses.find(isLess)?.amount;
+  const total = draft.totalSales;
+  if (!has(less) || !less || !has(draft.cash) || !has(total))
+    return { draft, note: null };
+  const all =
+    draft.tills.reduce((s, t) => s + t, 0) +
+    draft.expenses.reduce((s, e) => s + (e.amount || 0), 0) +
+    draft.cash;
+  // `all` counts Less. Without it, is the page closer to its own total?
+  if (Math.abs(all - less - total) >= Math.abs(all - total))
+    return { draft, note: null };
+  const cash = r2(draft.cash - less);
+  return {
+    draft: { ...draft, cash },
+    note: `Cash ${fmt(draft.cash)} on the page is before Less ${fmt(less)}. ${fmt(cash)} is left.`,
+  };
+}
+
+/**
+ * Two pages that show the same nozzles at different readings are different
+ * shifts. One figure that differs is a misread; most of them is not.
+ */
+export function areDifferentShifts(pages: PageReading[]): boolean {
+  const values = (b: ReadBlock) => [b.topKsh, b.topL].filter(has);
+  const close = (a: number, b: number) =>
+    Math.abs(a - b) / Math.max(a, b) < NEAR;
+  return pages.some((p, i) =>
+    pages.slice(i + 1).some((q) => {
+      let matched = 0;
+      let moved = 0;
+      for (const x of p.blocks)
+        for (const y of q.blocks) {
+          const pairs = values(x).flatMap((v) =>
+            values(y)
+              .filter((w) => close(v, w))
+              .map((w) => Math.abs(v - w)),
+          );
+          if (!pairs.length) continue;
+          matched += 1;
+          if (pairs.every((d) => d > 1)) moved += 1;
+        }
+      return moved > matched / 2;
+    }),
+  );
+}
+
+/**
+ * A digit too many, such as 12334567.89 for 1234567.89: the figure without one
+ * of its digits that makes the litres fit the price.
+ */
+function withoutExtraDigit(
+  long: number,
+  /** How far the litres are from the price, 0 being exact. */
+  miss: (x: number) => number,
+): number | null {
+  const text = long.toFixed(2);
+  const options = new Map<number, number>();
+  for (let i = 0; i < text.length - 3; i++) {
+    const x = Number(text.slice(0, i) + text.slice(i + 1));
+    if (miss(x) < 0.03) options.set(x, miss(x));
+  }
+  const [best, next] = [...options].sort((x, y) => x[1] - y[1]);
+  // Two digits that could both be the extra one: only a clear winner counts.
+  return best && (!next || next[1] > best[1] * 3) ? best[0] : null;
+}
+
+/** What this fuel really sold at in this shift, or else the station's price. */
+function pricesOf(
+  draft: ShiftDraft,
+  board: Record<string, number> = {},
+): (line: NozzleLine) => number {
+  return (line) => {
+    const seen = draft.nozzles
+      .filter((n) => n.id !== line.id && n.fuel === line.fuel)
+      .map((n) => {
+        const ksh = (n.topKsh ?? 0) - (n.bottomKsh ?? n.lastKsh ?? 0);
+        const litres = (n.topL ?? 0) - (n.bottomL ?? n.lastL ?? 0);
+        return litres > 20 ? ksh / litres : 0;
+      })
+      .filter((p) => p > 0);
+    const price = board[line.fuel] || 0;
+    return (
+      seen.find((p) => !price || Math.abs(p - price) / price < 0.03) ?? price
+    );
+  };
+}
+
+/** The saved shift that already has the Tops of this page, if any. */
+export function shiftWithTops(
+  history: Record<string, any> | undefined,
+  draft: ShiftDraft,
+): string | null {
+  const read = draft.nozzles.filter((n) => has(n.topKsh) && has(n.bottomKsh));
+  if (!read.length) return null;
+  const own = `${draft.date}_${draft.shift}`;
+  for (const [key, entry] of Object.entries(history || {})) {
+    if (key === own || entry?.totalsOnly || !isShiftKey(key)) continue;
+    const rows = Object.values(shiftPumpsByFuel(entry)).flat() as any[];
+    if (
+      read.every((n) => {
+        const p = rows.find((x) => String(x.id) === n.id);
+        return (
+          p &&
+          num(p.closingKsh) === n.topKsh &&
+          num(p.openingKsh) !== num(p.closingKsh)
+        );
+      })
+    )
+      return key;
+  }
+  return null;
+}
+
+/** The first page ever: its pairs become the station's nozzles, in order. */
+export function nozzlesFromPage(
+  pages: PageReading[],
+  fallbackFuel: string,
+): { nozzles: Nozzle[]; blocks: ReadBlock[] } {
+  const blocks = pages[0].blocks
+    .map((b) => tidyBlock(b))
+    .filter((b) => has(b.topKsh) || has(b.topL));
+  const taken = new Set<number>();
+  const nozzles = blocks.map((b) => {
+    let no = nozzleNumber(b.number) ?? 1;
+    while (taken.has(no)) no += 1;
+    taken.add(no);
+    return {
+      id: `N${no}`,
+      no,
+      fuel: fuelOf(b.fuel) ?? fuelOf(b.number) ?? fallbackFuel,
+      name: `No.${no}`,
+      lastKsh: null,
+      lastL: null,
+      lastKey: null,
+    };
+  });
+  return {
+    nozzles,
+    blocks: blocks.map((b, i) => ({ ...b, number: String(nozzles[i].no) })),
+  };
 }
 
 /** One draft from everything read for this shift. */
@@ -528,6 +692,12 @@ export function draftFromPages(
       else expenses.push(tidyExpense(e));
     }
   }
+  const less = once(
+    LESS,
+    pages.map((p) => p.less ?? null),
+  );
+  if (has(less) && less > 0 && !expenses.some(isLess))
+    expenses.push({ name: LESS, amount: less });
   const tillPages = pages.filter((p) => p.tills.length);
   const sum = (a: number[]) => r2(a.reduce((s, x) => s + x, 0));
   once(
@@ -547,26 +717,25 @@ export function draftFromPages(
       ),
       delivered: 0,
     };
-  return {
-    conflicts,
-    draft: {
-      date,
-      shift,
-      nozzles: lines,
-      unplaced,
-      totalSales: once(
-        "Total sales",
-        pages.map((p) => p.totalSales),
-      ),
-      tills: tillPages[0]?.tills ?? [],
-      cash: once(
-        "Cash",
-        pages.map((p) => p.cash),
-      ),
-      expenses,
-      dips,
-    },
-  };
+  const settled = settleLess({
+    date,
+    shift,
+    nozzles: lines,
+    unplaced,
+    totalSales: once(
+      "Total sales",
+      pages.map((p) => p.totalSales),
+    ),
+    tills: tillPages[0]?.tills ?? [],
+    cash: once(
+      "Cash",
+      pages.map((p) => p.cash),
+    ),
+    expenses,
+    dips,
+  });
+  if (settled.note) conflicts.push(settled.note);
+  return { conflicts, draft: settled.draft };
 }
 
 /**
@@ -780,7 +949,13 @@ export const plainNumber = (n: number): string =>
 
 export const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
+function closeNozzle(
+  line: NozzleLine,
+  flags: Flag[],
+  expected: number,
+  /** Shifts are missing between the last saved one and this one. */
+  gap: boolean,
+): NozzleResult {
   const flag = (
     level: Flag["level"],
     text: string,
@@ -832,8 +1007,16 @@ function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
   }
 
   const bottomWritten = has(line.bottomKsh) || has(line.bottomL);
-  const bottomKsh = line.bottomKsh ?? line.lastKsh;
-  const bottomL = line.bottomL ?? line.lastL;
+  // The first reading ever of a nozzle, with no sale beside it: it starts here.
+  const starts =
+    !bottomWritten &&
+    !has(line.lastKsh) &&
+    !has(line.lastL) &&
+    !has(line.writtenKsh) &&
+    !has(line.writtenL);
+  const bottomKsh =
+    line.bottomKsh ?? line.lastKsh ?? (starts ? line.topKsh : null);
+  const bottomL = line.bottomL ?? line.lastL ?? (starts ? line.topL : null);
   const topKsh = line.topKsh;
   const topL = line.topL;
   if (!has(topKsh) || !has(topL) || !has(bottomKsh) || !has(bottomL)) {
@@ -883,8 +1066,26 @@ function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
     bottomFromPrevious: !bottomWritten,
   };
 
-  // Continuity: a Bottom is the previous Top.
-  if (bottomWritten && last)
+  if (starts) {
+    flag("info", "this is its first reading here. It starts from it, sold 0.");
+    return { ...out, status: "reading_only" };
+  }
+
+  // Continuity: a Bottom is the previous Top. After a shift that was not saved
+  // the difference is that shift's sales, and must not be counted in this one.
+  const between =
+    gap &&
+    last &&
+    bottomWritten &&
+    bottomKsh > line.lastKsh! + 0.005 &&
+    bottomL >= line.lastL! - 0.005 &&
+    !oneDigitApart(bottomKsh, line.lastKsh!);
+  if (between)
+    flag(
+      "info",
+      `sold ${fmt(r2(bottomKsh - line.lastKsh!))} Ksh / ${fmt(r2(bottomL - line.lastL!))} L in the shifts that were not saved. Not counted here.`,
+    );
+  else if (bottomWritten && last)
     for (const [f, read_, prev, unit] of [
       ["bottomKsh", bottomKsh, line.lastKsh!, "Ksh"],
       ["bottomL", bottomL, line.lastL!, "litres"],
@@ -901,9 +1102,23 @@ function closeNozzle(line: NozzleLine, flags: Flag[]): NozzleResult {
         );
 
   if (movedKsh < 0 || movedL < 0) {
+    // Ten times too big means one digit too many.
+    const right =
+      movedKsh > 0 && bottomL > topL * 5
+        ? withoutExtraDigit(bottomL, (x) =>
+            topL > x && expected > 0
+              ? Math.abs(movedKsh / (topL - x) - expected) / expected
+              : 1,
+          )
+        : null;
     flag(
       "error",
-      `Top ${movedKsh < 0 ? "Ksh" : "litres"} is below its Bottom. A meter cannot go backwards.`,
+      `Top ${movedKsh < 0 ? "Ksh" : "litres"} is below its Bottom. A meter cannot go backwards.${
+        right ? ` ${fmt(bottomL)} seems to have one digit too many.` : ""
+      }`,
+      right
+        ? { label: `Use Bottom ${fmt(right)}`, field: "bottomL", value: right }
+        : undefined,
     );
     return { ...out, status: "error" };
   }
@@ -969,8 +1184,22 @@ export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
     level: "warn",
     text,
   }));
-  const nozzles = draft.nozzles.map((n) => closeNozzle(n, flags));
+  const latest = lastReadShift(ctx.history, key) ?? null;
+  const skipped = skippedShifts(latest, key);
+  const price = pricesOf(draft, ctx.prices);
+  const nozzles = draft.nozzles.map((n) =>
+    closeNozzle(n, flags, price(n), skipped.length > 0),
+  );
 
+  for (const n of draft.nozzles)
+    if (!n.no || draft.nozzles.some((o) => o.id < n.id && o.no === n.no))
+      flags.push({
+        level: "error",
+        nozzleId: n.id,
+        text: n.no
+          ? `Two nozzles are numbered ${n.no}. Give each its own number.`
+          : "A nozzle has no number.",
+      });
   for (const b of draft.unplaced)
     flags.push({
       level: "error",
@@ -987,16 +1216,15 @@ export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
   // Shillings per litre: nozzles of one fuel sell at one price.
   const checkPrice = (n: NozzleResult) => {
     if (n.price === null || n.litres < 2) return;
-    const others = nozzles
-      .filter((o) => o.id !== n.id && o.fuel === n.fuel && o.litres >= 2)
-      .map((o) => o.price!);
-    const expected = ctx.prices?.[n.fuel] || others[0];
+    // What the other nozzles charged in this shift is nearer than the board,
+    // unless it is another nozzle that has the wrong reading.
+    const expected = price(draft.nozzles.find((x) => x.id === n.id)!);
     if (!expected) return;
     if (Math.abs(n.price - expected) / expected > 0.03)
       flags.push({
         level: "warn",
         nozzleId: n.id,
-        text: `No.${n.no} ${title(n.fuel)}: ${fmt(n.ksh)} / ${fmt(n.litres)} L is ${fmt(n.price)} per litre, but the price is about ${fmt(expected)}. One of its readings is probably wrong.`,
+        text: `No.${n.no} ${title(n.fuel)}: ${fmt(n.ksh)} / ${fmt(n.litres)} L is ${fmt(n.price)} per litre, but the price is about ${fmt(expected)}. One of its readings is probably wrong: at that price the Top would be about ${Math.round(n.bottomL + n.movedKsh / expected).toLocaleString("en-US")} litres, not ${fmt(n.topL)}. Check the pump before closing, because the next shift starts from it.`,
       });
   };
   nozzles.forEach(checkPrice);
@@ -1098,8 +1326,6 @@ export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
       };
     });
 
-  const latest = shiftsBefore(ctx.history, key)[0] ?? null;
-  const skipped = skippedShifts(latest, key);
   if (skipped.length)
     flags.push({
       level: "warn",

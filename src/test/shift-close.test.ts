@@ -7,6 +7,9 @@ import {
   emptyDraft,
   isFinalised,
   addNozzle,
+  areDifferentShifts,
+  nozzlesFromPage,
+  shiftWithTops,
   completeReading,
   mergeRead,
   placeBlocks,
@@ -323,6 +326,123 @@ describe("a page photographed with its edge cut off", () => {
     expect(draft.tills).toEqual([50000, 3500]);
     expect(r.cashDiff).toBe(-0.02);
     expect(draft.expenses).toEqual([{ name: "Lunch", amount: 200 }]);
+  });
+});
+
+describe("what real pages do", () => {
+  const sheet = (over: object) =>
+    draftFromPages("2026-12-30", "Day", nozzles(), [read(over)]);
+  // Total 124,000.02, till 81,400.50, expenses 750: 41,849.52 in cash.
+  const money = { cash: undefined, less: 9849.52 };
+  it("understands Cash, Less, Cash", () => {
+    const { draft } = sheet({ ...money, cash_amounts: [41849.52, 32000] });
+    expect(draft.expenses.at(-1)).toEqual({ name: "Less", amount: 9849.52 });
+    expect(draft.cash).toBe(32000);
+    expect(close(draft).cashDiff).toBe(0);
+  });
+  it("takes Less off when only the cash before it is written", () => {
+    const { draft, conflicts } = sheet({ ...money, cash_amounts: [41849.52] });
+    expect(draft.cash).toBe(32000);
+    expect(conflicts[0]).toContain("before Less");
+  });
+  it("leaves the cash alone when Less was already taken off", () => {
+    const { draft, conflicts } = sheet({ ...money, cash_amounts: [32000] });
+    expect(draft.cash).toBe(32000);
+    expect(conflicts).toEqual([]);
+  });
+  it("changes the cash that is left when Less is corrected", () => {
+    const { draft } = sheet({ ...money, cash_amounts: [32000] });
+    const fixed = applyMessage(draft, "Less 10,849.52").draft;
+    expect(fixed.cash).toBe(31000);
+    expect(close(fixed).cashDiff).toBe(0);
+  });
+  it("makes the nozzles from the very first page", () => {
+    const first = read();
+    first.blocks[0].number = "Pump A Petrol";
+    first.blocks[1].fuel = "Diesel";
+    const made = nozzlesFromPage([first], "petrol");
+    expect(made.nozzles.map((n) => [n.no, n.fuel])).toEqual([
+      [1, "petrol"],
+      [2, "diesel"],
+      [3, "petrol"],
+      [4, "petrol"],
+      [5, "petrol"],
+    ]);
+    const { draft } = draftFromPages("2026-12-30", "Day", made.nozzles, [
+      { ...first, blocks: made.blocks },
+    ]);
+    expect(draft.unplaced).toEqual([]);
+    expect(closeShift(draft, { history: {} }).byFuel.diesel.ksh).toBe(46200);
+  });
+  it("sees that two photos are two shifts, and that two copies are not", () => {
+    const later = read();
+    later.blocks = later.blocks.map((b) => ({
+      ...b,
+      topKsh: b.topKsh! + 9000,
+      topL: b.topL! + 39,
+    }));
+    expect(areDifferentShifts([read(), later])).toBe(true);
+    expect(areDifferentShifts([read(), read()])).toBe(false);
+    const misread = read();
+    misread.blocks[0].topKsh! += 30;
+    misread.blocks[0].topL! += 30;
+    expect(areDifferentShifts([read(), misread])).toBe(false);
+  });
+  it("recognises a page that is already saved as another shift", () => {
+    const d = page30();
+    const history = {
+      ...HISTORY,
+      [KEY]: shiftRecord(d, close(d), { by: "x", at: "x" }),
+    };
+    const again = { ...d, shift: "Night" as const };
+    expect(shiftWithTops(history, again)).toBe(KEY);
+    expect(shiftWithTops(history, d)).toBeNull();
+  });
+  it("offers the figure without its extra digit", () => {
+    const d = page30();
+    const n = d.nozzles[3];
+    Object.assign(n, { lastKsh: null, lastL: null, bottomL: 8701915.3 });
+    const r = closeShift(d, { history: {}, prices: { petrol: 231 } });
+    expect(r.canFinalise).toBe(false);
+    expect(r.flags.find((f) => f.fix)?.fix).toMatchObject({
+      field: "bottomL",
+      value: 870115.3,
+    });
+  });
+  it("starts a nozzle from a single first reading", () => {
+    const d = page30();
+    Object.assign(d.nozzles[4], { lastKsh: null, lastL: null, lastKey: null });
+    const r = closeShift(d, { history: {} });
+    expect(r.nozzles[4]).toMatchObject({ status: "reading_only", ksh: 0 });
+    expect(r.nozzles[4].bottomKsh).toBe(r.nozzles[4].topKsh);
+    expect(r.canFinalise).toBe(true);
+  });
+  it("does not offer to count the sales of a shift that was not saved", () => {
+    const nextDay = stationNozzles(HISTORY, "2026-12-30_Night");
+    const { draft } = draftFromPages("2026-12-30", "Night", nextDay, [read()]);
+    Object.assign(draft.nozzles[0], { lastKsh: 61200000, lastL: 402100.63 });
+    const r = closeShift(draft, { history: HISTORY });
+    const f = r.flags.filter((x) => x.nozzleId === draft.nozzles[0].id);
+    expect(f.map((x) => [x.level, x.fix])).toEqual([["info", undefined]]);
+    expect(f[0].text).toContain("4,110.25 Ksh");
+    expect(r.ksh).toBe(124000.02);
+  });
+  it("says what the litres should be when they do not fit the price", () => {
+    const d = page30();
+    d.nozzles[0].topL = 402170.4;
+    const f = close(d).flags.find((x) => /per litre/.test(x.text))!;
+    expect(f.text).toMatch(/Top would be about 402,37\d litres/);
+  });
+  it("warns when the page names another fuel, and when numbers repeat", () => {
+    const named = read();
+    named.blocks[1].fuel = "Petrol";
+    const { conflicts } = draftFromPages("2026-12-30", "Day", nozzles(), [
+      named,
+    ]);
+    expect(conflicts[0]).toContain("No.2 is saved as Diesel");
+    const d = page30();
+    d.nozzles[1].no = 1;
+    expect(close(d).canFinalise).toBe(false);
   });
 });
 

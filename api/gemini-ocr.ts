@@ -156,7 +156,8 @@ const NOTEBOOK_SCHEMA = {
     },
     written_total_sales: nullableNumber,
     till_amounts: { type: "array", items: { type: "number" } },
-    cash: nullableNumber,
+    cash_amounts: { type: "array", items: { type: "number" } },
+    less: nullableNumber,
     expenses: {
       type: "array",
       items: {
@@ -180,7 +181,8 @@ const NOTEBOOK_SCHEMA = {
     "nozzles",
     "written_total_sales",
     "till_amounts",
-    "cash",
+    "cash_amounts",
+    "less",
     "expenses",
     "dipstick_petrol",
     "dipstick_diesel",
@@ -194,6 +196,7 @@ HOW THE PAGE IS LAID OUT
 - The FIRST line of a pair is the Top (closing) reading. The line under it is the Bottom (opening) reading. The nozzle's sales may be written under or beside the pair, often after "=>" or "=".
 - The money reading is always the larger number of a line. It normally has 8 or 9 digits before the point, the litres reading 6 or 7. Both have two decimals.
 - A nozzle with only ONE line written has only a Top: put null in both bottom fields. Do not take the next nozzle's line as its Bottom. The two lines of a pair start with the same digits; lines of different nozzles do not.
+- Sometimes the two lines of a pair are written the other way round, smaller first. Keep the order of the page; do not swap them.
 - After the nozzles come: Total sales, Expenses, Till (sometimes several amounts added together), Cash, and sometimes a Deepstick (dipstick) for petrol and diesel.
 
 RULES
@@ -203,10 +206,15 @@ RULES
 4. If a digit is doubtful, still give your best reading and add that field's name to that nozzle's "uncertain" list (or to uncertain_fields for the rest of the page). If it cannot be read at all, return null and list it.
    If the edge of the photo cuts off the start of a number, give only the digits you can see (33069700.40, not a guess at the missing first digit) and add the field to "uncertain". Spaces inside a number are separators: "33 069 700.40" is 33069700.40.
 5. Crossed-out numbers do not count. Use the number written over or beside them.
-6. written_sales, written_litres, written_total_sales, cash: only when they are written. Never work them out.
-7. Expenses: one entry for each line, with the name as written, including notes in brackets such as (Advance). For "20 x 234.10 = 4,682" give quantity 20, unit_price 234.10 and amount 4682. Till, Cash, Total sales, a deduction written as "Less", and the sum of the expenses are not expenses.
+6. written_sales, written_litres, written_total_sales, cash_amounts, less: only when they are written. Never work them out.
+7. Expenses: one entry for each line, with the name as written, including notes in brackets such as (Advance). For "20 x 234.10 = 4,682" give quantity 20, unit_price 234.10 and amount 4682. Till (also when it stands between the expenses), Cash, Total sales, "Less", and the sum of the expenses are not expenses.
 8. till_amounts: every till amount that is written separately. "44,870 + 8,000" is [44870, 8000].
-9. date as YYYY-MM-DD and shift as Day or Night, only when written on the page.
+   When the sum is written behind it ("50,000 + 100 => 50,100"), leave the sum out.
+9. cash_amounts: every Cash line, in page order. less: the amount written as "Less".
+10. Dipstick (written Deepstick, Deepstuck or similar): the first number is petrol, the second diesel, also when the second has no name beside it. It can be small, such as 400.
+11. Some writers put a dash where the decimal point belongs: "1234,567-89" is 1234567.89 and "12,345-6" is 12345.6. The dash between money and litres is the longer one in the middle of the line.
+12. An arrow "=>" or an equals sign before a number is not part of it. "Ksh" behind a number is not part of it.
+13. date as YYYY-MM-DD and shift as Day or Night, only when written on the page.
 Return JSON only.`;
 const MPESA_SCHEMA = {
   type: "object",

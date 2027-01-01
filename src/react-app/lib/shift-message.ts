@@ -10,12 +10,14 @@
  * Understood by rules, not by AI, so a typed correction always means the same.
  */
 import {
+  LESS,
   fmt,
   nozzleNumber,
   placeBlocks,
   plainNumber,
   r2,
   readFuel,
+  settleLess,
   tidyExpense,
   title,
   type DraftExpense,
@@ -311,6 +313,8 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
     }
   };
 
+  let lessTyped = false;
+  let cashTyped = false;
   const lines = text
     .replace(/\r/g, "")
     .split("\n")
@@ -485,6 +489,7 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
     }
     if (/^cash\b/i.test(line) && !/^cash check/i.test(line)) {
       draft.cash = v;
+      cashTyped = true;
       applied.push(`Cash ${fmt(v)}`);
       continue;
     }
@@ -508,6 +513,17 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
       continue;
     }
 
+    if (/^less\b/i.test(line)) {
+      const old = draft.expenses.find((e) => key(e.name) === "less");
+      // A corrected Less changes what is left of the same cash.
+      if (old && draft.cash !== null && !cashTyped)
+        draft.cash = r2(draft.cash + (old.amount ?? 0) - v);
+      else lessTyped = true;
+      if (old) old.amount = v;
+      else draft.expenses.push({ name: LESS, amount: v });
+      applied.push(`Less ${plainNumber(v)}`);
+      continue;
+    }
     if (NOT_EXPENSE.test(line)) continue;
     const expense = parseExpense(line);
     if (!expense) {
@@ -539,6 +555,11 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
       applied.push(`No.${n.no} ${fmt(n.topKsh ?? 0)}`);
     }
     draft.unplaced = [...draft.unplaced, ...unplaced];
+  }
+  if (lessTyped) {
+    const settled = settleLess(draft);
+    if (settled.note) applied.push(settled.note.replace(/\.$/, ""));
+    return { draft: settled.draft, applied, ignored };
   }
   return { draft, applied, ignored };
 }

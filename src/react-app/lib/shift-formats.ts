@@ -164,7 +164,7 @@ function nozzleBlock(n: NozzleResult): string[] {
     `- _Ksh Sales - ${fmt(n.ksh)}${counted}_`,
     `- _Litres - ${fmt(n.litres)}${counted}_`,
   ];
-  if (uncounted)
+  if (uncounted && n.movedKsh > 0)
     out.push(
       `- _Reading movement ${fmt(n.movedKsh)} / ${fmt(n.movedL)} L not included in total_`,
     );
