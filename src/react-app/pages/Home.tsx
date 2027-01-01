@@ -895,7 +895,7 @@ function HomeContent() {
   // Station manager
   if (showStationManager) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-900 to-slate-900">
+      <div className="min-h-screen bg-gray-50 dark:bg-[#0D1117]">
         <StationManager onClose={() => setShowStationManager(false)} />
       </div>
     );

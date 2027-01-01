@@ -2,25 +2,24 @@
  * what they sold, and who may open the app. Every part reads one list of staff
  * (hooks/useStaff), which Payroll and the phone use too. */
 import {
-  Activity,
   Award,
   CalendarDays,
-  Clock,
-  KeyRound,
   LogOut,
   ShieldCheck,
+  Sun,
   Users,
   UsersRound,
 } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
-import SubTabBar from "@/react-app/components/SubTabBar";
 import TeamsView from "@/react-app/components/TeamsView";
 import AccessView from "@/react-app/components/team/AccessView";
 import LeaveView from "@/react-app/components/team/LeaveView";
 import PeopleView from "@/react-app/components/team/PeopleView";
 import ResultsView from "@/react-app/components/team/ResultsView";
 import RolesView from "@/react-app/components/team/RolesView";
+import TodayView from "@/react-app/components/team/TodayView";
 import RotaView from "@/react-app/components/team/RotaView";
+import { PageLine, SectionNav } from "@/react-app/components/ui/SectionNav";
 import { Ask } from "@/react-app/components/ui/Bits";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { usePermissions } from "@/react-app/context/PermissionContext";
@@ -35,6 +34,7 @@ import { toastError } from "@/react-app/lib/toast";
 const AuditTrail = lazy(() => import("@/react-app/components/AuditTrail"));
 
 type View =
+  | "today"
   | "team"
   | "shifts"
   | "leave"
@@ -43,6 +43,53 @@ type View =
   | "access"
   | "roles"
   | "activity";
+const GROUPS = [
+  {
+    id: "today",
+    label: "Today",
+    icon: Sun,
+    parts: [{ id: "today", label: "Today" }],
+  },
+  {
+    id: "people",
+    label: "People",
+    icon: Users,
+    parts: [
+      { id: "team", label: "Everybody" },
+      { id: "teams", label: "Teams" },
+    ],
+  },
+  {
+    id: "rota",
+    label: "Shifts and leave",
+    icon: CalendarDays,
+    parts: [
+      { id: "shifts", label: "Shifts" },
+      { id: "leave", label: "Leave" },
+    ],
+  },
+  {
+    id: "results",
+    label: "Results",
+    icon: Award,
+    parts: [{ id: "performance", label: "Results" }],
+  },
+  {
+    id: "access",
+    label: "Access",
+    icon: ShieldCheck,
+    parts: [
+      { id: "access", label: "Who can sign in" },
+      { id: "roles", label: "Roles and permissions" },
+      { id: "activity", label: "What was done" },
+    ],
+  },
+] as const satisfies ReadonlyArray<{
+  id: string;
+  label: string;
+  icon: typeof Sun;
+  parts: ReadonlyArray<{ id: View; label: string }>;
+}>;
 const BASE: Record<string, string> = {
   owner: "Owner",
   manager: "Manager",
@@ -57,7 +104,7 @@ export default function TeamManager() {
     usePermissions();
   const book = useStaff();
   const currency = getCurrencySymbol(currentStation?.currency);
-  const [view, setView] = useState<View>("team");
+  const [view, setView] = useState<View>("today");
   useSubTabDeepLink("team", setView);
   const [person, setPerson] = useState("");
   const [leaving, setLeaving] = useState(false);
@@ -67,13 +114,22 @@ export default function TeamManager() {
   const roles = ["manager", "staff", "auditor", ...custom.map((c) => c.name)]
     .filter(canInviteRole)
     .map((id) => ({ id, label: roleLabel(id) }));
+  const mayShare =
+    isOwner || roles.length > 0 || hasPermission("canRevokeAccess");
+  const parts = (id: string) =>
+    (
+      GROUPS.find((g) => g.id === id)!.parts as ReadonlyArray<{
+        id: View;
+        label: string;
+      }>
+    ).filter((p) => p.id !== "access" || mayShare);
+  const group =
+    GROUPS.find((g) => g.parts.some((p) => p.id === view)) || GROUPS[0];
   const open = (v: View, name = "") => {
     setPerson(name);
     setView(v);
   };
   const waiting = book.leave.filter((l) => l.status === "pending").length;
-  const mayShare =
-    isOwner || roles.length > 0 || hasPermission("canRevokeAccess");
 
   return (
     <div className="space-y-5" data-ux-surface="team">
@@ -100,29 +156,35 @@ export default function TeamManager() {
           </button>
         )}
       </div>
-      <SubTabBar
-        host="team"
-        tabs={[
-          { id: "team", label: "People", icon: Users },
-          { id: "teams", label: "Teams", icon: UsersRound },
-          { id: "shifts", label: "Shifts", icon: Clock },
-          {
-            id: "leave",
-            label: waiting ? `Leave (${waiting})` : "Leave",
-            icon: CalendarDays,
-          },
-          { id: "performance", label: "Results", icon: Award },
-          ...(mayShare
-            ? [{ id: "access", label: "Who can sign in", icon: KeyRound }]
-            : []),
-          { id: "roles", label: "Roles & Permissions", icon: ShieldCheck },
-          { id: "activity", label: "What was done", icon: Activity },
-        ]}
-        active={view}
-        onChange={(id) => open(id as View)}
+      <SectionNav
+        label="Team"
+        active={group.id}
+        onChange={(id) => open(parts(id)[0].id)}
+        items={GROUPS.map(({ id, label, icon }) => ({
+          id,
+          label,
+          icon,
+          badge: id === "rota" ? waiting : undefined,
+        }))}
       />
+      <PageLine
+        label={group.label}
+        items={parts(group.id)}
+        active={view}
+        onChange={(v) => open(v)}
+      />
+      {view === "today" && (
+        <TodayView
+          book={book}
+          onRota={(n) => open("shifts", n)}
+          onPerson={(n) => open("team", n)}
+        />
+      )}
       {view === "team" && (
         <PeopleView
+          key={person}
+          startWith={person}
+          onAccess={mayShare ? () => open("access") : undefined}
           book={book}
           currency={currency}
           onRota={(n) => open("shifts", n)}

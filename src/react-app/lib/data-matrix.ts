@@ -189,6 +189,18 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
       "it is asked about once: details, account and planned reminder.",
   },
   {
+    group: "Settings",
+    domain: "Names that are one",
+    keys: ["name_links"],
+    writers: ["NamesPage.tsx"],
+    readers: ["NamesPage.tsx", "NameCare.tsx", "NotificationCenter.tsx"],
+    viaModule: "hooks/useNames.ts",
+    notes:
+      "lib/names.ts compares every customer, supplier, worker, driver, " +
+      "vehicle and category in the app. name_fixes keeps what each " +
+      "correction changed, so that it can be taken back.",
+  },
+  {
     group: "Customer Portal",
     domain: "Account pages of credit customers",
     keys: ["customer_portal_config"],

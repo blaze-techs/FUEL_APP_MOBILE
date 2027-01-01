@@ -9,7 +9,6 @@ import {
   inputClass,
   Stat,
 } from "@/react-app/components/ui/Bits";
-import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import type { useStaff } from "@/react-app/hooks/useStaff";
@@ -47,7 +46,6 @@ export default function LeaveView({
   book: ReturnType<typeof useStaff>;
   startWith?: string;
 }) {
-  const { user } = useAuth();
   const { currentStation } = useStations();
   const { staff, leave, setLeave, shifts } = book;
   const { data: savedTypes, setData: setTypes } = useCloudKV<LeaveType[]>(
@@ -128,29 +126,11 @@ export default function LeaveView({
     setForm(null);
     toastSuccess("Leave saved.");
   };
-  const decide = (r: LeaveRequest, s: LeaveRequest["status"]) => {
-    setLeave((l) =>
-      (l || []).map((x) =>
-        x.id === r.id
-          ? {
-              ...x,
-              status: s,
-              reviewedBy: user?.name || user?.email || "",
-              reviewedAt: new Date().toISOString(),
-            }
-          : x,
-      ),
-    );
-    const planned = shifts.filter(
-      (x) =>
-        x.status === "scheduled" &&
-        sameName("staff", x.employeeName, r.employeeName) &&
-        x.date >= r.startDate &&
-        x.date <= r.endDate,
-    );
-    if (s === "approved" && planned.length)
+  const decide = (r: LeaveRequest, to: LeaveRequest["status"]) => {
+    const planned = book.decideLeave(r, to);
+    if (planned.length)
       toastError(
-        `${r.employeeName} is planned on ${planned.map((x) => x.date).join(", ")}. Find somebody else for it under Shifts.`,
+        `${r.employeeName} is planned on ${planned.join(", ")}. Find somebody else for it under Shifts.`,
       );
   };
 

@@ -1,17 +1,8 @@
 /* Everyone who works here, as cards: who is on now, who is away, and one page
  * per person with their shifts, leave and sales. */
-import {
-  CalendarDays,
-  Clock,
-  Download,
-  MessageSquare,
-  Pencil,
-  Phone,
-  Plus,
-  Trash2,
-  Wallet,
-} from "lucide-react";
-import { useMemo, useState } from "react";
+import { Download, Plus } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import PersonPage from "@/react-app/components/team/PersonPage";
 import {
   Ask,
   Empty,
@@ -24,7 +15,6 @@ import type { useStaff } from "@/react-app/hooks/useStaff";
 import { sameName } from "@/react-app/lib/names";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
-import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import {
   onLeave,
   workerResults,
@@ -51,17 +41,24 @@ export default function PeopleView({
   currency,
   onRota,
   onLeave: openLeave,
+  onAccess,
+  startWith,
 }: {
   book: ReturnType<typeof useStaff>;
   currency: string;
   onRota: (name: string) => void;
   onLeave: (name: string) => void;
+  onAccess?: () => void;
+  startWith?: string;
 }) {
   const { staff, shifts, leave, saveWorker, setWorkers } = book;
   const { state } = useFuel();
   const [search, setSearch] = useState("");
   const [role, setRole] = useState("");
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, setOpened] = useState<string | null>(
+    () => staff.find((m) => m.name === startWith)?.key ?? null,
+  );
+  const formAt = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState<{
     of: Partial<StaffMember>;
     d: Partial<Worker>;
@@ -108,6 +105,10 @@ export default function PeopleView({
       (!q ||
         `${m.name} ${m.phone} ${m.role} ${m.email}`.toLowerCase().includes(q)),
   );
+  const person = shown.find((m) => m.key === opened);
+  const first = shown[0];
+  // On a wide screen somebody is always open beside the list.
+  const page = person || first;
   const atWork = staff.filter((m) => nowOf(m).label === "At work").length;
   const away = staff.filter((m) => nowOf(m).label === "On leave").length;
   const DOT: Record<string, string> = {
@@ -123,8 +124,7 @@ export default function PeopleView({
     if (!name) return toastError("Enter the name.");
     if (
       staff.some(
-        (m) =>
-          m.key !== form.of.key && m.name.toLowerCase() === name.toLowerCase(),
+        (m) => m.key !== form.of.key && sameName("staff", m.name, name),
       )
     )
       return toastError(`${name} is in the list already.`);
@@ -203,8 +203,10 @@ export default function PeopleView({
         </button>
       </div>
 
+      <div ref={formAt} />
       {form && (
         <form
+          data-names="off"
           className="card space-y-3"
           aria-label="Person"
           onSubmit={(e) => {
@@ -335,146 +337,67 @@ export default function PeopleView({
       {shown.length === 0 ? (
         <Empty>{staff.length ? "Nobody matches." : "Nobody here yet."}</Empty>
       ) : (
-        <ul className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {shown.map((m) => {
-            const now = nowOf(m);
-            const r = results.get(m.name);
-            const isOpen = opened === m.key;
-            return (
-              <li key={m.key} className="card space-y-3">
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  className="flex w-full items-center gap-3 text-left"
-                  onClick={() => setOpened(isOpen ? null : m.key)}
-                >
-                  <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gray-200 font-bold text-gray-900 dark:bg-gray-700 dark:text-white">
-                    {m.name
-                      .split(/\s+/)
-                      .slice(0, 2)
-                      .map((w) => w[0])
-                      .join("")
-                      .toUpperCase()}
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,20rem)_1fr]">
+          <ul
+            aria-label="People"
+            className={`divide-y divide-gray-200 overflow-hidden rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800 ${person ? "hidden lg:block" : ""}`}
+          >
+            {shown.map((m) => {
+              const now = nowOf(m);
+              const on =
+                person?.key === m.key || (!person && first?.key === m.key);
+              return (
+                <li key={m.key}>
+                  <button
+                    type="button"
+                    aria-current={on || undefined}
+                    className={`flex w-full items-center gap-3 border-l-4 px-3 py-2.5 text-left ${on ? "lg:border-amber-500 lg:bg-amber-50 lg:dark:bg-amber-500/10" : ""} border-transparent hover:bg-gray-50 dark:hover:bg-white/5`}
+                    onClick={() => setOpened(m.key)}
+                  >
                     <span
-                      className={`absolute bottom-0 right-0 h-3 w-3 rounded-full ${DOT[now.tone]}`}
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${DOT[now.tone]}`}
                     />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold">
-                      {m.name}
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-words font-medium text-gray-900 dark:text-white">
+                        {m.name}
+                      </span>
+                      <span className="block text-xs text-gray-600 dark:text-gray-300">
+                        {[m.role, now.label].filter(Boolean).join(", ")}
+                      </span>
                     </span>
-                    <span className="block text-sm text-gray-600 dark:text-gray-300">
-                      {[m.role, now.label].filter(Boolean).join(", ")}
-                    </span>
-                  </span>
-                </button>
-                {isOpen && (
-                  <div className="space-y-3 text-sm">
-                    <dl className="grid grid-cols-2 gap-2">
-                      {(
-                        [
-                          ["Phone", m.phone],
-                          ["Email", m.email],
-                          ["Since", m.joined],
-                          ["Emergency", m.worker?.emergency],
-                          [
-                            "Shifts this month",
-                            r ? `${r.worked} of ${r.planned}` : "",
-                          ],
-                          ["Hours", r?.hours ? r.hours.toFixed(1) : ""],
-                          ["Absent", r?.absent || ""],
-                          ["Late", r?.late || ""],
-                          [
-                            "Sold",
-                            r?.amount
-                              ? `${currency} ${formatNumber(r.amount, 0)}`
-                              : "",
-                          ],
-                          ["Payroll", m.payrollId ? "Yes" : "Not yet"],
-                        ] as const
-                      )
-                        .filter(([, v]) => v)
-                        .map(([k, v]) => (
-                          <div key={k} className="min-w-0">
-                            <dt className="text-xs text-gray-600 dark:text-gray-300">
-                              {k}
-                            </dt>
-                            <dd className="break-words font-medium">{v}</dd>
-                          </div>
-                        ))}
-                    </dl>
-                    <div className="flex flex-wrap gap-1">
-                      {m.phone && (
-                        <>
-                          <Act
-                            icon={Phone}
-                            label={`Call ${m.name}`}
-                            onClick={() =>
-                              navigateToTab("communication", {
-                                subTab: "calls",
-                                call: m.phone,
-                              })
-                            }
-                          />
-                          <Act
-                            icon={MessageSquare}
-                            label={`Write to ${m.name}`}
-                            onClick={() =>
-                              navigateToTab("communication", {
-                                subTab: "messages",
-                                prefill: {
-                                  customer: m.name,
-                                  phone: m.phone,
-                                  email: m.email,
-                                },
-                              })
-                            }
-                          />
-                        </>
-                      )}
-                      <Act
-                        icon={Clock}
-                        label={`Plan a shift for ${m.name}`}
-                        onClick={() => onRota(m.name)}
-                      />
-                      <Act
-                        icon={CalendarDays}
-                        label={`Ask leave for ${m.name}`}
-                        onClick={() => openLeave(m.name)}
-                      />
-                      <Act
-                        icon={Wallet}
-                        label={`Payroll of ${m.name}`}
-                        onClick={() =>
-                          navigateToTab("payroll", {
-                            subTab: "employees",
-                            search: m.name,
-                          })
-                        }
-                      />
-                      <Act
-                        icon={Pencil}
-                        label={`Change ${m.name}`}
-                        onClick={() => {
-                          setForm({ of: m, d: {} });
-                          window.scrollTo({ top: 0, behavior: "smooth" });
-                        }}
-                      />
-                      {m.worker && (
-                        <Act
-                          icon={Trash2}
-                          label={`Remove ${m.name}`}
-                          danger
-                          onClick={() => setRemoving(m)}
-                        />
-                      )}
-                    </div>
-                  </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {page && (
+            <div className={person ? "" : "hidden lg:block"}>
+              <PersonPage
+                key={page.key}
+                person={page}
+                now={nowOf(page).label}
+                result={[...results.values()].find((r) =>
+                  sameName("staff", r.name, page.name),
                 )}
-              </li>
-            );
-          })}
-        </ul>
+                book={book}
+                currency={currency}
+                today={today}
+                onBack={() => setOpened(null)}
+                onEdit={() => {
+                  setForm({ of: page, d: {} });
+                  formAt.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center",
+                  });
+                }}
+                onRemove={() => setRemoving(page)}
+                onRota={() => onRota(page.name)}
+                onLeave={() => openLeave(page.name)}
+                onAccess={onAccess}
+              />
+            </div>
+          )}
+        </div>
       )}
       {removing && (
         <Ask
@@ -495,29 +418,5 @@ export default function PeopleView({
         </Ask>
       )}
     </div>
-  );
-}
-
-function Act({
-  icon: Icon,
-  label,
-  onClick,
-  danger,
-}: {
-  icon: React.ElementType;
-  label: string;
-  onClick: () => void;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      className={`rounded-lg p-2.5 hover:bg-gray-100 dark:hover:bg-gray-700 ${danger ? "text-red-600" : ""}`}
-      onClick={onClick}
-    >
-      <Icon size={18} />
-    </button>
   );
 }

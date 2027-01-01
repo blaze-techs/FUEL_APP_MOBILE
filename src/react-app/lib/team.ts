@@ -439,3 +439,66 @@ export function workerResults(
     (a, b) => b.amount - a.amount || a.name.localeCompare(b.name),
   );
 }
+
+// ---- Today, and who covers what -------------------------------------------
+
+const isNight = (s: Pick<Shift, "shiftType" | "startTime">) =>
+  s.shiftType === "night" || s.startTime >= "17:00";
+
+export interface DayCover {
+  day: string;
+  daytime: number;
+  night: number;
+  /** Names of people away. */
+  away: string[];
+  /** Pumps that somebody had in these weeks, without a person on this day. */
+  openPumps: string[];
+}
+export function coverOf(
+  shifts: Shift[],
+  leave: LeaveRequest[],
+  staff: StaffMember[],
+  days: string[],
+  pumps: string[],
+): DayCover[] {
+  const used = pumps.filter((p) =>
+    shifts.some((s) => s.pumpAssigned.split(",").some((x) => x.trim() === p)),
+  );
+  return days.map((day) => {
+    const on = shifts.filter((s) => s.date === day && s.status !== "absent");
+    return {
+      day,
+      daytime: on.filter((s) => !isNight(s)).length,
+      night: on.filter(isNight).length,
+      away: staff.filter((m) => onLeave(leave, m.name, day)).map((m) => m.name),
+      openPumps: on.length
+        ? used.filter(
+            (p) =>
+              !on.some((s) =>
+                s.pumpAssigned.split(",").some((x) => x.trim() === p),
+              ),
+          )
+        : [],
+    };
+  });
+}
+
+/** Signed in and never out: the planned end was hours ago. */
+export const forgotten = (shifts: Shift[], now = Date.now()): Shift[] =>
+  shifts.filter(
+    (s) => s.status === "active" && now - shiftSpan(s).to > 3 * 3_600_000,
+  );
+/** Should be here, and did not sign in: ten minutes of grace. */
+export const missing = (shifts: Shift[], now = Date.now()): Shift[] =>
+  shifts.filter((s) => {
+    const { from, to } = shiftSpan(s);
+    return s.status === "scheduled" && now - from > 600_000 && now < to;
+  });
+/** Planned, over, and nobody said whether they came. */
+export const unanswered = (shifts: Shift[], now = Date.now()): Shift[] =>
+  shifts.filter(
+    (s) =>
+      s.status === "scheduled" &&
+      shiftSpan(s).to < now &&
+      now - shiftSpan(s).to < 14 * 86_400_000,
+  );
