@@ -19,7 +19,7 @@ import {
   Upload,
   Users,
 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CallCenter from "@/react-app/components/CallCenter";
 import CustomerComplaintsLog from "@/react-app/components/CustomerComplaintsLog";
 import SubTabBar from "@/react-app/components/SubTabBar";
@@ -45,6 +45,7 @@ import {
   useSubTabDeepLink,
   type SubTabPayload,
 } from "@/react-app/hooks/useSubTabDeepLink";
+import { sameCustomer } from "@/react-app/lib/customer-records";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv, parseCsv } from "@/react-app/lib/forecourt-features";
@@ -192,6 +193,8 @@ export default function Communication() {
   const take = useCallback((payload: SubTabPayload) => {
     const p = payload as {
       call?: string;
+      /** Names of everyone to write to. */
+      people?: string[];
       prefill?: {
         customer?: string;
         phone?: string;
@@ -204,6 +207,7 @@ export default function Communication() {
       setCallNo(String(p.call));
       setView("calls");
     }
+    if (p.people?.length) setNames(p.people);
     if (p.prefill?.customer || p.prefill?.phone) {
       const f = p.prefill;
       setView("messages");
@@ -225,6 +229,19 @@ export default function Communication() {
     }
   }, []);
   useSubTabDeepLink("communication", setView, take);
+
+  const [names, setNames] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!names || !people.length) return;
+    setNames(null);
+    setView("messages");
+    setDraft({
+      channel: "sms",
+      subject: "",
+      text: "",
+      to: people.filter((p) => names.some((n) => sameCustomer(n, p.name))),
+    });
+  }, [names, people]);
 
   const tags = [...new Set(contacts.flatMap((c) => c.tags))].sort();
   const q = search.trim().toLowerCase();

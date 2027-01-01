@@ -29,6 +29,7 @@ import CustomerMiniSite from "@/react-app/pages/CustomerMiniSite";
 import FounderAccess from "@/react-app/pages/FounderAccess";
 import NotFound from "@/react-app/pages/NotFound";
 import SeoManager from "@/react-app/components/SeoManager";
+import JoinInvite from "@/react-app/components/JoinInvite";
 import OfflineIndicator from "@/react-app/components/OfflineIndicator";
 import { SkipToContent } from "@/react-app/lib/accessibility";
 import UpdateAvailableBanner from "@/react-app/components/UpdateAvailableBanner";
@@ -366,6 +367,7 @@ export default function App() {
                           </Routes>
                           {/* Offline indicator for sync status */}
                           <OfflineIndicator />
+                          <JoinInvite />
                         </Router>
                       </AppDataProviders>
                     </TRPCProvider>

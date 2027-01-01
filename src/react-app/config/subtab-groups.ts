@@ -99,12 +99,13 @@ export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
   },
   team: {
     team: "People",
-    roles: "People",
     teams: "People",
-    shifts: "Scheduling",
-    leave: "Scheduling",
-    performance: "Insights",
-    activity: "Insights",
+    shifts: "Time",
+    leave: "Time",
+    performance: "Time",
+    access: "The app",
+    roles: "The app",
+    activity: "The app",
   },
   data: {
     overview: "Overview",

@@ -131,7 +131,7 @@ export function allSpending(src: {
     if (!m) continue;
     list(entry?.expenses).forEach((e, i) => {
       if (!num(e.amount)) return;
-      const name = String(e.name || e.description || "Shift expense");
+      const name = String(e.name || e.desc || e.description || "Shift expense");
       out.push({
         id: `${key}-${i}`,
         source: "shift",
