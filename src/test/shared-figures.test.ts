@@ -20,6 +20,7 @@ import {
   withoutPayment,
   withPayment,
 } from "@/react-app/lib/invoices";
+import { generateCardNumber } from "@/react-app/lib/loyaltyProgram";
 import {
   asMember,
   defaultRules,
@@ -196,6 +197,13 @@ describe("loyalty", () => {
     );
     expect(tierFor(m, rules)).toBe("Silver");
     expect(toNextTier(m, rules)?.tier).toBe("Gold");
+  });
+  it("makes card numbers that end in a digit, and repairs old ones", () => {
+    expect(generateCardNumber("s1", 34, 1)).toMatch(/^FP34000001\d$/);
+    const old = { id: "m", name: "M", cardNumber: "FP34000001NaN" } as any;
+    expect(asMember(old, "s1", rules).cardNumber).toBe(
+      generateCardNumber("s1", 34, 1),
+    );
   });
   it("gives points for a sale, more for a higher tier", () => {
     const sale = [{ fuel: "petrol", litres: 20 }];

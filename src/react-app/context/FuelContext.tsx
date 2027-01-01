@@ -577,7 +577,7 @@ const initialState: FuelState = {
   },
   invoiceItems: [],
   invoiceSettings: {
-    quantityLabel: "Qty (DAYS)",
+    quantityLabel: "Qty",
   },
   invoiceCounter: 1,
   clients: {},

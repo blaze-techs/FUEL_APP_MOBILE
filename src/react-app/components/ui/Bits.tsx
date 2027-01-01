@@ -15,18 +15,21 @@ export function Field({
   className?: string;
   children: ReactNode;
 }) {
+  // The hint can hold buttons, so it stands outside the label.
   return (
-    <label className={`block text-sm ${className}`}>
-      <span className="mb-1 block font-medium text-gray-700 dark:text-gray-200">
-        {label}
-      </span>
-      {children}
-      {hint && (
-        <span className="mt-1 block text-xs text-gray-600 dark:text-gray-300">
-          {hint}
+    <div className={`text-sm ${className}`}>
+      <label className="block">
+        <span className="mb-1 block font-medium text-gray-700 dark:text-gray-200">
+          {label}
         </span>
+        {children}
+      </label>
+      {hint && (
+        <div className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+          {hint}
+        </div>
       )}
-    </label>
+    </div>
   );
 }
 

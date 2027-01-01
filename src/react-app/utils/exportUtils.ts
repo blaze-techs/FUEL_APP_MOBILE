@@ -1161,7 +1161,7 @@ export async function exportInvoicePDF(invoiceData: any) {
 
   // Items table with customizable quantity header
   if (invoiceData.invoiceItems && invoiceData.invoiceItems.length > 0) {
-    const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+    const quantityHeader = invoiceData.quantityLabel || "Qty";
     const headers = ["Description", quantityHeader, "Unit Price", "Total"];
     const data = invoiceData.invoiceItems.map((item: any) => [
       item.desc || "",
@@ -1283,7 +1283,7 @@ export function exportInvoiceExcel(invoiceData: any) {
   headerData.push([]);
 
   // Invoice items data
-  const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+  const quantityHeader = invoiceData.quantityLabel || "Qty";
   const itemsData =
     invoiceData.invoiceItems?.length > 0
       ? [
@@ -1390,7 +1390,7 @@ export function exportInvoiceTXT(invoiceData: any) {
   txt += `Date: ${invoiceData.invoiceDate}\n\n`;
 
   // Items table
-  const quantityHeader = invoiceData.quantityLabel || "Qty (DAYS)";
+  const quantityHeader = invoiceData.quantityLabel || "Qty";
   txt += `${"Description".padEnd(40)} ${quantityHeader.padEnd(12)} ${"Unit Price".padEnd(15)} ${"Total".padEnd(15)}\n`;
   txt += `${"-".repeat(85)}\n`;
 

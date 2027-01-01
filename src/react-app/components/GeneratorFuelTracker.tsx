@@ -1393,11 +1393,11 @@ export default function GeneratorFuelTracker() {
                 <Stat
                   label="Measured burn"
                   value={
-                    t!.burn ? `${formatNumber(t!.burn, 2)} L/h` : "Not yet"
+                    all!.burn ? `${formatNumber(all!.burn, 2)} L/h` : "Not yet"
                   }
                   note={
-                    t!.burn
-                      ? `near ${closestPreset(t!.burn, g.presets).pct}% load`
+                    all!.burn
+                      ? `near ${closestPreset(all!.burn, g.presets).pct}% load, all readings`
                       : "Needs hour meter, power cuts or a full run"
                   }
                 />

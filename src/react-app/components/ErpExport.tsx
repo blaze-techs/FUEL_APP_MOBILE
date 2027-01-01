@@ -18,13 +18,19 @@ const MODULES = [
   "credit_accounts",
   "credit_transactions",
   "fleet_cards",
-  "tank_readings",
+  "tank_monitor_readings",
   "daybook_entries",
   "suppliers_data",
   "comm_contacts",
   "payroll_employees",
   "maintenance_records",
   "loyalty_customers",
+  "loyalty_transactions",
+  "quotations",
+  "custom_receipts",
+  "generator_fuel_tracker",
+  "power_outages",
+  "customer_complaints",
 ];
 
 export default function ErpExport() {

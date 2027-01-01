@@ -13,6 +13,7 @@ import {
 } from "@/react-app/lib/forecourt-features";
 import {
   DEFAULT_TIER_THRESHOLDS,
+  calculateCheckDigit,
   generateCardNumber,
   type CustomerTier,
   type LoyaltyCustomer,
@@ -115,6 +116,11 @@ export function asMember(
 ): Member {
   const points = num(raw.points ?? raw.loyaltyPoints);
   const visits = num(raw.totalVisits ?? raw.visits);
+  // Cards made before had "NaN" where the check digit belongs.
+  const card = String(raw.cardNumber || "").replace(
+    /^(.*)NaN$/,
+    (_, base) => base + calculateCheckDigit(base),
+  );
   const m = {
     ...raw,
     stationId: raw.stationId || stationId,
@@ -130,7 +136,7 @@ export function asMember(
     joinDate: raw.joinDate || "",
     preferredFuel: raw.preferredFuel || "Both",
     cardNumber:
-      raw.cardNumber ||
+      card ||
       generateCardNumber(
         stationId,
         (parseInt(stationId.slice(0, 2), 16) || 0) % 100,

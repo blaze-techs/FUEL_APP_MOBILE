@@ -17533,3 +17533,29 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - `inventory_transactions` has no `reason` column; use `notes`. Reorder level 0
   means no reminder. Pro Inventory works on `products`; the `inventory` table is
   not filled by anything.
+
+## 2027-01-01: One record, one sum, shown everywhere; generator, filing, previews
+
+- **Saving joins, it does not overwrite.** `cloudStorageService.set` compares with
+  what was last read and merges both edits (`lib/three-way-merge.ts`). Additive
+  fields (points, balances) are added up, records are joined by id. Open screens
+  hear of every change through `subscribe`; the old cloud-kv bus is gone. A screen
+  with unsaved typing returns `false` from its subscriber.
+- **Do not add up again.** docs/ARCHITECTURE.md, 2.1, says where each shared figure
+  comes from. `lib/data-matrix.ts` records who writes and reads what; list new
+  tabs there.
+- **Generator / Power Fuel Tracker** is the tab `generator` under Stock & Supply.
+  `lib/generator.ts` gives no burn rate unless the hours were measured (hour meter,
+  logged power cuts, or a full run): a standby generator stands still most of the
+  day. Units of the earlier tracker and files of the runtime dashboard are read.
+- **Document Center** stores first, then reads and files. Rules are in
+  `lib/document-filing.ts`. What a document is about is kept in its `tags`
+  (`party:`, `month:`, `~word`), so later ones find it also after a folder was
+  renamed. Folders inside folders are one path with "/". The intake prompt now also
+  returns `document_type`, title, party, date and subjects.
+- **Previews** draw the real PDF with pdf.js. Do not open PDFs in a new window: the
+  installed app blocks it.
+- **Invoices** keep `payments` and `dueDate`; `status` is still unpaid, paid or void.
+  Older ones without payments work. Quotations count under QUO, not INV.
+- **state.clients** holds both customer profiles and fuel statement sheets. Spread
+  the saved record when writing one of them, or the other is lost.

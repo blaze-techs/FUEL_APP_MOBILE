@@ -301,6 +301,9 @@ export default function InvoiceEditor({
     if (!customer.name.trim()) return toastError("Enter the customer.");
     if (!lines.length || !(sums.total > 0))
       return toastError("Add an item with a quantity and a price.");
+    const empty = lines.find((l) => !(Number(l.qty) > 0));
+    if (empty)
+      return toastError(`Enter the quantity of ${empty.desc || "each item"}.`);
     if (!editing && invoices[no])
       return toastError(`There is an invoice ${no} already.`);
     if (dueDay < date)

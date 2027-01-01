@@ -147,7 +147,7 @@ export default function LoyaltyTierConfig() {
                   {t}
                 </span>
                 <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-                  {customers.filter((c) => c.tier === t).length} members
+                  Members: {customers.filter((c) => c.tier === t).length}
                 </p>
               </div>
               {t === "Bronze" ? (
