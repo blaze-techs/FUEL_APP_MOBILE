@@ -256,7 +256,7 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
   ),
   F(
     "mpesa",
-    "sales-payments",
+    "forecourt",
     "Reconcile M-PESA payments",
     "Open M-PESA",
     "finance",
