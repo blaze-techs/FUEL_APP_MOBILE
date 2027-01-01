@@ -63,7 +63,7 @@ import SubTabBar from "@/react-app/components/SubTabBar";
 import SuccessCelebration from "@/react-app/components/ui/SuccessCelebration";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { resolveContractPrice } from "@/react-app/lib/contract-pricing";
-import { printHtml } from "@/react-app/lib/unified-print";
+import { printElement } from "@/react-app/lib/unified-print";
 import { lazy, Suspense } from "react";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import {
@@ -1233,13 +1233,12 @@ export default function PointOfSale() {
   const printReceipt = async () => {
     if (!receiptRef.current) return;
 
-    const receiptContent = receiptRef.current.innerHTML;
     // A popup is blocked outright in the Android WebView (and by popup
     // policies on the web), which is why receipts did not print on the APK.
-    // printHtml handles the native PrintManager on Android and an in-document
+    // printElement handles the native PrintManager on Android and an in-document
     // print surface on the web.
     try {
-      await printHtml(receiptContent, {
+      await printElement(receiptRef.current, {
         title: `Tax Invoice - ${currentTransaction?.invoiceNumber || ""}`,
         paper: "receipt",
       });

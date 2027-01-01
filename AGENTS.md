@@ -17450,3 +17450,8 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Manual Entry** has "Total sales on the page" and "Cash counted" (`writtenTotal`, `cashCounted` on the record), so it gives the same Combined Format as a photo.
 - **Less**: money taken out of the cash. It is stored as an expense named "Less"; `settleLess()` decides from the page's own total whether the written Cash is before or after it.
 - **First page ever** makes the nozzles (`nozzlesFromPage`). Photos of different shifts together are refused (`areDifferentShifts`). Differences after an unsaved shift are shown, never offered as a correction.
+
+## 2027-01-01: printing
+
+- The print queue only prints what was queued in this visit. Leftovers go to the print history as failed (`setAsideOldJobs`). Never print at start-up or when the network returns.
+- Browser printing (`lib/unified-print.ts`) puts the document in a shadow root, so the app's theme and the `body * { visibility: hidden }` print rule in `index.css` do not reach the paper. For on-screen elements use `printElement`, which copies the layout without colours.

@@ -35,6 +35,25 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#039;");
 }
 
+const PAPER_CSS = `
+  :host { font-family: Arial, Helvetica, sans-serif; font-size: 12pt; line-height: 1.4; color: #000; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  img, table { max-width: 100%; }
+  /* Without this a table takes the page's own, light, text colour. */
+  table { color: #000; }
+  img, svg { height: auto; }
+  svg { max-width: 2em; }
+  thead { display: table-header-group; }
+  tr, img { break-inside: avoid; }
+  .no-print, [data-no-print] { display: none !important; }
+`;
+/** Plain ruled tables, for documents that bring no style of their own. */
+const TABLE_CSS = `
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 10pt; }
+  th, td { border: 1px solid #bbb; padding: 4px 6px; text-align: left; }
+  th { background: #eee; }
+`;
+
 function buildPrintDocument(
   html: string,
   options: PrintDocumentOptions,
@@ -109,7 +128,12 @@ async function printInCurrentDocument(
   const root = document.createElement("div");
   root.id = rootId;
   root.setAttribute("data-fuelpro-print-root", "true");
-  root.innerHTML = html;
+  // A shadow root keeps the app's own styles off the paper. The dark theme
+  // used to print near-white figures on white and hide headings.
+  const paper = root.attachShadow({ mode: "open" });
+  paper.innerHTML = `<style>${PAPER_CSS}${
+    options.paper === "receipt" ? "" : TABLE_CSS
+  }</style>${html}`;
 
   const style = document.createElement("style");
   style.id = "fuelpro-print-style";
@@ -137,15 +161,17 @@ async function printInCurrentDocument(
         background: #fff !important;
         color: #000 !important;
       }
-      #${rootId} * {
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
+      /* index.css hides everything but .print-area when printing. */
+      #${rootId} { visibility: visible !important; }
+      /* The app is one fixed screen high; the paper is as long as needed. */
+      html, body {
+        height: auto !important;
+        min-height: 0 !important;
+        max-height: none !important;
+        overflow: visible !important;
+        position: static !important;
+        background: #fff !important;
       }
-      #${rootId} .no-print,
-      #${rootId} [data-no-print] { display: none !important; }
-      #${rootId} thead { display: table-header-group; }
-      #${rootId} tr,
-      #${rootId} img { break-inside: avoid; }
     }
     @media screen {
       #${rootId} {
@@ -246,12 +272,54 @@ export async function printHtml(
   await printInCurrentDocument(html, options);
 }
 
+/**
+ * The paper does not know the app's classes, so the layout they give (rows,
+ * columns, alignment) is written on the copy itself. Colours are left out on
+ * purpose: paper is black on white.
+ */
+function keepLayout(from: HTMLElement, to: HTMLElement): void {
+  const source = [from, ...from.querySelectorAll<HTMLElement>("*")];
+  const copy = [to, ...to.querySelectorAll<HTMLElement>("*")];
+  source.forEach((el, i) => {
+    const target = copy[i];
+    if (!target?.style || el.closest("svg")) return;
+    const css = getComputedStyle(el);
+    const classes = el.getAttribute("class") || "";
+    if (/\bsr-only\b/.test(classes)) target.style.display = "none";
+    else if (css.display === "none") {
+      // Shown on paper only: "hidden print:block".
+      if (!/\bprint:/.test(classes)) target.style.display = "none";
+    } else if (/flex|grid/.test(css.display)) {
+      target.style.display = css.display;
+      target.style.gap = css.gap;
+      target.style.justifyContent = css.justifyContent;
+      target.style.alignItems = css.alignItems;
+      if (css.display.includes("grid")) {
+        const columns = css.gridTemplateColumns.split(" ").filter(Boolean);
+        target.style.gridTemplateColumns = `repeat(${Math.min(columns.length || 1, 4)}, minmax(0, 1fr))`;
+      } else {
+        target.style.flexDirection = css.flexDirection;
+        target.style.flexWrap = css.flexWrap;
+      }
+    }
+    if (css.textAlign !== "start") target.style.textAlign = css.textAlign;
+    if (Number(css.fontWeight) >= 600) target.style.fontWeight = css.fontWeight;
+    if (/^(H[1-6]|P|SPAN|DIV|DD|DT|STRONG|TD|TH)$/.test(el.tagName))
+      target.style.fontSize = css.fontSize;
+    if (/^(H[1-6]|P|DIV|DL|SECTION)$/.test(el.tagName)) {
+      target.style.marginTop = css.marginTop;
+      target.style.marginBottom = css.marginBottom;
+    }
+  });
+}
+
 /** Print a DOM element as a clean document, stripping interactive controls. */
 export function printElement(
   element: HTMLElement,
   options: PrintDocumentOptions = {},
 ): Promise<void> {
   const clone = element.cloneNode(true) as HTMLElement;
+  keepLayout(element, clone);
   clone
     .querySelectorAll("button,input,select,textarea,[data-no-print],.no-print")
     .forEach((node) => node.remove());
