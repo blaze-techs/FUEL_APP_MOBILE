@@ -345,7 +345,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
   },
   {
     hostTab: "integration",
-    kind: "buttons",
+    kind: "subtabbar",
     subTabs: [
       { id: "payment-setup", label: "Payment Setup", keywords: "mpesa" },
       { id: "connectors", label: "Connectors" },
@@ -356,16 +356,35 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
-    hostTab: "data",
-    kind: "buttons",
+    hostTab: "automation",
+    kind: "subtabbar",
     subTabs: [
-      { id: "overview", label: "Overview" },
-      { id: "backup", label: "Backup" },
-      { id: "sync", label: "Cross-Device" },
-      { id: "cloud", label: "Cloud Sync" },
-      { id: "storage", label: "Storage & Egress", keywords: "compression" },
-      { id: "recovery", label: "Recovery", keywords: "restore" },
-      { id: "diagnostics", label: "Cloud Diagnostics" },
+      {
+        id: "rules",
+        label: "Rules",
+        keywords: "alert notify when schedule daily summary",
+      },
+      { id: "reorders", label: "Ordering", keywords: "low stock reorder" },
+      { id: "log", label: "What ran", keywords: "history log" },
+    ],
+  },
+  {
+    hostTab: "data",
+    kind: "subtabbar",
+    subTabs: [
+      { id: "overview", label: "What is stored", keywords: "storage size" },
+      {
+        id: "backup",
+        label: "Backup and restore",
+        keywords: "recovery export import delete records",
+      },
+      { id: "records", label: "Records", keywords: "csv export browse data" },
+      {
+        id: "device",
+        label: "This device",
+        keywords: "sync cloud offline connection diagnostics mobile data",
+      },
+      { id: "password", label: "Password", keywords: "lock security" },
     ],
   },
 ];

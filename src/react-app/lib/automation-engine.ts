@@ -124,60 +124,24 @@ export function emit(event: DomainEvent): void {
   exact?.forEach(fire);
   prefixSet?.forEach(fire);
   wildcardHandlers.forEach(fire);
-  // persist log (fire-and-forget)
-  logEvent(event).catch(() => {});
-  // REAL webhook delivery: fire matching Integration Hub webhooks for this
-  // event (fire-and-forget; the dynamic import avoids a load-time cycle).
-  const stationId = (event as { stationId?: string }).stationId;
-  import("@/react-app/lib/webhook-dispatcher")
-    .then((m) => m.dispatchAutomationWebhooks(event, stationId))
-    .catch(() => {});
 }
 
 // ─── Automation Preferences (cloud-backed) ───────────────────────────────
 
 export interface AutomationPreferences {
   autoReorderEnabled: boolean;
-  autoReorderThresholdMultiplier: number; // e.g. 1.0 = reorder at reorder_level
-  autoRecordStockOnProductEdit: boolean; // create inventory_transactions row on inline stock edits
-  autoRefreshDashboard: boolean;
-  autoCreateExpenseOnReorder: boolean;
-  autoSyncPricesAcrossTabs: boolean;
-  autoLogShiftTotals: boolean;
-  notifications: {
-    lowStock: boolean;
-    reorderCreated: boolean;
-    priceChanges: boolean;
-    shiftClosed: boolean;
-  };
-  customRules: AutomationRule[];
-}
-
-export interface AutomationRule {
-  id: string;
-  name: string;
-  trigger: string; // event type pattern
-  condition?: string; // simple expression
-  action: string; // "notify" | "create_expense" | "adjust_stock" | "create_reorder"
-  params: Record<string, any>;
-  enabled: boolean;
+  /** 1 = at the reorder level, 1.5 = half again earlier. */
+  autoReorderThresholdMultiplier: number;
+  /** Write a stock movement when stock is changed on the product itself. */
+  autoRecordStockOnProductEdit: boolean;
+  notifications: { reorderCreated: boolean };
 }
 
 const DEFAULT_PREFS: AutomationPreferences = {
   autoReorderEnabled: true,
-  autoReorderThresholdMultiplier: 1.0,
+  autoReorderThresholdMultiplier: 1,
   autoRecordStockOnProductEdit: true,
-  autoRefreshDashboard: true,
-  autoCreateExpenseOnReorder: false,
-  autoSyncPricesAcrossTabs: true,
-  autoLogShiftTotals: true,
-  notifications: {
-    lowStock: true,
-    reorderCreated: true,
-    priceChanges: true,
-    shiftClosed: true,
-  },
-  customRules: [],
+  notifications: { reorderCreated: true },
 };
 
 const PREFS_KEY = "automation_prefs";
@@ -210,78 +174,6 @@ export async function saveAutomationPrefs(
   if (builtInReactions.length > 0) await initAutomationEngine(null);
 }
 
-// ─── Event Log (cloud-backed) ─────────────────────────────────────────────
-
-const LOG_KEY = "automation_log";
-const MAX_LOG_ENTRIES = 200;
-
-export interface AutomationLogEntry {
-  id: string;
-  timestamp: number;
-  eventType: string;
-  summary: string;
-  stationId?: string;
-  actionTaken?: string;
-}
-
-/**
- * Convert a domain event into a short, human-readable summary shown in the
- * Activity Log. Never falls back to raw JSON.
- */
-function summarizeEvent(event: DomainEvent): string {
-  switch (event.type) {
-    case "product:created":
-      return `Product created (ID ${event.productId.slice(0, 8)})`;
-    case "product:updated":
-      return `Product updated (ID ${event.productId.slice(0, 8)})`;
-    case "product:deleted":
-      return `Product deleted (ID ${event.productId.slice(0, 8)})`;
-    case "stock:adjusted":
-      return `Stock adjusted: ${event.newQty} units — ${event.reason || "adjustment"}`;
-    case "stock:transfer":
-      return `Stock transfer of ${event.qty} units`;
-    case "stock:wastage":
-      return `Wastage of ${event.qty} units recorded`;
-    case "sale:completed":
-      return `Sale completed — ${event.total} total (${event.items?.length ?? 0} items)`;
-    case "expense:created":
-      return `Expense recorded — ${event.amount} (${event.category || "uncategorized"})`;
-    case "price:changed":
-      return `Price for ${event.fuelType} changed to ${event.newPrice}`;
-    case "shift:opened":
-      return `Shift opened`;
-    case "shift:closed":
-      return `Shift closed`;
-    case "station:switched":
-      return `Station switched`;
-    default:
-      return (event as DomainEvent).type.replace(":", " ");
-  }
-}
-
-async function logEvent(event: DomainEvent): Promise<void> {
-  const entry: AutomationLogEntry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    timestamp: Date.now(),
-    eventType: event.type,
-    summary: summarizeEvent(event),
-    stationId: "stationId" in event ? event.stationId : undefined,
-  };
-  const log =
-    (await cloudStorageService.get<AutomationLogEntry[]>(LOG_KEY)) || [];
-  log.unshift(entry);
-  if (log.length > MAX_LOG_ENTRIES) log.length = MAX_LOG_ENTRIES;
-  await cloudStorageService.set(LOG_KEY, log);
-}
-
-export async function getAutomationLog(): Promise<AutomationLogEntry[]> {
-  return (await cloudStorageService.get<AutomationLogEntry[]>(LOG_KEY)) || [];
-}
-
-export async function clearAutomationLog(): Promise<void> {
-  await cloudStorageService.set(LOG_KEY, []);
-}
-
 // ─── Built-in Automation Reactions ────────────────────────────────────────
 
 /** Unsubscribers of the reactions registered by initAutomationEngine(). */
@@ -294,6 +186,8 @@ const builtInReactions: Array<() => void> = [];
 export async function initAutomationEngine(
   stationId: string | null,
 ): Promise<void> {
+  // Another account can have signed in.
+  cachedPrefs = null;
   const prefs = await getAutomationPrefs();
 
   // This runs again whenever the session refreshes. Drop the previous set
@@ -379,22 +273,11 @@ export async function initAutomationEngine(
   // ── Reaction 4: Auto-refresh dashboard — broadcast a lightweight event
   //    the dashboard listens to via the event bus (no page reload).
   react("price:changed", async () => {
-    if (prefs.autoSyncPricesAcrossTabs) {
-      window.dispatchEvent(new CustomEvent("automation:refresh-prices"));
-    }
+    window.dispatchEvent(new CustomEvent("automation:refresh-prices"));
   });
   react("sale:completed", async () => {
-    if (prefs.autoRefreshDashboard) {
-      window.dispatchEvent(new CustomEvent("automation:refresh-dashboard"));
-    }
+    window.dispatchEvent(new CustomEvent("automation:refresh-dashboard"));
   });
-
-  // ── Reaction 5: Auto-create expense when a reorder is placed (optional)
-  if (prefs.autoCreateExpenseOnReorder) {
-    react("stock:*", async (event) => {
-      // handled inside checkAndCreateReorder which emits its own events
-    });
-  }
 
   console.info("[automation] engine initialized for station", stationId);
 }
@@ -493,22 +376,12 @@ async function checkAndCreateReorder(
         window.dispatchEvent(
           new CustomEvent("automation:notify", {
             detail: {
-              title: "Auto-Reorder Created",
-              message: `${product.name} is below reorder level (${effectiveQty} ≤ ${threshold}). Suggested reorder: ${reorder.suggestedQty} units.`,
+              title: "Time to order",
+              message: `${product.name}: ${effectiveQty} left. Order about ${reorder.suggestedQty}.`,
               type: "reorder",
             },
           }),
         );
-      }
-
-      // Optionally auto-create an expense
-      if (prefs.autoCreateExpenseOnReorder) {
-        emit({
-          type: "expense:created",
-          stationId,
-          amount: reorder.suggestedQty * 10,
-          category: "Inventory Reorder (auto)",
-        });
       }
     }
   } catch (err) {
@@ -618,16 +491,15 @@ export async function fulfillReorder(
   return { success: true };
 }
 
-// ─── Helper: emit a domain event from any component ──────────────────────
-
-export const automation = {
-  emit,
-  on,
-  getPrefs: getAutomationPrefs,
-  savePrefs: saveAutomationPrefs,
-  getLog: getAutomationLog,
-  clearLog: clearAutomationLog,
-  getReorders: getAutoReorders,
-  fulfillReorder,
-  init: initAutomationEngine,
-};
+/** Takes a suggestion off the list without changing the stock. */
+export async function dismissReorder(reorderId: string): Promise<void> {
+  const list = await getAutoReorders();
+  await cloudStorageService.set(
+    "auto_reorders",
+    list.map((r) =>
+      r.id === reorderId
+        ? { ...r, status: "dismissed", fulfilledAt: Date.now() }
+        : r,
+    ),
+  );
+}

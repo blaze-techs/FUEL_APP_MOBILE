@@ -107,15 +107,6 @@ export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
     roles: "The app",
     activity: "The app",
   },
-  data: {
-    overview: "Overview",
-    backup: "Protect",
-    recovery: "Protect",
-    sync: "Sync",
-    cloud: "Sync",
-    storage: "Sync",
-    diagnostics: "Diagnostics",
-  },
   integration: {
     "payment-setup": "Set up",
     connectors: "Set up",

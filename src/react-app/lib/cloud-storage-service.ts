@@ -1222,6 +1222,13 @@ class CloudStorageService {
     const all = [...this.noted];
     this.noted.clear();
     for (const [stationId, more] of all) {
+      // The station's rules and webhooks; see `useStationRules`.
+      if (typeof window !== "undefined")
+        window.dispatchEvent(
+          new CustomEvent("fuelpro:activity", {
+            detail: { stationId, items: more },
+          }),
+        );
       const key = logKey(more[0].at.slice(0, 7));
       const now = await this.get<unknown>(key, stationId).catch(() => null);
       await this.set(key, withActivities(now, more), stationId).catch(() => {});
@@ -1663,9 +1670,18 @@ class CloudStorageService {
    * prefix on the key). Returns a map of `<key>` or `<key>__<stationId>` to
    * value; split the names with `parseBackupKey`.
    */
-  async getAll<T = Json>(prefix?: string): Promise<Record<string, T>> {
+  async getAll<T = Json>(
+    prefix?: string,
+    options?: {
+      /** "Could not read" must not look like "there is nothing". */
+      throwOnFailure?: boolean;
+    },
+  ): Promise<Record<string, T>> {
     const ownerId = await currentUserId();
-    if (!ownerId) return {};
+    if (!ownerId) {
+      if (options?.throwOnFailure) throw new Error("You are signed out.");
+      return {};
+    }
 
     try {
       const client = getSupabaseClient();
@@ -1692,6 +1708,7 @@ class CloudStorageService {
       return out;
     } catch (err) {
       console.warn("[cloudStorageService.getAll] failed:", err);
+      if (options?.throwOnFailure) throw err;
       return {};
     }
   }
@@ -1861,9 +1878,9 @@ class CloudStorageService {
   invalidate(key?: string, stationId?: string): void {
     if (key) {
       const ownerId = currentUserIdSync();
-      const logicalKey = stationId ? `${key}__${stationId}` : key;
-      const ck = `${ownerId || "anonymous"}::${logicalKey}`;
-      this.memoryCache.delete(ck);
+      this.memoryCache.delete(
+        scopedCacheKey(key, ownerId || "anonymous", stationId),
+      );
     } else {
       this.memoryCache.clear();
     }

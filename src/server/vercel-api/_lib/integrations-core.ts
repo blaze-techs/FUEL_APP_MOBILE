@@ -30,7 +30,7 @@ import {
 } from "../../../react-app/lib/access-mode.js";
 import { mpesaTimestamp, normalizeKenyanPhone } from "./mpesa.js";
 import type { PaymentOutcome } from "./payment-ledger.js";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export interface IntegrationResult {
   success: boolean;
@@ -709,8 +709,21 @@ export async function fireWebhook(body: {
   payload: Record<string, unknown>;
   secret?: string;
 }): Promise<IntegrationResult> {
-  if (!body.url || !/^https?:\/\//.test(body.url))
-    return err("Webhook URL must be a valid http(s) URL.");
+  let host = "";
+  try {
+    const u = new URL(body.url);
+    if (u.protocol === "https:" && !u.username) host = u.hostname;
+  } catch {
+    /* said below */
+  }
+  if (!host) return err("The address must be a web address with https://");
+  // This server must not be used to look into its own network.
+  if (
+    /^\[|^(localhost|.*\.(local|internal|localhost))$|^(0|10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\.|^\d+$/i.test(
+      host,
+    )
+  )
+    return err("This address cannot be reached from the internet.");
   const payloadStr = JSON.stringify({
     event: body.event,
     timestamp: new Date().toISOString(),
@@ -733,6 +746,7 @@ export async function fireWebhook(body: {
       headers,
       body: payloadStr,
       signal: controller.signal,
+      redirect: "manual",
     });
     clearTimeout(timer);
     const text = await res.text();
@@ -2059,6 +2073,102 @@ export async function memberData(
   }
 }
 
+/** What an API key may read, and where that is in the station's figures. */
+const API_PARTS: Record<string, { tabs: string[]; fields: string[] }> = {
+  prices: { tabs: ["fueltypes"], fields: ["fuelPrices"] },
+  sales: { tabs: ["sales", "pos"], fields: ["recentSales", "salesKpis"] },
+  deliveries: { tabs: ["offloading", "delivery"], fields: ["offloading"] },
+  expenses: { tabs: ["expenses"], fields: ["expenses"] },
+  credit: { tabs: ["credit"], fields: ["creditAccounts"] },
+  invoices: { tabs: ["invoice"], fields: ["invoices"] },
+  customers: { tabs: ["customers"], fields: ["customers"] },
+  payments: { tabs: ["mpesa"], fields: ["payments"] },
+  suppliers: { tabs: ["suppliers"], fields: ["purchases"] },
+  maintenance: { tabs: ["maintenance"], fields: ["maintenance"] },
+};
+
+/**
+ * Reads a station's figures with a key that the owner made in Integration Hub.
+ * Only a hash of the key is saved, so it is compared as a hash.
+ */
+export async function apiRead(
+  body: Record<string, unknown>,
+): Promise<IntegrationResult> {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const service = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !service) return err("The service is not set up.", { code: 503 });
+  const no = err("This key is not valid.", { code: 401 });
+  const m = /^fpk_([0-9a-f]{32})_[A-Za-z0-9]{32}$/.exec(
+    String(body.apiKey ?? ""),
+  );
+  if (!m) return no;
+  const stationId = m[1].replace(
+    /^(.{8})(.{4})(.{4})(.{4})(.{12})$/,
+    "$1-$2-$3-$4-$5",
+  );
+  const headers = { apikey: service, Authorization: `Bearer ${service}` };
+  const read = async (path: string) => {
+    const res = await fetch(`${url}/rest/v1/${path}`, { headers });
+    if (!res.ok) throw new Error(`database answered ${res.status}`);
+    return (await res.json()) as Array<Record<string, unknown>>;
+  };
+  try {
+    const [station] = await read(
+      `stations?select=owner_id,name&id=eq.${stationId}&limit=1`,
+    );
+    if (!station?.owner_id) return no;
+    const ownerId = String(station.owner_id);
+    const { buildStationSnapshotForGrant, decodeStored } =
+      await import("./station-snapshot-for-grant.js");
+    const [row] = await read(
+      `app_kv?select=data&id=eq.${encodeURIComponent(`integration_apikeys__${ownerId}__${stationId}`)}&owner_id=eq.${ownerId}&limit=1`,
+    );
+    const keys = decodeStored(row?.data);
+    const given = createHash("sha256").update(m[0]).digest();
+    const found = (Array.isArray(keys) ? keys : []).find((k) => {
+      const saved = Buffer.from(String(k?.hash ?? ""), "hex");
+      return saved.length === given.length && timingSafeEqual(saved, given);
+    }) as
+      | { on?: boolean; expires?: string; parts?: string[]; name?: string }
+      | undefined;
+    if (!found || found.on === false) return no;
+    if (found.expires && new Date(found.expires).getTime() < Date.now())
+      return err("This key has run out.", { code: 401 });
+    const parts = (found.parts || []).filter((p) => API_PARTS[p]);
+    const snapshot = (await buildStationSnapshotForGrant(
+      {
+        grantId: "api",
+        stationId,
+        ownerId,
+        memberName: String(found.name || "API key"),
+        memberRole: "API",
+        readOnly: true,
+        accessMode: "read",
+        allowedTabs: ["dashboard", ...parts.flatMap((p) => API_PARTS[p].tabs)],
+        expiresAt: null,
+        source: "table",
+      },
+      url,
+      service,
+    )) as unknown as Record<string, unknown>;
+    return {
+      success: true,
+      station: station.name,
+      currency: snapshot.currency,
+      at: new Date().toISOString(),
+      // Only what the key names: some figures come with every snapshot.
+      data: Object.fromEntries(
+        parts
+          .flatMap((p) => API_PARTS[p].fields)
+          .map((f) => [f, snapshot[f] ?? []]),
+      ),
+    };
+  } catch (e) {
+    console.error("[api-read] failed:", e);
+    return err("The figures could not be read.", { code: 502 });
+  }
+}
+
 /** Takes away the open copy that older versions of the app made. */
 export async function removeOpenCopy(
   body: Record<string, unknown>,
@@ -2124,6 +2234,8 @@ export async function dispatchIntegration(
       return companyGrantRedeem(body);
     case "company-grant-data":
       return companyGrantData(body);
+    case "api-read":
+      return apiRead(body);
     case "member-data":
       return memberData(body);
     case "open-copy-remove":

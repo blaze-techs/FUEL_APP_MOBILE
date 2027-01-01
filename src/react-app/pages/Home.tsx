@@ -1,3 +1,5 @@
+import { useStationRules } from "@/react-app/hooks/useStationRules";
+import { LockedTab } from "@/react-app/components/DataLock";
 import {
   useState,
   useEffect,
@@ -476,6 +478,8 @@ function HomeContent() {
         handleOpenStationManager,
       );
   }, []);
+
+  useStationRules();
 
   // Automation notification toast — listens for `automation:notify`
   // CustomEvents fired by the automation engine (e.g. auto-reorder created)
@@ -979,7 +983,9 @@ function HomeContent() {
                     setActiveTab(tab);
                   }}
                 >
-                  {renderTabContent()}
+                  <LockedTab tab={activeTab} title={resolveTabLabel(activeTab)}>
+                    {renderTabContent()}
+                  </LockedTab>
                 </FeatureWorkspaceShell>
               </Suspense>
             </div>

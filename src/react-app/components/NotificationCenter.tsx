@@ -1,3 +1,4 @@
+import { setOpenAlerts } from "@/react-app/lib/open-alerts";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import {
   balanceOf,
@@ -70,6 +71,8 @@ export default function NotificationCenter() {
   // Manager (the source of truth). Use the hook so notifications reflect
   // what the user actually set.
   const fuelTypeApi = useStationFuelTypes(stationId);
+
+  useEffect(() => setOpenAlerts(notifications), [notifications]);
 
   useEffect(() => {
     async function loadNotifications() {
