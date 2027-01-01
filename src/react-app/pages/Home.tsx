@@ -1,4 +1,5 @@
 import { usePortalInStep } from "@/react-app/hooks/useCustomerPortal";
+import { useNamesVersion } from "@/react-app/hooks/useNames";
 import { usePageInStep } from "@/react-app/hooks/useStationPage";
 import { useStationRules } from "@/react-app/hooks/useStationRules";
 import { returnedReference } from "@/react-app/lib/subscription-service";
@@ -57,6 +58,7 @@ import {
 const CustomerPapers = lazy(
   () => import("@/react-app/components/CustomerPapers"),
 );
+const NameCare = lazy(() => import("@/react-app/components/NameCare"));
 const NewCreditCustomer = lazy(
   () => import("@/react-app/components/NewCreditCustomer"),
 );
@@ -511,6 +513,7 @@ function HomeContent() {
 
   // Validate tab access - redirect if current tab is restricted by feature flag
   const { canAccessTab } = usePermissions();
+  const names = useNamesVersion();
   useEffect(() => {
     const tabFeatureMap: Record<string, keyof typeof featureFlags> = {
       communication: "email",
@@ -926,6 +929,7 @@ function HomeContent() {
         <PageInStep />
         <Suspense fallback={null}>
           <CustomerPapers />
+          <NameCare />
           <NewCreditCustomer canAsk={canAccessTab("credit")} />
         </Suspense>
         <AppShellMarker />
@@ -1004,7 +1008,17 @@ function HomeContent() {
                     setActiveTab(tab);
                   }}
                 >
-                  <LockedTab tab={activeTab} title={resolveTabLabel(activeTab)}>
+                  <LockedTab
+                    // After names were linked, totals are worked out again.
+                    // Not where the linking is done: the place would be lost.
+                    key={
+                      ["settings", "credit"].includes(activeTab)
+                        ? activeTab
+                        : `${activeTab}-${names}`
+                    }
+                    tab={activeTab}
+                    title={resolveTabLabel(activeTab)}
+                  >
                     {renderTabContent()}
                   </LockedTab>
                 </FeatureWorkspaceShell>

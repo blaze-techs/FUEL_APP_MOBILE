@@ -1,3 +1,4 @@
+import { groupKey } from "@/react-app/lib/names";
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
   Upload,
@@ -535,18 +536,22 @@ export default function MPESAAnalyzer() {
     excluded: MpesaExcluded[],
   ): AnalysisStats => {
     const totalAmount = records.reduce((s, r) => s + r.paidIn, 0);
-    const customerMap = new Map<string, { amount: number; count: number }>();
+    const customerMap = new Map<
+      string,
+      { name: string; amount: number; count: number }
+    >();
     for (const r of records) {
       const name =
         r.details.replace(/Payment from\s+\S+\s*-\s*/, "").trim() || r.details;
-      const ex = customerMap.get(name) || { amount: 0, count: 0 };
+      const key = groupKey("customer", name) || name;
+      const ex = customerMap.get(key) || { name, amount: 0, count: 0 };
       ex.amount += r.paidIn;
       ex.count++;
-      customerMap.set(name, ex);
+      customerMap.set(key, ex);
     }
     let topCustomer = { name: "", amount: 0, count: 0 };
-    for (const [name, d] of customerMap) {
-      if (d.amount > topCustomer.amount) topCustomer = { name, ...d };
+    for (const d of customerMap.values()) {
+      if (d.amount > topCustomer.amount) topCustomer = d;
     }
     const dates = records
       .map((r) => r.date)

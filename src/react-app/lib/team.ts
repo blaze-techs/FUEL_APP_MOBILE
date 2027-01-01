@@ -5,7 +5,7 @@
  * Payroll and the shift plan each kept their own list of workers, so a worker
  * added in one was missing in the other.
  */
-import { sameCustomer } from "@/react-app/lib/customer-records";
+import { groupKey, rightName, sameName } from "@/react-app/lib/names";
 import { localDateISO } from "@/react-app/lib/dates";
 import { shiftPumpsByFuel } from "@/react-app/lib/shift-totals";
 
@@ -80,7 +80,9 @@ export function joinStaff(workers: unknown, payroll: unknown): StaffMember[] {
       const p = paid.find(
         (x) =>
           !used.has(x.id) &&
-          (w.payrollId ? x.id === w.payrollId : sameCustomer(x.name, w.name)),
+          (w.payrollId
+            ? x.id === w.payrollId
+            : sameName("staff", x.name, w.name)),
       );
       if (p) used.add(p.id);
       return {
@@ -290,7 +292,7 @@ export const onLeave = (leave: LeaveRequest[], name: string, day: string) =>
   leave.find(
     (l) =>
       l.status === "approved" &&
-      sameCustomer(l.employeeName, name) &&
+      sameName("staff", l.employeeName, name) &&
       l.startDate <= day &&
       (l.endDate || l.startDate) >= day,
   );
@@ -303,7 +305,7 @@ export const clashingLeave = (
     (l) =>
       l.id !== r.id &&
       (l.status === "approved" || l.status === "pending") &&
-      sameCustomer(l.employeeName, r.employeeName) &&
+      sameName("staff", l.employeeName, r.employeeName) &&
       overlaps(
         l.startDate,
         l.endDate || l.startDate,
@@ -321,7 +323,7 @@ export function leaveUsed(
 ) {
   const mine = leave.filter(
     (l) =>
-      sameCustomer(l.employeeName, name) &&
+      sameName("staff", l.employeeName, name) &&
       (l.typeId === typeId || l.typeName === typeName) &&
       l.startDate.startsWith(year),
   );
@@ -345,7 +347,7 @@ export function shiftProblem(
     if (
       x.id === s.id ||
       x.status === "absent" ||
-      !sameCustomer(x.employeeName, s.employeeName)
+      !sameName("staff", x.employeeName, s.employeeName)
     )
       return false;
     const b = shiftSpan(x);
@@ -395,9 +397,9 @@ export function workerResults(
   for (const s of inTime) {
     if (!s.employeeName) continue;
     const r =
-      by.get(s.employeeName) ??
+      by.get(groupKey("staff", s.employeeName)) ??
       ({
-        name: s.employeeName,
+        name: rightName("staff", s.employeeName),
         planned: 0,
         worked: 0,
         absent: 0,
@@ -406,7 +408,7 @@ export function workerResults(
         litres: 0,
         amount: 0,
       } satisfies WorkerResult);
-    by.set(s.employeeName, r);
+    by.set(groupKey("staff", s.employeeName), r);
     r.planned += 1;
     if (s.status === "absent") {
       r.absent += 1;

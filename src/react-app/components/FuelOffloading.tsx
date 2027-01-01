@@ -1,3 +1,4 @@
+import { byName } from "@/react-app/lib/names";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { requestIntake } from "@/react-app/lib/intake-read";
 import DeliveryReconciliation from "@/react-app/components/DeliveryReconciliation";
@@ -146,7 +147,9 @@ export default function FuelOffloading() {
           .map((s: any) => s?.name)
           .filter((n: any) => typeof n === "string" && n.trim())
           .sort((a: string, b: string) => a.localeCompare(b));
-        setSuppliers(Array.from(new Set(names)) as string[]);
+        setSuppliers(
+          byName("supplier", names as string[], (n) => n).map((g) => g.name),
+        );
       }
     })();
     return () => {

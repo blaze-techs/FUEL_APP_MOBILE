@@ -2,6 +2,7 @@
  * Supplier delivery metrics, computed from purchase orders and the fuel
  * offloading log. Pure so the arithmetic can be tested.
  */
+import { sameName } from "@/react-app/lib/names";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 
 export interface PurchaseOrderLike {
@@ -53,8 +54,12 @@ export function allocateDeliveries(
     let left = Number(load.quantity) || 0;
     if (left <= 0) continue;
     const matches = byAge.filter(({ po }) => {
-      const name = (po.supplierName || "").trim().toLowerCase();
-      if (name && !(load.supplier || "").toLowerCase().includes(name))
+      const name = (po.supplierName || "").trim();
+      if (
+        name &&
+        !(load.supplier || "").toLowerCase().includes(name.toLowerCase()) &&
+        !sameName("supplier", load.supplier, name)
+      )
         return false;
       if (po.orderDate && load.date && load.date < po.orderDate) return false;
       return sameFuel(po.fuelType, load.fuelType);
@@ -94,7 +99,7 @@ export function scoreSupplier(
     .filter(
       ({ o }) =>
         (o.supplierId && o.supplierId === supplier.id) ||
-        (o.supplierName && o.supplierName === supplier.name),
+        sameName("supplier", o.supplierName, supplier.name),
     );
   const done = mine.filter(({ o }) => o.status === "delivered");
   const dated = done.filter(({ o }) => o.expectedDate && o.actualDate);

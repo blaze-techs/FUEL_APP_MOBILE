@@ -1,6 +1,7 @@
 /* Agreements: contracts, leases and other papers that bind the station. A
  * paper is uploaded or photographed and its details are read from it, or a new
  * one is written here, sent and signed. Ends and notice days are watched. */
+import { sameName } from "@/react-app/lib/names";
 import {
   Camera,
   Check,
@@ -226,7 +227,7 @@ export default function AgreementsPanel() {
       (a) =>
         a.id !== form.id &&
         a.title.toLowerCase() === title.toLowerCase() &&
-        a.clientName.toLowerCase() === clientName.toLowerCase() &&
+        sameName("customer", a.clientName, clientName) &&
         (a.startDate || "") === (form.startDate || ""),
     );
     if (twin) return toastError("This agreement is in the list already.");

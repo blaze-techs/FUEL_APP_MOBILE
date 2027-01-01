@@ -21,7 +21,7 @@ import {
 } from "@/react-app/components/ui/Bits";
 import { useFuel } from "@/react-app/context/FuelContext";
 import type { useStaff } from "@/react-app/hooks/useStaff";
-import { sameCustomer } from "@/react-app/lib/customer-records";
+import { sameName } from "@/react-app/lib/names";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
@@ -82,7 +82,9 @@ export default function PeopleView({
     if (m.status === "suspended") return { label: "Suspended", tone: "bad" };
     if (onLeave(leave, m.name, today) || m.status === "on_leave")
       return { label: "On leave", tone: "warn" };
-    const mine = shifts.filter((s) => sameCustomer(s.employeeName, m.name));
+    const mine = shifts.filter((s) =>
+      sameName("staff", s.employeeName, m.name),
+    );
     if (mine.some((s) => s.status === "active"))
       return { label: "At work", tone: "good" };
     const next = mine

@@ -352,7 +352,7 @@ function Question({
         ))}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Customer name">
-            <input {...field("name")} />
+            <input {...field("name")} data-names="off" />
           </Field>
           <Field label="Phone">
             <input {...field("phone")} inputMode="tel" />

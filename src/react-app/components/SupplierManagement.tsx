@@ -973,6 +973,7 @@ export default function SupplierManagement() {
                     Company Name *
                   </label>
                   <input
+                    data-names="off"
                     value={formData.name}
                     onChange={(e) =>
                       setFormData({ ...formData, name: e.target.value })

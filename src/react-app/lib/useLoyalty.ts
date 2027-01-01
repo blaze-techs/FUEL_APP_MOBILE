@@ -2,6 +2,7 @@
  * The loyalty programme of a station: members, points, rewards and rules.
  * Customer Loyalty and the till both use this, so they always agree.
  */
+import { sameName } from "@/react-app/lib/names";
 import { useCallback, useMemo } from "react";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { todayLocalISO } from "@/react-app/lib/dates";
@@ -103,8 +104,8 @@ export const stamped = (
   cards.map((c) =>
     (c.customerId
       ? c.customerId === member.id
-      : c.customerName.trim().toLowerCase() ===
-        member.name.trim().toLowerCase()) && c.lastStamp !== day
+      : sameName("customer", c.customerName, member.name)) &&
+    c.lastStamp !== day
       ? { ...c, customerId: member.id, visits: c.visits + 1, lastStamp: day }
       : c,
   );

@@ -13,7 +13,7 @@ import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import type { useStaff } from "@/react-app/hooks/useStaff";
-import { sameCustomer } from "@/react-app/lib/customer-records";
+import { sameName } from "@/react-app/lib/names";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import {
@@ -144,7 +144,7 @@ export default function LeaveView({
     const planned = shifts.filter(
       (x) =>
         x.status === "scheduled" &&
-        sameCustomer(x.employeeName, r.employeeName) &&
+        sameName("staff", x.employeeName, r.employeeName) &&
         x.date >= r.startDate &&
         x.date <= r.endDate,
     );

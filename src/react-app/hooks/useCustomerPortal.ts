@@ -88,7 +88,7 @@ export function usePortalPages() {
       buildCustomerRecords({
         accountId: a.id,
         accountName: String(a.customerName || a.name || ""),
-        otherNames: namesOf(a).slice(1),
+        otherNames: a.otherNames || [],
         allAccountNames: names,
         creditTransactions: entries.data || [],
         clients: state.clients,

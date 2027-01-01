@@ -3,6 +3,7 @@
  * ranks products, and assigns A (top ~80% of revenue), B (next ~15%),
  * C (remainder). Helps buyers focus stock/cash on the movers.
  */
+import { groupKey, rightName, sameName } from "@/react-app/lib/names";
 import { Package } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { qty } from "@/react-app/components/StockForms";
@@ -74,17 +75,25 @@ export default function AbcInventoryAnalysis({
   }, [stationId, days]);
 
   const rows = useMemo<AbcRow[]>(() => {
-    const byName = new Map<string, number>();
+    const sold = new Map<string, { name: string; amount: number }>();
     const since = daysAgo(days).getTime();
     for (const t of [...(txns || []), ...enhanced]) {
       if (new Date(t.timestamp || 0).getTime() < since) continue;
       for (const item of t.items || []) {
         const name = item.name || item.desc || "Item";
         const amt = item.total ?? item.amount ?? 0;
-        byName.set(name, (byName.get(name) || 0) + amt);
+        const key = groupKey("product", name) || name;
+        const one = sold.get(key) || {
+          name: rightName("product", name),
+          amount: 0,
+        };
+        one.amount += amt;
+        sold.set(key, one);
       }
     }
-    const sorted = [...byName.entries()].sort((a, b) => b[1] - a[1]);
+    const sorted = [...sold.values()]
+      .map((x) => [x.name, x.amount] as const)
+      .sort((a, b) => b[1] - a[1]);
     const total = sorted.reduce((s, [, v]) => s + v, 0);
     let cum = 0;
     return sorted.map(([name, revenue]) => {
@@ -106,8 +115,7 @@ export default function AbcInventoryAnalysis({
     });
   }, [txns, enhanced, days]);
   const stockOf = (name: string) =>
-    products.find((p) => p.name?.toLowerCase() === name.toLowerCase())
-      ?.stock_quantity;
+    products.find((p) => sameName("product", p.name, name))?.stock_quantity;
 
   const counts = {
     A: rows.filter((r) => r.klass === "A").length,

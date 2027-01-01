@@ -1,5 +1,6 @@
 /* Punch cards: a stamp a visit, and a reward when the card is full. A sale at
  * the till to a member with a card stamps it, once a day. */
+import { sameName } from "@/react-app/lib/names";
 import { Gift, Plus, Stamp, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
@@ -37,11 +38,9 @@ export default function PunchCardLoyalty() {
   const add = () => {
     const who = name.trim();
     if (!who) return toastError("Choose or type the customer.");
-    if (cards.some((c) => c.customerName.toLowerCase() === who.toLowerCase()))
+    if (cards.some((c) => sameName("customer", c.customerName, who)))
       return toastError(`${who} already has a card.`);
-    const member = customers.find(
-      (c) => c.name.toLowerCase() === who.toLowerCase(),
-    );
+    const member = customers.find((c) => sameName("customer", c.name, who));
     setCards((list) => [
       {
         id: `pc_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,

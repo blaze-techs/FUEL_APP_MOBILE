@@ -12,6 +12,7 @@
  * row: station-added columns and staff names stay internal.
  */
 import { todayLocalISO } from "./dates";
+import { sameName } from "./names";
 import { balanceOf, STATE_LABELS, stateOf } from "@/react-app/lib/invoices";
 import type { DeliveryData } from "@/react-app/context/FuelContext";
 import { buildStatement, type StatementTxn } from "./credit-statement";
@@ -66,14 +67,9 @@ const text = (label: string): RecordColumn => ({ label, kind: "text" });
 const number = (label: string): RecordColumn => ({ label, kind: "number" });
 const money = (label: string): RecordColumn => ({ label, kind: "money" });
 
-export function sameCustomer(a: unknown, b: unknown): boolean {
-  const norm = (v: unknown) =>
-    String(v ?? "")
-      .trim()
-      .replace(/\s+/g, " ")
-      .toLowerCase();
-  return norm(a) !== "" && norm(a) === norm(b);
-}
+/** One customer, however the name is written or linked (lib/names). */
+export const sameCustomer = (a: unknown, b: unknown): boolean =>
+  sameName("customer", a, b);
 
 /** True when name-linked records cannot be attributed to one account. */
 export function isNameShared(name: string, allNames: string[]): boolean {

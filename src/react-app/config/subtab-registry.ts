@@ -96,6 +96,12 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         label: "Documents",
         keywords: "invoice quote numbering template terms",
       },
+      {
+        id: "names",
+        label: "Names and spelling",
+        keywords:
+          "misspelled duplicate customers suppliers vehicles merge join correct",
+      },
       { id: "alerts", label: "Alerts", keywords: "notifications bell" },
       {
         id: "security",
