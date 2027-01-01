@@ -4,7 +4,11 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-import { loadLogoAsDataURL } from "@/react-app/utils/exportUtils";
+import {
+  documentLogo,
+  fitInside,
+  placeLogo,
+} from "@/react-app/lib/document-logo";
 import type {
   PdfTemplate,
   BankPaymentDetails,
@@ -155,28 +159,6 @@ export function longDate(value: string): string {
       });
 }
 
-/** Puts the logo inside a box without stretching it. Returns its height. */
-export async function placeLogo(
-  doc: jsPDF,
-  src: string | undefined,
-  x: number,
-  y: number,
-  maxW: number,
-  maxH: number,
-): Promise<number> {
-  const data = await loadLogoAsDataURL(src);
-  if (!data) return 0;
-  try {
-    const { width, height } = doc.getImageProperties(data);
-    const scale = Math.min(maxW / width, maxH / height);
-    doc.addImage(data, x, y, width * scale, height * scale);
-    return height * scale;
-  } catch {
-    // A logo that cannot be read must not stop the document.
-    return 0;
-  }
-}
-
 const THEMES: Record<
   PdfTemplate,
   {
@@ -229,8 +211,24 @@ async function drawDocument(doc: jsPDF, data: InvoicePdfData): Promise<void> {
     doc.setFillColor(...theme.accent);
     doc.rect(0, 0, width, bandHeight, "F");
   }
-  const logo = await placeLogo(doc, company.logo, LEFT, 10, 40, 22);
-  let hy = logo && !theme.band ? 10 + logo + 7 : 17;
+  // On the dark band the logo gets a white card of its own.
+  const found = theme.band ? await documentLogo(company.logo) : null;
+  if (found?.width) {
+    const { w, h } = fitInside(found.width, found.height, 36, 24);
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(LEFT, 20 - h / 2 - 2, w + 4, h + 4, 1.5, 1.5, "F");
+  }
+  const logo = theme.band
+    ? await placeLogo(
+        doc,
+        company.logo,
+        LEFT + 2,
+        20 - (found ? fitInside(found.width, found.height, 36, 24).h / 2 : 12),
+        36,
+        24,
+      )
+    : await placeLogo(doc, company.logo, LEFT, 10, 45, 24);
+  let hy = logo && !theme.band ? 10 + logo + 8 : 17;
   const nameX = logo && theme.band ? LEFT + 45 : LEFT;
   font(15, true, theme.band ? white : INK);
   const nameLines = lines(company.name || " ", 105);

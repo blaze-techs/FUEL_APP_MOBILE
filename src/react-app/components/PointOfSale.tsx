@@ -42,7 +42,8 @@ import {
   isKenyaStation,
 } from "@/react-app/lib/currency";
 import { getCountryById } from "@/react-app/config/countries";
-import QRCode from "qrcode";
+import PosReceipt from "@/react-app/components/PosReceipt";
+import { isFiscal, realNumber } from "@/react-app/lib/pos-receipt";
 import { useLoyalty } from "@/react-app/lib/useLoyalty";
 import { TIER_COLORS } from "@/react-app/lib/loyaltyProgram";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
@@ -125,10 +126,12 @@ interface POSTransaction {
   receiptNumber: string;
   invoiceNumber: string;
   cashier: string;
-  cuInvoiceNo: string;
-  cuSignature: string;
+  /** Only when KRA accepted the sale: its own numbers, never made up. */
+  fiscal?: boolean;
+  cuInvoiceNo?: string;
+  cuSignature?: string;
+  qrCodeData?: string;
   fiscalCounter: number;
-  qrCodeData: string;
 }
 
 /** An M-PESA request the customer has not answered yet. */
@@ -327,7 +330,6 @@ export default function PointOfSale() {
   const processPaymentRef = useRef<
     (items?: CartItem[], receipt?: string) => Promise<void>
   >(async () => {});
-  const [qrCodeUrl, setQrCodeUrl] = useState("");
   const receiptRef = useRef<HTMLDivElement>(null);
 
   // ─── Loyalty Integration ───
@@ -546,13 +548,15 @@ export default function PointOfSale() {
 
   // KRA ETR Settings from company data
   const etrConfig = {
-    kraPin: state.companyData.kraPin || (kenyaStation ? "P000000000X" : ""),
+    kraPin: realNumber(state.companyData.kraPin),
     vatRegNo: state.companyData.vatRegNo || "",
-    etrSerialNo: state.companyData.etrSerialNo || "ETR-00000000",
-    cuSerialNo: state.companyData.cuSerialNo || "CU-00000000",
+    etrSerialNo: realNumber(state.companyData.etrSerialNo),
+    cuSerialNo: realNumber(state.companyData.cuSerialNo),
     invoicePrefix: state.companyData.etrInvoicePrefix || "INV",
     businessName: state.companyData.name || "FuelPro Station",
-    address: state.companyData.physicalAddress || state.companyData.poBox || "",
+    address:
+      state.companyData.physicalAddress ||
+      (state.companyData.poBox || "").replace(/^(?=\d)/, "P.O. Box "),
     town: state.companyData.town || "",
     county: state.companyData.county || "",
     phone: state.companyData.contacts || "",
@@ -608,67 +612,6 @@ export default function PointOfSale() {
     const counter = String(fiscalCounter).padStart(6, "0");
     const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
     return `${etrConfig.invoicePrefix}${year}${month}${day}${counter}${suffix}`;
-  };
-
-  // Generate CU Invoice Number (Control Unit format)
-  const generateCUInvoiceNo = () => {
-    const date = new Date();
-    const timestamp = date.getTime().toString().slice(-10);
-    return `${etrConfig.cuSerialNo.slice(-8)}${timestamp}`;
-  };
-
-  // Generate verification signature (simulated - real implementation needs KRA API)
-  const generateSignature = (invoiceNo: string, total: number) => {
-    const data = `${invoiceNo}${total.toFixed(2)}${Date.now()}`;
-    let hash = 0;
-    for (let i = 0; i < data.length; i++) {
-      const char = data.charCodeAt(i);
-      hash = (hash << 5) - hash + char;
-      hash = hash & hash;
-    }
-    return Math.abs(hash)
-      .toString(16)
-      .toUpperCase()
-      .padStart(16, "0")
-      .slice(0, 16);
-  };
-
-  // Generate QR code for receipt verification
-  const generateQRData = async (
-    transaction: Omit<POSTransaction, "qrCodeData">,
-  ) => {
-    const qrData = {
-      pin: etrConfig.kraPin,
-      inv: transaction.invoiceNumber,
-      date: transaction.timestamp,
-      total: transaction.total.toFixed(2),
-      vat: transaction.totalVat.toFixed(2),
-      cu: etrConfig.cuSerialNo,
-      sig: transaction.cuSignature,
-    };
-
-    // Country-aware verification URL — Kenya stations validate at KRA iTax;
-    // others use a generic FuelPro verification endpoint so the QR is never
-    // hardcoded to a Kenya-only authority.
-    const profile = getCountryById(countryCode.toUpperCase());
-    const verifyUrl =
-      profile?.fuelRegulations?.priceSettingBody &&
-      countryCode.toUpperCase() === "KE"
-        ? "https://itax.kra.go.ke/etims/validate"
-        : `${window.location.origin}/verify`;
-    const qrString = `${verifyUrl}?data=${encodeURIComponent(JSON.stringify(qrData))}`;
-
-    try {
-      const qrUrl = await QRCode.toDataURL(qrString, {
-        width: 120,
-        margin: 1,
-        color: { dark: "#000000", light: "#ffffff" },
-      });
-      return { qrString, qrUrl };
-    } catch (err) {
-      console.error("QR generation error:", err);
-      return { qrString, qrUrl: "" };
-    }
   };
 
   const generateReceiptNumber = () => {
@@ -997,8 +940,6 @@ export default function PointOfSale() {
     }
 
     const invoiceNumber = generateInvoiceNumber();
-    const cuInvoiceNo = generateCUInvoiceNo();
-    const cuSignature = generateSignature(invoiceNumber, total);
     const receiptNumber = generateReceiptNumber();
     const timestamp = new Date().toISOString();
 
@@ -1010,7 +951,7 @@ export default function PointOfSale() {
       currentStation?.name ||
       "Cashier";
 
-    const transactionData: Omit<POSTransaction, "qrCodeData"> = {
+    const transactionData: POSTransaction = {
       id: `txn-${Date.now()}`,
       items: [...cart],
       subtotal: taxableA + taxableB + exemptE,
@@ -1027,8 +968,7 @@ export default function PointOfSale() {
       receiptNumber,
       invoiceNumber,
       cashier,
-      cuInvoiceNo,
-      cuSignature,
+      fiscal: false,
       fiscalCounter,
     };
 
@@ -1076,10 +1016,12 @@ export default function PointOfSale() {
         );
         if (etimsResult.success && etimsResult.receipt_signature) {
           // REAL KRA control-unit data onto the receipt.
+          transactionData.fiscal = true;
           transactionData.cuSignature = String(etimsResult.receipt_signature);
-          transactionData.cuInvoiceNo = String(
-            etimsResult.internal_data || transactionData.cuInvoiceNo,
-          );
+          if (etimsResult.internal_data)
+            transactionData.cuInvoiceNo = String(etimsResult.internal_data);
+          if (etimsResult.qr_code_url)
+            transactionData.qrCodeData = String(etimsResult.qr_code_url);
           import("@/react-app/lib/toast").then(({ toastSuccess }) =>
             toastSuccess(
               "Sale submitted to KRA eTIMS — real fiscal receipt issued.",
@@ -1102,13 +1044,7 @@ export default function PointOfSale() {
       }
     }
 
-    const { qrString, qrUrl } = await generateQRData(transactionData);
-    setQrCodeUrl(qrUrl);
-
-    const transaction: POSTransaction = {
-      ...transactionData,
-      qrCodeData: qrString,
-    };
+    const transaction = transactionData;
 
     // CLOUD-FIRST persistence — the cloud (app_kv) is the source of truth, NOT
     // localStorage. We merge the new transaction into the cloud-backed
@@ -1372,7 +1308,7 @@ export default function PointOfSale() {
     // print surface on the web.
     try {
       await printElement(receiptRef.current, {
-        title: `Tax Invoice - ${currentTransaction?.invoiceNumber || ""}`,
+        title: `Receipt ${currentTransaction?.invoiceNumber || ""}`,
         paper: "receipt",
       });
     } catch (error) {
@@ -1397,18 +1333,6 @@ export default function PointOfSale() {
       second: "2-digit",
     });
   };
-
-  // Generate QR code when transaction changes
-  useEffect(() => {
-    if (currentTransaction) {
-      QRCode.toDataURL(currentTransaction.qrCodeData, {
-        width: 120,
-        margin: 1,
-      })
-        .then((url) => setQrCodeUrl(url))
-        .catch(console.error);
-    }
-  }, [currentTransaction]);
 
   const updateCompanyData = (field: string, value: string) => {
     dispatch({
@@ -1515,7 +1439,7 @@ export default function PointOfSale() {
 
           {/* KRA / Tax Compliance Banner */}
           {kenyaStation ? (
-            !etrConfig.kraPin || etrConfig.kraPin === "P000000000X" ? (
+            !etrConfig.kraPin ? (
               <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-300 dark:border-yellow-700 rounded-lg p-3">
                 <p className="text-sm text-yellow-800 dark:text-yellow-200 flex items-center gap-2">
                   <QrCode size={16} />
@@ -1526,13 +1450,20 @@ export default function PointOfSale() {
                   </span>
                 </p>
               </div>
+            ) : !state.companyData.etimsBhfId ||
+              !state.companyData.etimsCmcKey ? (
+              <p className="text-sm text-gray-600 dark:text-gray-300">
+                Receipts print as sales receipts with PIN {etrConfig.kraPin}.
+                Connect eTIMS in Tax Settings to issue KRA tax invoices.
+              </p>
             ) : (
               <div className="bg-green-50 dark:bg-green-900/20 border border-green-300 dark:border-green-700 rounded-lg p-2">
                 <p className="text-sm text-green-800 dark:text-green-200 flex items-center gap-2">
                   <Check size={16} />
                   <span>
-                    <strong>KRA eTIMS Ready:</strong> PIN: {etrConfig.kraPin} |
-                    ETR: {etrConfig.etrSerialNo}
+                    <strong>KRA eTIMS Ready:</strong> PIN: {etrConfig.kraPin}
+                    {etrConfig.etrSerialNo &&
+                      ` | ETR: ${etrConfig.etrSerialNo}`}
                   </span>
                 </p>
               </div>
@@ -2473,7 +2404,9 @@ export default function PointOfSale() {
             <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
               <div className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full max-h-[90vh] overflow-y-auto">
                 <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center">
-                  <h3 className="font-semibold">Tax Invoice / Receipt</h3>
+                  <h3 className="font-semibold">
+                    {isFiscal(currentTransaction) ? "Tax invoice" : "Receipt"}
+                  </h3>
                   <div className="flex gap-2">
                     <button
                       onClick={printReceipt}
@@ -2490,269 +2423,21 @@ export default function PointOfSale() {
                   </div>
                 </div>
 
-                <div
-                  ref={receiptRef}
-                  className="p-6 font-mono text-sm bg-white text-black"
-                >
-                  {/* Receipt Header */}
-                  <div className="receipt-header text-center mb-4 pb-4 border-b border-dashed border-gray-400">
-                    {state.companyData?.logo && (
-                      <img
-                        src={state.companyData.logo}
-                        alt="Logo"
-                        className="mx-auto mb-2 max-h-16 max-w-[120px] object-contain"
-                        crossOrigin="anonymous"
-                      />
-                    )}
-                    <h2 className="text-lg font-bold">
-                      {etrConfig.businessName}
-                    </h2>
-                    {etrConfig.address && (
-                      <p className="text-xs">{etrConfig.address}</p>
-                    )}
-                    {(etrConfig.town || etrConfig.county) && (
-                      <p className="text-xs">
-                        {[etrConfig.town, etrConfig.county]
-                          .filter(Boolean)
-                          .join(", ")}
-                      </p>
-                    )}
-                    {etrConfig.phone && (
-                      <p className="text-xs">Tel: {etrConfig.phone}</p>
-                    )}
-                    {etrConfig.email && (
-                      <p className="text-xs">{etrConfig.email}</p>
-                    )}
-                    <p className="text-xs mt-1">
-                      <strong>{kenyaStation ? "PIN:" : "Tax ID:"}</strong>{" "}
-                      {etrConfig.kraPin}
-                    </p>
-                    {etrConfig.vatRegNo && (
-                      <p className="text-xs">
-                        <strong>VAT:</strong> {etrConfig.vatRegNo}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="tax-invoice-title bg-black text-gray-900 dark:text-white text-center py-1 font-bold text-sm mb-3">
-                    {kenyaStation ? "TAX INVOICE" : "RECEIPT"}
-                  </div>
-
-                  {/* Invoice Details */}
-                  <div className="space-y-1 text-xs mb-3">
-                    <div className="flex justify-between">
-                      <span>
-                        <strong>Invoice No:</strong>
-                      </span>
-                      <span>{currentTransaction.invoiceNumber}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>
-                        <strong>Date/Time:</strong>
-                      </span>
-                      <span>{formatDate(currentTransaction.timestamp)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>
-                        <strong>Cashier:</strong>
-                      </span>
-                      <span>{currentTransaction.cashier}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>
-                        <strong>Payment:</strong>
-                      </span>
-                      <span>
-                        {currentTransaction.paymentMethod.toUpperCase()}
-                      </span>
-                    </div>
-                    {currentTransaction.customerName && (
-                      <div className="flex justify-between">
-                        <span>
-                          <strong>Customer:</strong>
-                        </span>
-                        <span>{currentTransaction.customerName}</span>
-                      </div>
-                    )}
-                    {currentTransaction.customerPin && (
-                      <div className="flex justify-between">
-                        <span>
-                          <strong>
-                            {kenyaStation ? "Buyer PIN:" : "Customer Tax ID:"}
-                          </strong>
-                        </span>
-                        <span>{currentTransaction.customerPin}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-dashed border-gray-400 my-3"></div>
-
-                  {/* Items Header */}
-                  <div className="flex justify-between text-xs font-bold border-b border-gray-400 pb-1 mb-2">
-                    <span>ITEM</span>
-                    <span>AMOUNT</span>
-                  </div>
-
-                  {/* Items */}
-                  <div className="space-y-2 mb-3">
-                    {currentTransaction.items.map((item, idx) => (
-                      <div key={idx}>
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium">{item.name}</span>
-                          <span>
-                            {currencySymbol} {formatNumber(item.total)}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-gray-600 ml-2">
-                          {item.litres
-                            ? `${item.litres} L`
-                            : `${item.quantity} x ${currencySymbol} ${formatNumber(item.unitPrice)}`}
-                          {" | VAT-"}
-                          {item.vatCategory}
-                          {item.hsCode && ` | HS:${item.hsCode}`}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="border-t border-dashed border-gray-400 my-3"></div>
-
-                  {/* VAT Summary */}
-                  <div className="vat-summary text-xs space-y-1 mb-3">
-                    <div className="font-bold border-b pb-1">VAT SUMMARY</div>
-                    <div className="flex justify-between">
-                      <span>A-{vatPercent}%:</span>
-                      <span>
-                        Taxable:{" "}
-                        {formatNumber(
-                          currentTransaction.subtotal - currentTransaction.vatE,
-                        )}{" "}
-                        | VAT: {formatNumber(currentTransaction.vatA)}
-                      </span>
-                    </div>
-                    {currentTransaction.vatB > 0 && (
-                      <div className="flex justify-between">
-                        <span>B-0.00%:</span>
-                        <span>
-                          Taxable: {formatNumber(currentTransaction.vatB)} |
-                          VAT: 0.00
-                        </span>
-                      </div>
-                    )}
-                    {currentTransaction.vatE > 0 && (
-                      <div className="flex justify-between">
-                        <span>E-Exempt:</span>
-                        <span>{formatNumber(currentTransaction.vatE)}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border-t border-gray-400 my-3"></div>
-
-                  {/* Totals */}
-                  <div className="space-y-1 text-xs">
-                    <div className="flex justify-between">
-                      <span>Subtotal (Excl. VAT):</span>
-                      <span>
-                        {currencySymbol}{" "}
-                        {formatNumber(
-                          currentTransaction.subtotal -
-                            currentTransaction.totalVat,
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Total VAT:</span>
-                      <span>
-                        {currencySymbol}{" "}
-                        {formatNumber(currentTransaction.totalVat)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between text-lg font-bold border-t-2 border-b-2 border-black py-2 my-3">
-                    <span>TOTAL:</span>
-                    <span>
-                      {currencySymbol} {formatNumber(currentTransaction.total)}
-                    </span>
-                  </div>
-
-                  {/* ETR/KRA Section */}
-                  <div className="etr-section mt-4 pt-3 border-t border-dashed border-gray-400 text-center">
-                    {kenyaStation ? (
-                      <>
-                        <p className="font-bold text-xs">
-                          ELECTRONIC TAX REGISTER
-                        </p>
-                        <p className="text-[10px] mt-1">
-                          ETR S/N: {etrConfig.etrSerialNo}
-                        </p>
-                        <p className="text-[10px]">
-                          CU S/N: {etrConfig.cuSerialNo}
-                        </p>
-                        <p className="text-[10px]">
-                          CU Invoice No: {currentTransaction.cuInvoiceNo}
-                        </p>
-                        <p className="text-[10px]">
-                          Fiscal Counter: #{currentTransaction.fiscalCounter}
-                        </p>
-                        <div className="mt-2 text-[9px] font-mono break-all bg-gray-100 p-1 rounded">
-                          <strong>Signature:</strong>{" "}
-                          {currentTransaction.cuSignature}
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <p className="font-bold text-xs">RECEIPT</p>
-                        <p className="text-[10px] mt-1">
-                          Receipt No: {currentTransaction.invoiceNumber}
-                        </p>
-                        <p className="text-[10px]">
-                          Transaction ID: #{currentTransaction.fiscalCounter}
-                        </p>
-                      </>
-                    )}
-
-                    {/* QR Code */}
-                    {qrCodeUrl && (
-                      <div className="qr-code mt-3">
-                        <img
-                          src={qrCodeUrl}
-                          alt="Verification QR"
-                          className="mx-auto"
-                          style={{ width: "100px", height: "100px" }}
-                        />
-                        <p className="text-[8px] mt-1">
-                          {kenyaStation
-                            ? "Scan to verify at KRA iTax"
-                            : "Scan to verify this invoice"}
-                        </p>
-                      </div>
-                    )}
-
-                    <p className="mt-2 text-[9px] font-bold">
-                      {kenyaStation
-                        ? "*KRA eTIMS COMPLIANT INVOICE*"
-                        : "*TAX COMPLIANT INVOICE*"}
-                    </p>
-                    <p className="text-[8px]">
-                      {kenyaStation ? "Powered by TIMS" : "Powered by FuelPro"}
-                    </p>
-                  </div>
-
-                  {/* Footer */}
-                  <div className="footer mt-4 text-center text-xs border-t border-dashed border-gray-400 pt-3">
-                    <p className="font-semibold">
-                      Thank you for your business!
-                    </p>
-                    <p className="text-[10px]">
-                      Goods once sold are not returnable
-                    </p>
-                    <p className="text-[10px] mt-2 opacity-60">
-                      {window.location.hostname}
-                    </p>
-                  </div>
+                <div className="p-5 bg-white">
+                  <PosReceipt
+                    paper={receiptRef}
+                    sale={currentTransaction}
+                    business={{
+                      ...etrConfig,
+                      name: etrConfig.businessName,
+                      pin: etrConfig.kraPin,
+                      logo: state.companyData?.logo,
+                    }}
+                    kenya={kenyaStation}
+                    vatPercent={vatPercent}
+                    symbol={currencySymbol}
+                    when={formatDate(currentTransaction.timestamp)}
+                  />
                 </div>
               </div>
             </div>

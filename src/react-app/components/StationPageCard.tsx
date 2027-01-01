@@ -2,6 +2,11 @@
  * everything to get them there. The page itself is put online by
  * hooks/useStationPage, and designed in Web Studio. */
 import {
+  documentLogo,
+  fitInside,
+  stationLogo,
+} from "@/react-app/lib/document-logo";
+import {
   Copy,
   ExternalLink,
   Globe,
@@ -56,8 +61,29 @@ async function poster(
   pdf.setTextColor(255, 255, 255);
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(30);
-  const name = pdf.splitTextToSize(doc.siteName, w - 30).slice(0, 2);
-  pdf.text(name, mid, name.length > 1 ? 24 : 32, { align: "center" });
+  const logo = await documentLogo(doc.logoUrl || stationLogo());
+  // The logo stands on a white card at the left, the name beside it.
+  const box = logo?.width ? fitInside(logo.width, logo.height, 36, 30) : null;
+  if (logo && box) {
+    pdf.setFillColor(255, 255, 255);
+    pdf.roundedRect(14, 10, 42, 36, 2, 2, "F");
+    pdf.addImage(
+      logo.url,
+      "PNG",
+      35 - box.w / 2,
+      28 - box.h / 2,
+      box.w,
+      box.h,
+      undefined,
+      "FAST",
+    );
+    pdf.setFontSize(26);
+  }
+  const nameMid = box ? (60 + w - 14) / 2 : mid;
+  const name = pdf
+    .splitTextToSize(doc.siteName, box ? w - 78 : w - 30)
+    .slice(0, 2);
+  pdf.text(name, nameMid, name.length > 1 ? 24 : 32, { align: "center" });
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(15);
   pdf.text("Scan for today's prices and opening hours", mid, 52, {

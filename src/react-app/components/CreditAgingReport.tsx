@@ -45,7 +45,7 @@ export default function CreditAgingReport() {
         .join(
           "",
         )}<tr><th>Total</th>${[...BUCKETS.map(sum), total, overdue].map((v) => `<th style="text-align:right">${formatNumber(v, 2)}</th>`).join("")}</tr></tbody></table>`,
-      { title: "Debts by age" },
+      { title: "Debts by age", logo: true },
     ).catch((e) => toastError((e as Error).message));
 
   return (

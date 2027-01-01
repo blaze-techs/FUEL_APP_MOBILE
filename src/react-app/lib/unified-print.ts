@@ -7,10 +7,14 @@
  * popup policies when the print window is created too late.
  */
 
+import { logoHtml } from "./document-logo";
+
 export interface PrintDocumentOptions {
   title?: string;
   timeoutMs?: number;
   paper?: "auto" | "a4" | "letter" | "receipt";
+  /** Puts the logo of the station at the top right. */
+  logo?: boolean;
 }
 
 declare global {
@@ -244,6 +248,11 @@ export async function printHtml(
   options: PrintDocumentOptions = {},
 ): Promise<void> {
   if (!html || !html.trim()) throw new Error("Nothing to print");
+  if (options.logo) {
+    const logo = logoHtml();
+    if (logo)
+      html = `<div style="float:right;margin:0 0 8px 12px">${logo}</div>${html}`;
+  }
 
   const title = options.title || "FuelPro Document";
 

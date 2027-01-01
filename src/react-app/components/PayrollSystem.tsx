@@ -78,7 +78,7 @@ import {
 import { ocrAnyFile, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
 import jsPDF from "jspdf";
 import { getCurrencySymbol, getDetectedCountryCode } from "../lib/currency";
-import { loadLogoAsDataURL } from "@/react-app/utils/exportUtils";
+import { documentLogo, fitInside } from "@/react-app/lib/document-logo";
 import QRCode from "qrcode";
 import {
   code128CModules,
@@ -2560,26 +2560,28 @@ export default function PayrollSystem() {
       settings.organizationLogo || String(fuelState.companyData?.logo || "");
     let logoDrawn = false;
     if (logoSrc) {
-      const logoDataUrl = await loadLogoAsDataURL(logoSrc);
-      if (logoDataUrl) {
+      const logo = await documentLogo(logoSrc);
+      if (logo?.width) {
         try {
-          const fmt = logoDataUrl.includes("image/jpeg") ? "JPEG" : "PNG";
-          // White disc + station logo + navy ring (the badge frame).
+          // The disc is 18 mm across. A square logo fits in 12.4, a wide one
+          // may come closer to its sides.
+          const wide = logo.width / logo.height;
+          const long = 17 * Math.cos(Math.atan(Math.min(wide, 1 / wide)));
+          const { w, h } = fitInside(logo.width, logo.height, long, long);
           doc.setFillColor(255, 255, 255);
           doc.setDrawColor(20, 30, 50);
-          doc.setLineWidth(1);
+          doc.setLineWidth(0.8);
           doc.circle(badgeX, badgeY, 9, "FD");
           doc.addImage(
-            logoDataUrl,
-            fmt,
-            badgeX - 6.8,
-            badgeY - 6.8,
-            13.6,
-            13.6,
+            logo.url,
+            "PNG",
+            badgeX - w / 2,
+            badgeY - h / 2,
+            w,
+            h,
+            undefined,
+            "FAST",
           );
-          doc.setDrawColor(20, 30, 50);
-          doc.setLineWidth(0.8);
-          doc.circle(badgeX, badgeY, 9, "S");
           logoDrawn = true;
         } catch (err) {
           console.warn("Could not render station logo on payslip:", err);

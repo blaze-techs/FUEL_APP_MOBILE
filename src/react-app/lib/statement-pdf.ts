@@ -1,3 +1,4 @@
+import { placeLogo } from "@/react-app/lib/document-logo";
 /** The PDF of a customer's fuel statement. */
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -6,7 +7,6 @@ import {
   fileSafe,
   longDate,
   pdfSymbol,
-  placeLogo,
   type BuiltPdf,
   type InvoicePdfData,
 } from "@/react-app/lib/invoice-pdf";
@@ -42,8 +42,8 @@ export async function buildStatementPdf(
     doc.setTextColor(...color);
   };
   const c = d.company || {};
-  const logo = await placeLogo(doc, c.logo, left, 10, 40, 20);
-  let y = logo ? 10 + logo + 7 : 17;
+  const logo = await placeLogo(doc, c.logo, left, 10, 45, 24);
+  let y = logo ? 10 + logo + 8 : 17;
   font(14, true);
   doc.text(c.name || " ", left, y);
   font(18, true, navy);

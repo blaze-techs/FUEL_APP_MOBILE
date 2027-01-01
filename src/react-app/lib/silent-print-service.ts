@@ -20,6 +20,7 @@ import {
 } from "./pos/printer-service";
 import { getCurrencySymbol } from "./currency";
 import { getFuelLabel } from "@/react-app/config/pricing";
+import { logoHtml } from "./document-logo";
 import { printHtml as printDocumentHtml } from "./unified-print";
 
 const CloudStorage = cloudStorage;
@@ -463,9 +464,8 @@ class SilentPrintService {
    * Generate receipt HTML
    */
   private generateReceiptHTML(receipt: ReceiptData): string {
-    const logoHTML = receipt.logoUrl
-      ? `<img src="${receipt.logoUrl}" alt="Logo" style="max-width: 150px; max-height: 60px; margin-bottom: 3mm; object-fit: contain;" crossorigin="anonymous"/><br/>`
-      : "";
+    const logo = logoHtml(receipt.logoUrl || undefined);
+    const logoHTML = logo ? `${logo}<br/>` : "";
     return `
       <div style="font-family: 'Courier New', monospace; width: ${receipt.settings?.paperWidth || 80}mm; padding: 2mm; margin: 0 auto;">
         <div style="text-align: center; margin-bottom: 5mm;">

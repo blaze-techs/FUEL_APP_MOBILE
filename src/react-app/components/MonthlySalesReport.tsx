@@ -1,3 +1,4 @@
+import { placeLogo, stationLogo } from "@/react-app/lib/document-logo";
 import { useMemo, useState } from "react";
 import {
   Copy,
@@ -58,6 +59,7 @@ export async function monthPdf(m: MonthReport, station: string): Promise<void> {
     import("jspdf-autotable"),
   ]);
   const doc = new JsPDF();
+  await placeLogo(doc, stationLogo(), 156, 8, 40, 17, "right");
   const [name, ledger, period] = monthHead(m, station);
   doc.setFont("helvetica", "bold").setFontSize(15);
   doc.text(name, 14, 16);
@@ -177,7 +179,7 @@ export default function MonthlySalesReport() {
         .join("")}<tr><th>Total</th>${cells(m.total, other)
         .map((c) => `<th style="text-align:right">${c}</th>`)
         .join("")}</tr></tbody></table>`,
-      { title: `${monthName(shown)} fuel sales report` },
+      { title: `${monthName(shown)} fuel sales report`, logo: true },
     ).catch((e) => toastError((e as Error).message));
 
   return (

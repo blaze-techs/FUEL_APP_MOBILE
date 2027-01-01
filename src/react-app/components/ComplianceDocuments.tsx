@@ -261,13 +261,14 @@ export default function ComplianceDocuments({
           .catch(() => null)) || {};
       for (const doc of pending) {
         try {
-          const pdf = buildRenewalLetterPdf({
+          const pdf = await buildRenewalLetterPdf({
             doc,
             stationName:
               state.companyData?.name || currentStation?.name || "Fuel Station",
             stationAddress: state.companyData?.physicalAddress || "",
             stationPhone: state.companyData?.contacts || "",
             stationEmail: state.companyData?.email || "",
+            logo: state.companyData?.logo,
           });
           const blob = pdf.output("blob");
           const letterFile = new File(

@@ -74,6 +74,9 @@ export default function CustomerStatement({
       import("jspdf-autotable"),
     ]);
     const doc = new JsPDF();
+    const { placeLogo, stationLogo } =
+      await import("@/react-app/lib/document-logo");
+    await placeLogo(doc, stationLogo(), 156, 9, 40, 22, "right");
     doc.setFont("helvetica", "bold").setFontSize(15);
     doc.text(station, 14, 16);
     doc.setFont("helvetica", "normal").setFontSize(10);
@@ -123,7 +126,7 @@ export default function CustomerStatement({
               .join("")}</tr>`,
         )
         .join("")}</tbody></table><p><b>Owed: ${money(s.closing)}</b></p>`,
-      { title: `Statement ${account.customerName}` },
+      { title: `Statement ${account.customerName}`, logo: true },
     ).catch((e) => toastError((e as Error).message));
 
   const whatsapp = () => {
