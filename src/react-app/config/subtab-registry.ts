@@ -202,26 +202,26 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
   },
   {
     hostTab: "webstudio",
-    kind: "buttons",
+    kind: "subtabbar",
     subTabs: [
       {
         id: "mini",
-        label: "Mini Site",
+        label: "Page and design",
         description: "Publish a public website for this station",
-        keywords: "website public site domain share publish microsite",
-      },
-      {
-        id: "site",
-        label: "Site",
-        description: "Web Studio site configuration",
-        keywords: "branding tagline",
+        keywords:
+          "mini site website public domain share publish branding tagline",
       },
       {
         id: "blog",
-        label: "Blog",
-        description: "Web Studio news posts",
-        keywords: "articles posts",
+        label: "News",
+        description: "News on the station's page",
+        keywords: "blog articles posts offers",
       },
+      { id: "pictures", label: "Pictures", keywords: "gallery portfolio" },
+      { id: "team", label: "Team", keywords: "staff on the web page" },
+      { id: "reviews", label: "Reviews", keywords: "testimonials" },
+      { id: "questions", label: "Questions", keywords: "faq answers" },
+      { id: "jobs", label: "Jobs", keywords: "careers hiring vacancy" },
     ],
   },
   {

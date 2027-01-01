@@ -163,11 +163,12 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     group: "Team Manager",
     domain: "Team & shift employees",
     keys: ["shift_employees", "shift_data"],
-    writers: ["ShiftManagement.tsx"],
-    readers: ["AttendantPerformance.tsx", "TeamManager.tsx"],
+    writers: ["team/PeopleView.tsx", "team/RotaView.tsx"],
+    readers: ["team/PeopleView.tsx", "team/ResultsView.tsx"],
+    viaModule: "hooks/useStaff.ts",
     notes:
-      "Shift Management is the employee editor; Attendant Performance reads " +
-      "the same shift_employees roster.",
+      "Read and change them through useStaff, which joins them with Payroll " +
+      "so that a person is not written down twice.",
   },
   {
     group: "Payroll",
@@ -176,6 +177,15 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     writers: ["PayrollSystem.tsx"],
     readers: ["PayrollSystem.tsx", "Commissions.tsx"],
     notes: "Payroll is the employee/payroll source of truth.",
+  },
+  {
+    group: "Web Studio",
+    domain: "The station's public page",
+    keys: ["web_studio_content", "mini_site_config"],
+    writers: ["WebStudio.tsx"],
+    readers: ["StationPageCard.tsx"],
+    viaModule: "hooks/useStationPage.ts",
+    notes: "useStationPage puts the page online and says what is waiting.",
   },
   {
     group: "News",

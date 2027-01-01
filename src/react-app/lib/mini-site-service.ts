@@ -98,27 +98,27 @@ export const MINI_SITE_SECTIONS: MiniSiteSectionToggle[] = [
   {
     key: "testimonials",
     label: "Testimonials",
-    description: "From Web Studio → Testimonials",
+    description: "From Web Studio → Reviews",
   },
   {
     key: "faqs",
     label: "FAQs",
-    description: "From Web Studio → FAQs",
+    description: "From Web Studio → Questions",
   },
   {
     key: "gallery",
     label: "Gallery",
-    description: "From Web Studio → Portfolio",
+    description: "From Web Studio → Pictures",
   },
   {
     key: "blog",
     label: "News / blog",
-    description: "Published posts from Web Studio → Blog",
+    description: "Web Studio → News",
   },
   {
     key: "careers",
     label: "Careers",
-    description: "Open roles from Web Studio → Careers",
+    description: "Open jobs from Web Studio → Jobs",
   },
   {
     key: "contact",
@@ -460,6 +460,8 @@ export interface PublishedMiniSite {
     title: string;
     slug?: string;
     excerpt?: string;
+    /** The whole text, when there is more of it than the excerpt. */
+    body?: string;
     author?: string;
     publishedAt?: string;
     imageUrl?: string;
@@ -781,6 +783,10 @@ export function buildPublishedMiniSite(
           title: str(b.title),
           slug: str(b.slug) || undefined,
           excerpt: str(b.excerpt) || undefined,
+          body:
+            str(b.body).trim() !== str(b.excerpt).trim()
+              ? str(b.body).slice(0, 6000) || undefined
+              : undefined,
           author: str(b.author) || undefined,
           publishedAt: str(b.publishedAt) || undefined,
           imageUrl: str(b.imageUrl) || undefined,

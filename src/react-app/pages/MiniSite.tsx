@@ -871,6 +871,16 @@ export default function MiniSite() {
                       {b.excerpt}
                     </p>
                   )}
+                  {b.body && (
+                    <details className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
+                      <summary className="cursor-pointer font-medium">
+                        Read it all
+                      </summary>
+                      <p className="mt-2 whitespace-pre-line leading-relaxed">
+                        {b.body}
+                      </p>
+                    </details>
+                  )}
                   <p className="mt-2 text-[11px] text-slate-400">
                     {b.author || ""}
                     {b.publishedAt

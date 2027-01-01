@@ -107,6 +107,27 @@ export function useStationPage() {
       )
     : [];
 
+  const build = (next: MiniSiteConfig) =>
+    buildPublishedMiniSite(next, {
+      webStudio: webStudio || undefined,
+      fuelPrices: prices,
+      currencySymbol: currency,
+      logoUrl: currentStation?.logo || state.companyData?.logo,
+      country: currentStation?.country,
+      siteName: currentStation?.name || state.companyData?.name,
+    });
+  /** Lists of Web Studio that differ from what visitors see. */
+  const lists = (d: PublishedMiniSite) =>
+    JSON.stringify([
+      d.blog,
+      d.team,
+      d.testimonials,
+      d.faqs,
+      d.gallery,
+      d.careers,
+    ]);
+  const waiting = !!online && lists(build(config)) !== lists(online);
+
   const publish = async (change: Partial<MiniSiteConfig> = {}) => {
     const slug = online
       ? config.slug
@@ -118,14 +139,7 @@ export function useStationPage() {
       published: true,
       updatedAt: Date.now(),
     });
-    const doc = buildPublishedMiniSite(next, {
-      webStudio: webStudio || undefined,
-      fuelPrices: prices,
-      currencySymbol: currency,
-      logoUrl: currentStation?.logo || state.companyData?.logo,
-      country: currentStation?.country,
-      siteName: currentStation?.name || state.companyData?.name,
-    });
+    const doc = build(next);
     // Online first: a page that says it is public must be public.
     if (!(await publishMiniSite(slug, doc))) return false;
     await saveMiniSiteConfig(next, stationId);
@@ -140,6 +154,7 @@ export function useStationPage() {
     views,
     prices,
     oldPrices,
+    waiting,
     currency,
     publish,
   };
