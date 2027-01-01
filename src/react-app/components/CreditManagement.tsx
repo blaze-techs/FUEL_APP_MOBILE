@@ -336,7 +336,7 @@ export default function CreditManagement() {
         "credit_accounts",
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (!val) return;
           setAccounts(normalizeCreditAccounts(val));
         },
       ),
@@ -344,7 +344,7 @@ export default function CreditManagement() {
         "credit_transactions",
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (!val) return;
           setTransactions(normalizeCreditTransactions(val));
         },
       ),

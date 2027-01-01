@@ -315,7 +315,6 @@ export default function SupplierManagement() {
         "suppliers_data",
         stationId,
         (val) => {
-          if (localModifiedRef.current) return;
           setSuppliers(normalizeSuppliers(val));
         },
       ),
@@ -323,7 +322,6 @@ export default function SupplierManagement() {
         "purchase_orders",
         stationId,
         (val) => {
-          if (localModifiedRef.current) return;
           setOrders(normalizeOrders(val));
         },
       ),

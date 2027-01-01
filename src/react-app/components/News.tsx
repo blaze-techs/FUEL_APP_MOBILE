@@ -312,7 +312,6 @@ export default function News() {
   // Cross-device cloud-sync guards (prevent realtime echo from wiping local edits)
   const cloudLoadCompleteRef = useRef(false);
   const localModifiedRef = useRef(false);
-  const skipRemoteRef = useRef(false);
 
   const persistBookmarks = useCallback((next: Set<string>) => {
     const arr = Array.from(next);
@@ -322,7 +321,6 @@ export default function News() {
       /* */
     }
     if (cloudLoadCompleteRef.current) {
-      skipRemoteRef.current = true;
       cloudStorageService.set("news_bookmarks", arr).catch(() => {});
     }
   }, []);
@@ -388,10 +386,6 @@ export default function News() {
         "news_bookmarks",
         undefined,
         (cloudArr) => {
-          if (skipRemoteRef.current) {
-            skipRemoteRef.current = false;
-            return;
-          }
           if (Array.isArray(cloudArr)) {
             setBookmarks(new Set<string>(cloudArr));
             try {

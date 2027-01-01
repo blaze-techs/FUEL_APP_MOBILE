@@ -736,7 +736,6 @@ function useCloudList<T>(
 } {
   const [data, setDataState] = useState<T[]>(defaultValue);
   const [loading, setLoading] = useState(true);
-  const skipEcho = useRef(false);
 
   const load = useCallback(async () => {
     const cloud = await cloudStorageService.get<T[]>(key, stationId);
@@ -762,10 +761,6 @@ function useCloudList<T>(
       key,
       stationId,
       (value) => {
-        if (skipEcho.current) {
-          skipEcho.current = false;
-          return;
-        }
         if (value && isValue(value)) setDataState(value);
       },
     );
@@ -774,7 +769,6 @@ function useCloudList<T>(
 
   const setData = useCallback(
     (next: T[]) => {
-      skipEcho.current = true;
       setDataState(next);
       cloudStorageService.set(key, next, stationId).catch(() => {});
     },

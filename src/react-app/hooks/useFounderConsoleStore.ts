@@ -272,7 +272,6 @@ export function useFounderConsoleStore(
 
   // Echo guards so our own cloud writes don't double-apply via the realtime
   // echo back to us.
-  const skipEcho = useRef<Record<string, boolean>>({});
 
   const loadAll = useCallback(async () => {
     const [cloudSecrets, cloudFlags, cloudAudit, cloudSettings] =
@@ -292,7 +291,6 @@ export function useFounderConsoleStore(
       )) as ConsoleSecret[] | null;
       if (legacy && Array.isArray(legacy) && legacy.length > 0) {
         setSecrets(legacy);
-        skipEcho.current[KEYS.secrets] = true; // suppress realtime echo from this write
         cloudStorageService
           .set(KEYS.secrets, legacy, stationId)
           .catch(() => {});
@@ -330,7 +328,6 @@ export function useFounderConsoleStore(
           ? legacy
           : DEFAULT_FLAGS;
       setFlags(base);
-      skipEcho.current[KEYS.flags] = true; // suppress realtime echo from this write
       cloudStorageService.set(KEYS.flags, base, stationId).catch(() => {});
     }
 
@@ -353,7 +350,6 @@ export function useFounderConsoleStore(
               },
             ];
       setAudit(base);
-      skipEcho.current[KEYS.audit] = true; // suppress realtime echo from this write
       cloudStorageService.set(KEYS.audit, base, stationId).catch(() => {});
     }
 
@@ -376,10 +372,6 @@ export function useFounderConsoleStore(
         KEYS.secrets,
         stationId,
         (value) => {
-          if (skipEcho.current[KEYS.secrets]) {
-            skipEcho.current[KEYS.secrets] = false;
-            return;
-          }
           if (value && Array.isArray(value)) setSecrets(value);
           setLastSync(Date.now());
         },
@@ -388,10 +380,6 @@ export function useFounderConsoleStore(
         KEYS.flags,
         stationId,
         (value) => {
-          if (skipEcho.current[KEYS.flags]) {
-            skipEcho.current[KEYS.flags] = false;
-            return;
-          }
           if (value && Array.isArray(value)) setFlags(value);
           setLastSync(Date.now());
         },
@@ -400,10 +388,6 @@ export function useFounderConsoleStore(
         KEYS.audit,
         stationId,
         (value) => {
-          if (skipEcho.current[KEYS.audit]) {
-            skipEcho.current[KEYS.audit] = false;
-            return;
-          }
           if (value && Array.isArray(value)) setAudit(value);
           setLastSync(Date.now());
         },
@@ -412,10 +396,6 @@ export function useFounderConsoleStore(
         KEYS.settings,
         stationId,
         (value) => {
-          if (skipEcho.current[KEYS.settings]) {
-            skipEcho.current[KEYS.settings] = false;
-            return;
-          }
           if (value && typeof value === "object")
             setSettings({ ...DEFAULT_SETTINGS, ...value });
           setLastSync(Date.now());
@@ -428,7 +408,6 @@ export function useFounderConsoleStore(
 
   const persistSecrets = useCallback(
     (next: ConsoleSecret[]) => {
-      skipEcho.current[KEYS.secrets] = true;
       setSecrets(next);
       cloudStorageService.set(KEYS.secrets, next, stationId).catch(() => {});
     },
@@ -437,7 +416,6 @@ export function useFounderConsoleStore(
 
   const persistFlags = useCallback(
     (next: ConsoleFeatureFlag[]) => {
-      skipEcho.current[KEYS.flags] = true;
       setFlags(next);
       cloudStorageService.set(KEYS.flags, next, stationId).catch(() => {});
     },
@@ -448,7 +426,6 @@ export function useFounderConsoleStore(
     (next: ConsoleAuditEntry[]) => {
       const cap = settings.auditRetention || 500;
       const trimmed = next.length > cap ? next.slice(0, cap) : next;
-      skipEcho.current[KEYS.audit] = true;
       setAudit(trimmed);
       cloudStorageService.set(KEYS.audit, trimmed, stationId).catch(() => {});
     },
@@ -462,7 +439,6 @@ export function useFounderConsoleStore(
         ...patch,
         lastSettingsUpdate: new Date().toISOString(),
       };
-      skipEcho.current[KEYS.settings] = true;
       setSettings(next);
       cloudStorageService.set(KEYS.settings, next, stationId).catch(() => {});
     },

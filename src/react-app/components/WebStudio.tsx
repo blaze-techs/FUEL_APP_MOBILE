@@ -354,7 +354,8 @@ export default function WebStudio() {
       CLOUD_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && val) setData(normalizeData(val));
+        if (localModifiedRef.current) return false;
+        if (val) setData(normalizeData(val));
       },
     );
     return () => {

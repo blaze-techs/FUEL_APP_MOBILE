@@ -1920,9 +1920,6 @@ export default function IntegrationHub() {
   // back; skip re-applying our own write to avoid a loop. Each subscription
   // type gets its OWN flag so a connectors echo doesn't consume the webhooks
   // skip (which would cause the webhooks echo to overwrite a just-added hook).
-  const skipRemoteConnRef = useRef(false);
-  const skipRemoteWhRef = useRef(false);
-  const skipRemoteKeyRef = useRef(false);
 
   // Cloud-load-complete guard: prevents save effects from firing with default
   // state BEFORE the initial cloud load returns — which would overwrite real
@@ -1986,10 +1983,6 @@ export default function IntegrationHub() {
       cKey,
       stationId,
       (val) => {
-        if (skipRemoteConnRef.current) {
-          skipRemoteConnRef.current = false;
-          return;
-        }
         if (val && Array.isArray(val)) setConnectors(normalizeConnectors(val));
       },
     );
@@ -1997,10 +1990,6 @@ export default function IntegrationHub() {
       wKey,
       stationId,
       (val) => {
-        if (skipRemoteWhRef.current) {
-          skipRemoteWhRef.current = false;
-          return;
-        }
         if (val && Array.isArray(val)) setWebhooks(val);
       },
     );
@@ -2008,10 +1997,6 @@ export default function IntegrationHub() {
       kKey,
       stationId,
       (val) => {
-        if (skipRemoteKeyRef.current) {
-          skipRemoteKeyRef.current = false;
-          return;
-        }
         if (val && Array.isArray(val)) setApiKeys(val);
       },
     );
@@ -2028,7 +2013,6 @@ export default function IntegrationHub() {
   // default/empty state before the initial cloud load returns.
   useEffect(() => {
     if (!user || !cloudLoadCompleteRef.current) return;
-    skipRemoteConnRef.current = true;
     const serializable = serializeConnectorsForStorage(connectors);
     cloudStorageService.set(cKey, serializable, stationId).catch(() => {});
     try {
@@ -2042,7 +2026,6 @@ export default function IntegrationHub() {
   }, [connectors, countrySelector, user, stationId, cKey]);
   useEffect(() => {
     if (!user || !cloudLoadCompleteRef.current) return;
-    skipRemoteWhRef.current = true;
     cloudStorageService.set(wKey, webhooks, stationId).catch(() => {});
     try {
       localStorage.setItem(
@@ -2055,7 +2038,6 @@ export default function IntegrationHub() {
   }, [webhooks, countrySelector, user, stationId, wKey]);
   useEffect(() => {
     if (!user || !cloudLoadCompleteRef.current) return;
-    skipRemoteKeyRef.current = true;
     cloudStorageService.set(kKey, apiKeys, stationId).catch(() => {});
     try {
       localStorage.setItem(

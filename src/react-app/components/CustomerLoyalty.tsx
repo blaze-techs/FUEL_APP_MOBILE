@@ -318,7 +318,7 @@ export default function CustomerLoyalty() {
         "loyalty_customers",
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (!val) return;
           setCustomers(normalizeLoyaltyCustomers(val));
           setSynced(true);
         },

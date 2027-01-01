@@ -6,7 +6,6 @@ import { useEffect, useRef } from "react";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useStationRegulator } from "@/react-app/hooks/useStationRegulator";
-import { kvBusKey, kvBusPublish } from "@/react-app/hooks/useCloudKV";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { changeFuelList } from "@/react-app/lib/station-fuel-list";
 import {
@@ -84,10 +83,6 @@ export async function runDueSchedules(
     outcome.schedules,
     stationId,
     { throwOnFailure: true },
-  );
-  kvBusPublish(
-    kvBusKey(CLOUD_KEYS.priceSchedules, stationId),
-    outcome.schedules,
   );
   if (changed.length)
     toastSuccess(`Scheduled price now in use: ${changed.join(", ")}`);

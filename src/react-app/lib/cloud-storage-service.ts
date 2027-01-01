@@ -24,6 +24,7 @@ import {
 } from "@/react-app/lib/connectivity";
 import { clearScopedLocalForOwner } from "@/react-app/lib/scoped-local-storage";
 import { withRetry } from "@/react-app/lib/retry";
+import { mergeEdits, rulesFor, sameValue } from "@/react-app/lib/three-way-merge";
 import { joinStoredKey, parseRowId } from "./stored-key";
 
 const COLLECTION = "fuel_data";
@@ -74,6 +75,32 @@ const knownVersions = new Map<
 
 function versionKey(key: string, stationId?: string): string {
   return stationId ? `${key}__${stationId}` : key;
+}
+
+/**
+ * The saved value each record was last in step with, as JSON because screens
+ * may change the object they were given. It is what both sides of a clash
+ * started from, so edits made here and elsewhere can be joined.
+ */
+const baseValues = new Map<string, string>();
+
+function inStep(
+  key: string,
+  stationId: string | undefined,
+  value: unknown,
+  version: number,
+  updatedAt?: string,
+): void {
+  const vk = versionKey(key, stationId);
+  knownVersions.set(vk, { version, updatedAt });
+  baseValues.set(vk, JSON.stringify(value));
+}
+
+/** Our edit joined with what another device or screen saved meanwhile. */
+function joinEdits<T>(key: string, base: string | null, remote: T, local: T) {
+  return base == null
+    ? mergeValues(remote, local)
+    : mergeEdits(JSON.parse(base), remote, local, rulesFor(key));
 }
 
 /**
@@ -151,7 +178,17 @@ function decodeRow<T = Json>(raw: unknown): T | null {
 }
 
 /**
- * Merge two values for multi-device conflict resolution. The "local" value is
+ * How a value is saved. Price schedules are always compressed: an old database
+ * job only reads them uncompressed, and it marks a change as applied without
+ * changing the price in the fuel list. The app applies them itself
+ * (components/PriceAutomation.tsx).
+ */
+function storedForm(key: string, value: unknown): unknown {
+  return compressJson(value, key === "price_schedules");
+}
+
+/**
+ * Merge two values when it is not known what both started from. The "local" value is
  * the user's latest edit; "remote" is the newer revision from another device.
  * Strategy:
  *  - Objects: deep-merge, with LOCAL fields winning on conflict (the user's
@@ -165,35 +202,6 @@ function decodeRow<T = Json>(raw: unknown): T | null {
  *  - Primitives: local wins (it's the user's latest edit).
  *  - null/undefined remote: local wins; null/undefined local: remote wins.
  */
-const REPLACE_ON_CONFLICT_KEYS = new Set([
-  // These keys are complete snapshots, not partial patches. Merging them by
-  // union/deep-merge can resurrect records that a user deliberately deleted.
-  "fuel_types_config",
-  "price_schedules",
-  "expenses_data",
-  "shift_data",
-  "shift_employees",
-  "mpesa_transactions",
-  "pos_transactions",
-  "FuelContext",
-]);
-
-/**
- * How a value is saved. Price schedules are always compressed: an old database
- * job only reads them uncompressed, and it marks a change as applied without
- * changing the price in the fuel list. The app applies them itself
- * (components/PriceAutomation.tsx).
- */
-function storedForm(key: string, value: unknown): unknown {
-  return compressJson(value, key === "price_schedules");
-}
-
-function isFullSnapshotKey(key: string): boolean {
-  if (REPLACE_ON_CONFLICT_KEYS.has(key)) return true;
-  // FuelContext compact blobs are user+station scoped by construction.
-  return key.endsWith("_compact") || key === "fuel_data";
-}
-
 export function mergeValues<T>(remote: T | null, local: T): T {
   if (remote == null) return local;
   if (local == null) return remote;
@@ -359,7 +367,14 @@ function readCache<T>(
   stationId?: string,
 ): T | null {
   try {
-    const raw = localStorage.getItem(cacheKey(key, ownerId, stationId));
+    const raw =
+      localStorage.getItem(cacheKey(key, ownerId, stationId)) ??
+      // Saved under this name by earlier versions, and then never found.
+      (stationId
+        ? localStorage.getItem(
+            cacheKey(`${key}__${stationId}`, ownerId, stationId),
+          )
+        : null);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
@@ -373,6 +388,10 @@ function writeCache<T>(
   stationId?: string,
 ): void {
   try {
+    if (stationId)
+      localStorage.removeItem(
+        cacheKey(`${key}__${stationId}`, ownerId, stationId),
+      );
     localStorage.setItem(
       cacheKey(key, ownerId, stationId),
       JSON.stringify(value),
@@ -411,6 +430,8 @@ type QueuedOp =
       op: "set";
       key: string;
       value: Json;
+      /** What the first waiting edit started from, as JSON. */
+      base?: string;
       ownerId: string;
       stationId?: string;
       ts: number;
@@ -450,11 +471,15 @@ function enqueueSet(
   ownerId: string,
   stationId?: string,
 ): void {
-  const q = readQueue().filter(
-    (op) =>
-      !(op.key === key && op.ownerId === ownerId && op.stationId === stationId),
-  );
-  q.push({ op: "set", key, value, ownerId, stationId, ts: Date.now() });
+  const isThis = (op: QueuedOp) =>
+    op.key === key && op.ownerId === ownerId && op.stationId === stationId;
+  const queue = readQueue();
+  const waiting = queue.find(isThis);
+  const base =
+    (waiting?.op === "set" ? waiting.base : undefined) ??
+    baseValues.get(versionKey(key, stationId));
+  const q = queue.filter((op) => !isThis(op));
+  q.push({ op: "set", key, value, base, ownerId, stationId, ts: Date.now() });
   writeQueue(q);
 }
 
@@ -702,13 +727,26 @@ class CloudStorageService {
         this.seenVersions.set(row.id, row.version ?? 1);
         const value = decodeRow(row.data);
         if (value == null) continue;
-        for (const cb of this.muxCallbacks.get(row.id) ?? []) cb(value, row.id);
+        this.remember(row.id, value);
+        this.fromElsewhere(row.id, row.version ?? 1, value);
       }
     } catch {
       /* still offline: the next return to the app tries again */
     } finally {
       this.catchingUp = false;
     }
+  }
+
+  /** Keep a value from another device for screens that open later. */
+  private remember(id: string, value: unknown): void {
+    const ownerId = currentUserIdSync() || "anonymous";
+    const { key, stationId } = parseRowId(id, ownerId);
+    if (this.writing.has(versionKey(key, stationId))) return;
+    writeCache(key, value, ownerId, stationId);
+    this.memoryCache.set(scopedCacheKey(key, ownerId, stationId), {
+      value,
+      ts: Date.now(),
+    });
   }
 
   /** Tear down the shared channel when no callbacks remain. */
@@ -753,25 +791,25 @@ class CloudStorageService {
                 : (payload.new as { id?: string; data?: unknown });
             const id = row?.id ?? "";
             if (!id) return;
-            // Invalidate any memory cache entry for this row.
-            for (const [ck] of this.memoryCache) {
-              if (id.includes(ck.split("__")[0])) {
-                this.memoryCache.delete(ck);
-              }
-            }
-            const version = (payload.new as { version?: number })?.version;
+            const { key, stationId } = parseRowId(id, ownerId);
+            const known = knownVersions.get(versionKey(key, stationId));
+            const version =
+              (payload.new as { version?: number })?.version ??
+              (known?.version ?? 0) + 1;
             if (typeof version === "number") this.seenVersions.set(id, version);
             const rawValue = (payload.new as { data?: unknown })?.data ?? null;
             const decoded = rawValue == null ? null : decodeRow(rawValue);
-            if (decoded != null) {
-              writeCache(id, decoded, currentUserIdSync() || "anonymous");
-            } else {
-              clearCache(id, currentUserIdSync() || "anonymous");
+            if (decoded == null && payload.eventType !== "DELETE") {
+              // Too big to be sent along: fetch it.
+              this.seenVersions.delete(id);
+              void this.catchUp();
+              return;
             }
-            // Fan out to every callback registered for this row id.
-            const cbs = this.muxCallbacks.get(id);
-            if (cbs) {
-              for (const cb of cbs) cb(decoded, id);
+            if (decoded != null) {
+              this.remember(id, decoded);
+              this.fromElsewhere(id, version, decoded);
+            } else {
+              for (const cb of this.muxCallbacks.get(id) ?? []) cb(null, id);
             }
             // Fan out to wildcard (subscribeToStation) callbacks.
             if (this.muxWildcardCallbacks.size > 0) {
@@ -805,16 +843,9 @@ class CloudStorageService {
    */
   getCached<T = Json>(key: string, stationId?: string): T | null {
     const ownerId = currentUserIdSync();
-    const logicalKey = stationId ? `${key}__${stationId}` : key;
-    const ck = `${ownerId || "anonymous"}::${logicalKey}`;
+    const ck = scopedCacheKey(key, ownerId || "anonymous", stationId);
     // 1. In-memory cache (instant).
     const mem = this.memoryCache.get(ck);
-    // Online reads are authoritative: never serve a potentially stale
-    // in-memory value while the network is available. Cached values are
-    // reserved for genuine offline operation; this prevents old values from
-    // another device appearing as current/“imaginary” data.
-    const browserOnline =
-      typeof navigator === "undefined" ? true : navigator.onLine !== false;
     if (mem) {
       return mem.value as T;
     }
@@ -863,7 +894,28 @@ class CloudStorageService {
     // value this device saw (when it has one) instead of waiting forever.
     // Writes still go through optimistic-concurrency checks, so serving a
     // cached read cannot silently overwrite newer cloud data.
-    const request = withRetry(
+    const writing = this.writing.get(versionKey(key, stationId));
+    const request = (
+      writing
+        ? Promise.race([writing, new Promise((r) => setTimeout(r, 4000))])
+        : Promise.resolve()
+    ).then(() => this.readSaved<T>(key, ownerId, stationId));
+    this.inflight.set(requestKey, request);
+    try {
+      return await request;
+    } finally {
+      if (this.inflight.get(requestKey) === request) {
+        this.inflight.delete(requestKey);
+      }
+    }
+  }
+
+  private async readSaved<T>(
+    key: string,
+    ownerId: string,
+    stationId?: string,
+  ): Promise<T | null> {
+    const saved = await withRetry(
       () =>
         withAttemptTimeout(
           this.getAuthoritative<T>(key, stationId),
@@ -887,14 +939,17 @@ class CloudStorageService {
       }
       throw err;
     });
-    this.inflight.set(requestKey, request);
-    try {
-      return await request;
-    } finally {
-      if (this.inflight.get(requestKey) === request) {
-        this.inflight.delete(requestKey);
-      }
-    }
+    // Edits made offline are not in the saved record yet.
+    const waiting = readQueue().find(
+      (op) =>
+        op.key === key && op.stationId === stationId && op.ownerId === ownerId,
+    );
+    if (!waiting) return saved;
+    if (waiting.op === "delete") return null;
+    const mine = waiting.value as T;
+    return saved == null
+      ? mine
+      : (joinEdits(key, waiting.base ?? null, saved, mine) as T);
   }
 
   private async getAuthoritative<T = Json>(
@@ -904,7 +959,6 @@ class CloudStorageService {
     const ownerId = await currentUserId();
     const cacheOwner = ownerId || "anonymous";
     const ck = scopedCacheKey(key, cacheOwner, stationId);
-    const logicalKey = stationId ? `${key}__${stationId}` : key;
     // Online reads are authoritative: only fall back to cache when genuinely offline.
     const browserOnline =
       typeof navigator === "undefined" ? true : navigator.onLine !== false;
@@ -929,12 +983,15 @@ class CloudStorageService {
           if (value != null) {
             // Record the version we just read so the next set() can do an
             // optimistic-concurrency check (prevents multi-device overwrites).
-            knownVersions.set(versionKey(key, stationId), {
-              version: (data.version as number) ?? 1,
-              updatedAt: data.updated_at as string | undefined,
-            });
+            inStep(
+              key,
+              stationId,
+              value,
+              (data.version as number) ?? 1,
+              data.updated_at as string | undefined,
+            );
             this.memoryCache.set(ck, { value, ts: Date.now() });
-            writeCache(logicalKey, value, ownerId, stationId);
+            writeCache(key, value, ownerId, stationId);
             // Auto-heal: if the stored row was a double-encoded string,
             // repersist as proper JSONB so future reads skip the parse.
             if (typeof data.data === "string") {
@@ -961,10 +1018,13 @@ class CloudStorageService {
         if (usData?.data != null) {
           const value = decodeRow<T>(usData.data);
           if (value != null) {
-            knownVersions.set(versionKey(key, stationId), {
-              version: (usData.version as number) ?? 1,
-              updatedAt: usData.updated_at as string | undefined,
-            });
+            inStep(
+              key,
+              stationId,
+              value,
+              (usData.version as number) ?? 1,
+              usData.updated_at as string | undefined,
+            );
             this.memoryCache.set(ck, { value, ts: Date.now() });
             writeCache(key, value, ownerId, stationId);
             if (typeof usData.data === "string")
@@ -984,10 +1044,13 @@ class CloudStorageService {
           if (legacy?.data != null) {
             const value = decodeRow<T>(legacy.data);
             if (value != null) {
-              knownVersions.set(versionKey(key, stationId), {
-                version: (legacy.version as number) ?? 1,
-                updatedAt: legacy.updated_at as string | undefined,
-              });
+              inStep(
+              key,
+              stationId,
+              value,
+              (legacy.version as number) ?? 1,
+              legacy.updated_at as string | undefined,
+            );
               this.memoryCache.set(ck, { value, ts: Date.now() });
               writeCache(key, value, ownerId, stationId);
               this.set(key, value, stationId).catch(() => {});
@@ -1050,12 +1113,17 @@ class CloudStorageService {
     key: string,
     value: T,
     stationId?: string,
-    options?: { throwOnFailure?: boolean },
+    options?: {
+      throwOnFailure?: boolean;
+      /** The caller shows this value itself. */
+      quiet?: boolean;
+    },
   ): Promise<void> {
+    if (!options?.quiet) this.tellScreens(key, stationId, value);
     const ownerId = await currentUserId();
-    const logicalKey = stationId ? `${key}__${stationId}` : key;
-    const ck = `${ownerId || "anonymous"}::${logicalKey}`;
-    writeCache(logicalKey, value, ownerId, stationId);
+    const logicalKey = versionKey(key, stationId);
+    const ck = scopedCacheKey(key, ownerId || "anonymous", stationId);
+    writeCache(key, value, ownerId, stationId);
     this.memoryCache.set(ck, { value, ts: Date.now() });
     // Record the write in this session's checkpoint so a disconnect right after
     // the edit resumes with the edited value rather than the pre-edit one.
@@ -1075,117 +1143,112 @@ class CloudStorageService {
       return;
     }
 
+    // One write at a time per record: two at once clashed with each other.
+    const vk = versionKey(key, stationId);
+    const turn = (this.lastTurn.get(vk) ?? 0) + 1;
+    this.lastTurn.set(vk, turn);
+    const before = this.writing.get(vk) ?? Promise.resolve();
+    const run = before.then(async () => {
+      // A newer value is waiting behind this one, and holds everything in it.
+      if (this.lastTurn.get(vk) !== turn && !options?.throwOnFailure) return;
+      await this.write(key, value, ownerId, stationId, turn, options);
+    });
+    const settled = run.catch(() => {});
+    this.writing.set(vk, settled);
+    void settled.then(() => {
+      if (this.writing.get(vk) !== settled) return;
+      this.writing.delete(vk);
+      this.deliverHeld(vk, rowId(key, ownerId, stationId));
+    });
+    await run;
+  }
+
+  /** Writes in progress, per record. */
+  private writing = new Map<string, Promise<void>>();
+  private lastTurn = new Map<string, number>();
+
+  private async write<T>(
+    key: string,
+    value: T,
+    ownerId: string,
+    stationId: string | undefined,
+    turn: number,
+    options?: { throwOnFailure?: boolean },
+  ): Promise<void> {
+    const vk = versionKey(key, stationId);
     const scopedId = rowId(key, ownerId, stationId);
     const writeStartedAt = Date.now();
-    const stored = storedForm(key, value);
-    const expected = knownVersions.get(versionKey(key, stationId));
-    const expectedVersion = expected?.version ?? null;
-
+    let next = value;
+    // -1 never matches: a record this device has not read yet must come back
+    // as a clash and be joined. Sending nothing replaced it without a check.
+    const behind = this.behind.get(vk);
+    const late = behind !== undefined && behind.turn < turn;
+    let expected = late ? -1 : (knownVersions.get(vk)?.version ?? -1);
+    const base = (late ? behind.base : baseValues.get(vk)) ?? null;
+    // Nothing new. Two devices used to answer each other's saves for ever.
+    if (!late && base != null && expected > 0) {
+      const raw = JSON.stringify(value);
+      if (raw === base || sameValue(JSON.parse(raw), JSON.parse(base))) {
+        this.dequeueKey(key, stationId, ownerId, writeStartedAt);
+        return;
+      }
+    }
     try {
       const client = getSupabaseClient();
-      // Try the versioned conditional upsert (optimistic concurrency).
-      const { data: rpcData, error: rpcError } = await withRetry(
-        async () =>
-          client.rpc("upsert_app_kv_versioned", {
-            p_id: scopedId,
-            p_owner_id: ownerId,
-            p_station_id: stationId ?? null,
-            p_collection: COLLECTION,
-            p_data: stored as unknown as Json,
-            p_expected_version: expectedVersion,
-          }),
-        { maxAttempts: 4, baseDelayMs: 400, maxDelayMs: 8000 },
-      );
-      if (rpcError) {
-        // Never silently downgrade to last-writer-wins. A missing/broken
-        // concurrency RPC is a sync safety failure; queue the write instead
-        // of risking another device's newer data being overwritten.
-        throw rpcError;
-      } else if (rpcData && (rpcData as { ok?: boolean }).ok === false) {
-        // CONFLICT: a newer revision exists on another device. Merge our edit
-        // into the remote value and retry once with the remote's version.
-        const remote = (
-          rpcData as {
-            data: unknown;
-            version: number;
-          }
-        ).data;
-        const remoteVersion = (rpcData as { version: number }).version;
-        const remoteValue = decodeRow<T>(remote);
-        // Every app_kv set() writes the COMPLETE logical value for its key.
-        // For full-snapshot keys, union/deep-merge is unsafe: deletions are
-        // represented by absence, so merging would resurrect deleted rows.
-        // Resolve the conflict with the local complete snapshot and let the
-        // database version remain the single ordering mechanism.
-        const merged = isFullSnapshotKey(key)
-          ? value
-          : (mergeValues(remoteValue, value) as T);
-        const mergedStored = storedForm(key, merged);
-        // Retry with the remote's version as the new expectation.
-        const { data: retryData, error: retryError } = await withRetry(
+      for (let attempt = 0; ; attempt++) {
+        const { data, error } = await withRetry(
           async () =>
             client.rpc("upsert_app_kv_versioned", {
               p_id: scopedId,
               p_owner_id: ownerId,
               p_station_id: stationId ?? null,
               p_collection: COLLECTION,
-              p_data: mergedStored as unknown as Json,
-              p_expected_version: remoteVersion,
+              p_data: storedForm(key, next) as unknown as Json,
+              p_expected_version: expected,
             }),
           { maxAttempts: 4, baseDelayMs: 400, maxDelayMs: 8000 },
         );
-        if (retryError) throw retryError;
-        // Record the new version from the retry response so future writes are
-        // consistent; update cache + memory to the merged result.
-        const retryVersion = (retryData as { version?: number })?.version;
-        if (typeof retryVersion === "number") {
-          knownVersions.set(versionKey(key, stationId), {
-            version: retryVersion,
-          });
+        // Never fall back to an unchecked write: it could replace newer data.
+        if (error) throw error;
+        const answer = (data ?? {}) as {
+          ok?: boolean;
+          data?: unknown;
+          version?: number;
+        };
+        if (answer.ok !== false) {
+          if (typeof answer.version === "number")
+            inStep(key, stationId, next, answer.version);
+          break;
         }
-        writeCache(logicalKey, merged, ownerId, stationId);
-        this.memoryCache.set(ck, { value: merged, ts: Date.now() });
-      } else {
-        // Write applied. Record the new version for the next write.
-        const newVersion = (rpcData as { version?: number })?.version;
-        if (typeof newVersion === "number") {
-          knownVersions.set(versionKey(key, stationId), {
-            version: newVersion,
-          });
-        } else {
-          // Fallback: re-read the version to stay consistent.
-          const { data: cur } = await client
-            .from("app_kv")
-            .select("version, updated_at")
-            .eq("id", scopedId)
-            .maybeSingle();
-          if (cur) {
-            knownVersions.set(versionKey(key, stationId), {
-              version: (cur.version as number) ?? 1,
-              updatedAt: cur.updated_at as string | undefined,
-            });
-          }
+        if (attempt >= 4) throw new Error("This record keeps changing.");
+        const remote = decodeRow<T>(answer.data);
+        if (remote != null)
+          next = joinEdits(key, base, remote, value) as T;
+        expected = Number(answer.version) || -1;
+      }
+      if (next !== value) {
+        writeCache(key, next, ownerId, stationId);
+        this.memoryCache.set(scopedCacheKey(key, ownerId, stationId), {
+          value: next,
+          ts: Date.now(),
+        });
+        // An edit made while this was being saved is joined when it is saved.
+        if (!this.show(key, stationId, next)) {
+          // No screen took the joined value, so they still hold ours.
+          knownVersions.set(vk, { version: -1 });
+          baseValues.set(vk, JSON.stringify(value));
         }
       }
-      // Success — remove any previously-queued op for this key (it's now live).
-      // Remove only queued writes that existed before this online write.
-      // A newer offline edit created while the request was in flight must
-      // remain queued and must never be accidentally discarded.
+      if (late) this.behind.delete(vk);
+      // Remove only waiting writes from before this one; a newer offline edit
+      // made meanwhile must stay in the queue.
       this.dequeueKey(key, stationId, ownerId, writeStartedAt);
     } catch (err) {
-      // Cloud write failed (network down / RLS / session expired). Queue the
-      // write so it is retried automatically when connectivity is restored.
-      // The value is already in the local cache so reads keep working.
       console.warn(
         `[CloudStorage] set failed for "${key}", queued for offline retry:`,
         err,
       );
-      enqueueSet(
-        key,
-        value as unknown as Json,
-        ownerId || "anonymous",
-        stationId,
-      );
+      enqueueSet(key, next as unknown as Json, ownerId, stationId);
       if (options?.throwOnFailure) {
         throw err instanceof Error ? err : new Error("Cloud write failed.");
       }
@@ -1235,10 +1298,13 @@ class CloudStorageService {
       if (data?.data != null) {
         const value = decodeRow<T>(data.data);
         if (value != null) {
-          knownVersions.set(versionKey(key, stationId), {
-            version: (data.version as number) ?? 1,
-            updatedAt: data.updated_at as string | undefined,
-          });
+          inStep(
+              key,
+              stationId,
+              value,
+              (data.version as number) ?? 1,
+              data.updated_at as string | undefined,
+            );
           const ck = scopedCacheKey(key, ownerId, stationId);
           this.memoryCache.set(ck, { value, ts: Date.now() });
           writeCache(key, value, ownerId, stationId);
@@ -1449,14 +1515,18 @@ class CloudStorageService {
               const expectedVersion =
                 remoteRow?.version != null ? Number(remoteRow.version) : null;
               if (remoteRow?.data != null) {
-                replayValue = mergeValues(
-                  decodeRow<Json>(remoteRow.data),
-                  op.value as Json,
-                );
+                const remote = decodeRow<Json>(remoteRow.data);
+                if (remote != null)
+                  replayValue = joinEdits(
+                    op.key,
+                    op.base ?? null,
+                    remote,
+                    op.value,
+                  ) as Json;
               }
 
               const stored = storedForm(op.key, replayValue);
-              const { error: rpcError } = await client.rpc(
+              const { data: answer, error: rpcError } = await client.rpc(
                 "upsert_app_kv_versioned",
                 {
                   p_id: scopedId,
@@ -1472,6 +1542,15 @@ class CloudStorageService {
                 // remote state. Keep the operation queued for a future retry.
                 throw rpcError;
               }
+              const result = (answer ?? {}) as {
+                ok?: boolean;
+                version?: number;
+              };
+              // Someone saved in between: read it again, or theirs is lost.
+              if (result.ok === false) throw new Error("Saved elsewhere.");
+              if (typeof result.version === "number")
+                inStep(op.key, op.stationId, replayValue, result.version);
+              this.show(op.key, op.stationId, replayValue);
             } else {
               const { error } = await client
                 .from("app_kv")
@@ -1738,12 +1817,13 @@ class CloudStorageService {
   subscribe<T = Json>(
     key: string,
     stationId: string | undefined,
-    callback: (value: T | null) => void,
+    /** Return false when unsaved typing keeps the screen from taking it. */
+    callback: (value: T | null) => unknown,
   ): () => void {
     const here = `${key}|${stationId ?? ""}`;
     const cbs = this.openScreens.get(here) ?? new Set();
     this.openScreens.set(here, cbs);
-    const own = callback as (value: unknown) => void;
+    const own = callback as (value: unknown) => unknown;
     cbs.add(own);
     const stop = this.subscribeRemote(key, stationId, callback);
     return () => {
@@ -1753,27 +1833,86 @@ class CloudStorageService {
     };
   }
 
-  private openScreens = new Map<string, Set<(value: unknown) => void>>();
+  private openScreens = new Map<string, Set<(value: unknown) => unknown>>();
 
   /**
-   * Save a value and show it on every screen that is open here. `set` alone
-   * tells other devices, but a screen of this page kept its old copy and could
-   * write it back over the new one.
+   * Records where a screen with unsaved typing refused a newer value. Its next
+   * save starts from the older one, and must be joined, not written over it.
    */
+  private behind = new Map<string, { base: string; turn: number }>();
+
+  /** Hand a value to every open screen. False when one could not take it. */
+  private show(key: string, stationId: string | undefined, value: unknown) {
+    const screens = this.openScreens.get(`${key}|${stationId ?? ""}`);
+    if (!screens?.size) return false;
+    const vk = versionKey(key, stationId);
+    const base = baseValues.get(vk);
+    let all = true;
+    for (const cb of [...screens]) if (cb(value) === false) all = false;
+    if (!all && base !== undefined && !this.behind.has(vk))
+      this.behind.set(vk, { base, turn: this.lastTurn.get(vk) ?? 0 });
+    return all;
+  }
+
+  /** What each record was last shown as, so equal saves go round only once. */
+  private told = new Map<string, string>();
+
+  /**
+   * Every screen that is open here sees a save at once, whichever screen made
+   * it. Before, only other devices were told.
+   */
+  private tellScreens(
+    key: string,
+    stationId: string | undefined,
+    value: unknown,
+  ): void {
+    const here = `${key}|${stationId ?? ""}`;
+    if (!this.openScreens.has(here)) return;
+    const raw = JSON.stringify(value);
+    if (this.told.get(here) === raw) return;
+    this.told.set(here, raw);
+    queueMicrotask(() => {
+      // A later save has already been shown.
+      if (this.told.get(here) === raw) this.show(key, stationId, value);
+    });
+  }
+
+  /** A saved record changed on another device. */
+  private fromElsewhere(id: string, version: number, value: unknown): void {
+    const { key, stationId } = parseRowId(id, currentUserIdSync() || "");
+    const vk = versionKey(key, stationId);
+    // Our own save is on its way: wait, to know which version is ours.
+    if (this.writing.has(vk)) {
+      this.held.set(vk, { version, value });
+      return;
+    }
+    if (version <= (knownVersions.get(vk)?.version ?? 0)) return;
+    if (!this.openScreens.has(`${key}|${stationId ?? ""}`)) return;
+    this.told.set(`${key}|${stationId ?? ""}`, JSON.stringify(value));
+    this.show(key, stationId, value);
+    inStep(key, stationId, value, version);
+  }
+
+  private held = new Map<string, { version: number; value: unknown }>();
+  private deliverHeld(vk: string, id: string): void {
+    const waiting = this.held.get(vk);
+    this.held.delete(vk);
+    if (waiting) this.fromElsewhere(id, waiting.version, waiting.value);
+  }
+
+  /** Save. Kept for callers that wrote this before `set` told the screens. */
   async setAndShow<T = Json>(
     key: string,
     value: T,
     stationId?: string,
   ): Promise<void> {
     await this.set(key, value, stationId);
-    for (const cb of this.openScreens.get(`${key}|${stationId ?? ""}`) ?? [])
-      cb(value);
   }
 
   private subscribeRemote<T = Json>(
     key: string,
     stationId: string | undefined,
-    callback: (value: T | null) => void,
+    callback: (value: T | null) => unknown,
   ): () => void {
     // EGRESS-SAVER: when the user has disabled Realtime (Data Manager →
     // Storage & Egress), open NO channels. Cross-device sync falls back to
@@ -1795,13 +1934,15 @@ class CloudStorageService {
 
       const cb = (newData: T | null) => {
         if (!active) return;
-        if (newData != null) {
-          writeCache(key, newData, cacheOwner, stationId);
-          this.memoryCache.set(ck, { value: newData, ts: Date.now() });
-        } else {
-          clearCache(key, cacheOwner, stationId);
-        }
-        callback(newData);
+        // Changes arrive through `fromElsewhere`; this is a deleted record.
+        if (newData != null) return;
+        clearCache(key, cacheOwner, stationId);
+        this.memoryCache.delete(ck);
+        const vk = versionKey(key, stationId);
+        if (this.writing.has(vk)) return;
+        knownVersions.delete(vk);
+        baseValues.delete(vk);
+        callback(null);
       };
 
       // Use the shared owner channel (1 channel for ALL per-key

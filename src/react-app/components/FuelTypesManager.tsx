@@ -559,7 +559,8 @@ export default function FuelTypesManager() {
         FUEL_TYPES_CLOUD_KEY,
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (localModifiedRef.current) return false;
+          if (!val) return;
           setFuelTypes(normalizeCustomFuelTypes(val));
         },
       ),

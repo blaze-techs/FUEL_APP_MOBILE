@@ -283,7 +283,8 @@ export default function ProjectsTime() {
       CLOUD_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setProjects(normalizeProjects(val));
       },
     );
@@ -291,7 +292,8 @@ export default function ProjectsTime() {
       CLOUD_TIMES_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setTimeEntries(normalizeTimes(val));
       },
     );

@@ -401,7 +401,8 @@ export default function PointOfSale() {
       "pos_transactions",
       stationId,
       (val) => {
-        if (!val || !Array.isArray(val) || localModifiedRef.current) return;
+        if (localModifiedRef.current) return false;
+        if (!Array.isArray(val)) return;
         setTransactions(val);
         setFiscalCounter((prev) => Math.max(prev, nextFiscalNumber(val)));
       },

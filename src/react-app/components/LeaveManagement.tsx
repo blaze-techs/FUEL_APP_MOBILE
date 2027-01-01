@@ -253,7 +253,8 @@ export default function LeaveManagement() {
       CLOUD_LEAVE_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setRequests(normalizeRequests(val));
       },
     );
@@ -261,7 +262,8 @@ export default function LeaveManagement() {
       CLOUD_TYPES_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setTypes(normalizeTypes(val));
       },
     );

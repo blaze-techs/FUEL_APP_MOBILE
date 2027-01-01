@@ -153,7 +153,6 @@ export default function PaywallControlSection({ logAudit }: Props) {
   // Cloud-first hydration + real-time sync so a paywall edit made on one
   // founder device reflects instantly on every other founder device.
   // Echo-guarded: skip the remote push when THIS device just saved it.
-  const skipRemoteContentRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     cloudStorageService
@@ -173,10 +172,6 @@ export default function PaywallControlSection({ logAudit }: Props) {
       PAYWALL_CONTENT_CLOUD_KEY,
       undefined,
       (next) => {
-        if (skipRemoteContentRef.current) {
-          skipRemoteContentRef.current = false;
-          return;
-        }
         if (next && typeof next === "object" && next.title) {
           setContent({ ...DEFAULT_CONTENT, ...next });
         }
@@ -197,7 +192,6 @@ export default function PaywallControlSection({ logAudit }: Props) {
   }, [regionalPrices]);
 
   const updateContent = (k: keyof PaywallContent, v: any) => {
-    skipRemoteContentRef.current = true; // echo guard: skip the realtime echo
     setContent((p) => {
       const n = { ...p, [k]: v };
       saveContent(n);
@@ -207,7 +201,6 @@ export default function PaywallControlSection({ logAudit }: Props) {
   };
 
   const toggleContent = (k: keyof PaywallContent) => {
-    skipRemoteContentRef.current = true; // echo guard: skip the realtime echo
     setContent((p) => {
       const n = { ...p, [k]: !p[k] };
       saveContent(n);
@@ -217,7 +210,6 @@ export default function PaywallControlSection({ logAudit }: Props) {
   };
 
   const handleSave = () => {
-    skipRemoteContentRef.current = true; // echo guard: skip the realtime echo
     saveContent(content);
     saveTiers(tiers);
     saveCoupons(coupons);

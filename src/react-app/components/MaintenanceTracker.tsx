@@ -226,7 +226,7 @@ export default function MaintenanceTracker() {
         "maintenance_records",
         stationId,
         (val) => {
-          if (!val || localModifiedRef.current) return;
+          if (!val) return;
           setRecords(normalizeMaintenanceRecords(val));
         },
       ),

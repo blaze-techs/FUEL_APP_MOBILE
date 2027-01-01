@@ -348,7 +348,8 @@ export default function CallCenter() {
       CLOUD_CALLS_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setCalls(normalizeCalls(val));
       },
     );
@@ -356,7 +357,8 @@ export default function CallCenter() {
       CLOUD_QUEUES_KEY,
       stationId,
       (val) => {
-        if (!localModifiedRef.current && Array.isArray(val))
+        if (localModifiedRef.current) return false;
+        if (Array.isArray(val))
           setQueues(normalizeQueues(val));
       },
     );
