@@ -21,6 +21,7 @@
  *    correct in the visitor's timezone-agnostic station clock.
  */
 
+import { todayLocalISO } from "@/react-app/lib/dates";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link } from "react-router";
 import {
@@ -429,6 +430,15 @@ export default function MiniSite() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
       {/* ── Hero ─────────────────────────────────────────────────────────── */}
+      {doc.notice &&
+        (!doc.noticeUntil || doc.noticeUntil >= todayLocalISO()) && (
+          <p
+            role="status"
+            className="bg-amber-400 px-4 py-2 text-center text-sm font-semibold text-gray-950"
+          >
+            {doc.notice}
+          </p>
+        )}
       <header className={`relative ${preset.hero} text-white`}>
         {doc.heroImageUrl && (
           <img

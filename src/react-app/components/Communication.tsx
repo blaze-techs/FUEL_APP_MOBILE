@@ -22,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CallCenter from "@/react-app/components/CallCenter";
 import CustomerComplaintsLog from "@/react-app/components/CustomerComplaintsLog";
+import MiniSiteLink from "@/react-app/components/MiniSiteLink";
 import SubTabBar from "@/react-app/components/SubTabBar";
 import {
   Ask,
@@ -195,6 +196,8 @@ export default function Communication() {
       call?: string;
       /** Names of everyone to write to. */
       people?: string[];
+      /** A text to send; the person chooses to whom. */
+      text?: string;
       prefill?: {
         customer?: string;
         phone?: string;
@@ -208,6 +211,10 @@ export default function Communication() {
       setView("calls");
     }
     if (p.people?.length) setNames(p.people);
+    if (p.text) {
+      setView("messages");
+      setDraft({ channel: "sms", to: [], subject: "", text: String(p.text) });
+    }
     if (p.prefill?.customer || p.prefill?.phone) {
       const f = p.prefill;
       setView("messages");
@@ -1481,6 +1488,7 @@ function Compose({
           onChange={(e) => setD({ ...d, text: e.target.value })}
         />
       </Field>
+      <MiniSiteLink variant="inline" />
       {/\{\w+\}/.test(d.text) && reach[0] && (
         <p className="rounded-lg bg-gray-50 p-3 text-sm dark:bg-gray-900">
           <span className="font-semibold">{reach[0].name} gets:</span>{" "}

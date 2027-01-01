@@ -227,6 +227,10 @@ export interface MiniSiteConfig {
   allowIndexing: boolean;
   /** Free-text footer note. */
   footerNote: string;
+  /** News at the top of the page, such as "Diesel back at 2 pm". */
+  notice: string;
+  /** Last day that the notice shows, YYYY-MM-DD; empty shows it always. */
+  noticeUntil: string;
   analytics: MiniSiteAnalytics;
   updatedAt: number;
   createdAt: number;
@@ -299,6 +303,8 @@ export const DEFAULT_MINI_SITE_CONFIG: MiniSiteConfig = {
   showPricesInHero: true,
   allowIndexing: true,
   footerNote: "",
+  notice: "",
+  noticeUntil: "",
   analytics: {
     views: 0,
     countries: [],
@@ -449,6 +455,8 @@ export interface PublishedMiniSite {
   showPricesInHero: boolean;
   allowIndexing: boolean;
   footerNote?: string;
+  notice?: string;
+  noticeUntil?: string;
   prices: PublishedMiniSitePrice[];
   team: Array<{ name: string; role: string; bio?: string; photoUrl?: string }>;
   testimonials: Array<{
@@ -570,6 +578,8 @@ export function normalizeMiniSiteConfig(
     showPricesInHero: d.showPricesInHero !== false,
     allowIndexing: d.allowIndexing !== false,
     footerNote: str(d.footerNote),
+    notice: str(d.notice).slice(0, 200),
+    noticeUntil: str(d.noticeUntil),
     analytics: {
       views: Math.max(0, Math.round(num(anaRaw.views))),
       countries: Array.isArray(anaRaw.countries)
@@ -844,6 +854,8 @@ export function buildPublishedMiniSite(
     showPricesInHero: cfg.showPricesInHero,
     allowIndexing: cfg.allowIndexing,
     footerNote: cfg.footerNote || undefined,
+    notice: cfg.notice || undefined,
+    noticeUntil: cfg.noticeUntil || undefined,
     prices,
     team,
     testimonials,

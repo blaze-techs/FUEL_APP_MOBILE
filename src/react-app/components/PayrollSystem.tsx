@@ -92,6 +92,7 @@ import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { loadFounder2FA } from "@/react-app/lib/founder-auth";
 import { verifyCode } from "@/react-app/lib/totp";
 import { getSupabaseClient } from "@/supabase/client";
+import { lawDeductions } from "@/react-app/lib/kenya-payroll";
 import { getPayrollLabels } from "@/react-app/lib/payroll-localization";
 import { recordLinkWorkflows } from "@/react-app/lib/record-relationship-service";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
@@ -2469,7 +2470,7 @@ export default function PayrollSystem() {
     const nssf = Number.isFinite(employee.nssf) ? employee.nssf : 0;
     const advance = Number.isFinite(employee.advance) ? employee.advance : 0;
     const earningsRows: { label: string; amt: number }[] = [
-      { label: "Basic Allowances", amt: basic },
+      { label: "Basic Salary", amt: basic },
     ];
     // Station-defined earnings/allowance rows (add/remove in the payroll
     // table; percent-mode entries resolve against the basic salary).
@@ -2507,9 +2508,12 @@ export default function PayrollSystem() {
         ? employee.netPay
         : gross - totalDeductions;
 
+    const orgName =
+      settings.organizationName || currentStation?.name || "Payroll";
+
     // ── Real security material ───────────────────────────────────────────
     const securityInput: PayslipSecurityInput = {
-      organizationName: settings.organizationName || "ORGANIZATION",
+      organizationName: orgName,
       employeeId: employee.employeeId || "NA",
       employeeName: employee.fullName || "—",
       period,
@@ -2583,26 +2587,31 @@ export default function PayrollSystem() {
       }
     }
     if (!logoDrawn) {
-      // Fallback shield badge (navy disc + red cross) when the station has
-      // no uploaded logo.
+      // No logo: the initials of the business.
       doc.setFillColor(20, 30, 50);
-      doc.setDrawColor(255, 255, 255);
-      doc.setLineWidth(1.2);
-      doc.ellipse(badgeX, badgeY, 8, 9, "FD");
-      doc.setFillColor(178, 34, 34);
-      doc.rect(badgeX - 1.6, badgeY - 4, 3.2, 8, "F");
-      doc.rect(badgeX - 4.5, badgeY - 1.6, 9, 3.2, "F");
+      doc.circle(badgeX, badgeY, 9, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        orgName
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase(),
+        badgeX,
+        badgeY + 1.8,
+        { align: "center" },
+      );
     }
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(13);
     doc.setTextColor(20, 30, 50);
-    doc.text(
-      (settings.organizationName || "ORGANIZATION").toUpperCase(),
-      pageW / 2,
-      headerY - 2,
-      { align: "center" },
-    );
+    doc.text(orgName.toUpperCase(), pageW / 2, headerY - 2, {
+      align: "center",
+    });
     doc.setFontSize(9);
     doc.setTextColor(30, 90, 180); // blue
     doc.text("EXECUTIVE OFFICIAL PAY SLIP", pageW / 2, headerY + 5, {
@@ -2632,7 +2641,7 @@ export default function PayrollSystem() {
     }
     doc.setFontSize(5);
     doc.setTextColor(60, 60, 60);
-    doc.text("SCAN TO VERIFY", qrX + qrSize / 2, qrY + qrSize + 3, {
+    doc.text("SCAN TO VERIFY", qrX + qrSize / 2, qrY + qrSize + 2, {
       align: "center",
     });
     doc.setTextColor(0, 0, 0);
@@ -2734,6 +2743,36 @@ export default function PayrollSystem() {
     doc.setTextColor(0, 0, 0);
     y += 7;
 
+    // ── What the employer adds, and the year so far ──────────────────────
+    const before = payslipRecordsRef.current.filter(
+      (x) =>
+        x.employeeId === (employee.employeeId || String(employee.id || "")) &&
+        x.year === periodYear &&
+        x.month < periodMonth,
+    );
+    const soFar = (pick: (x: PayslipRecord) => number) =>
+      before.reduce((n, x) => n + (pick(x) || 0), 0);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.5);
+    doc.setTextColor(60, 60, 60);
+    if (isKenya) {
+      const adds = lawDeductions(gross).employer;
+      doc.text(
+        `Employer pays on top: NSSF ${money(adds.nssf)}, housing levy ${money(adds.housingLevy)}`,
+        L,
+        y - 2,
+      );
+      y += 3.5;
+    }
+    if (before.length) {
+      doc.text(
+        `${periodYear} so far: gross ${money(soFar((x) => x.grossPay) + gross)}, nett ${money(soFar((x) => x.netPay) + nett)}`,
+        L,
+        y - 2,
+      );
+      y += 3.5;
+    }
+
     // ── NETT PAY pill ───────────────────────────────────────────────────
     doc.setDrawColor(178, 34, 34);
     doc.setLineWidth(0.4);
@@ -2764,12 +2803,8 @@ export default function PayrollSystem() {
     const sigLineY = sigTextY + 3; // underline rule
     const sigCaptionY = sigTextY + 6.5; // caption below the rule
 
-    // Scripted signatures (left = employee, right = authorizing officer).
-    doc.setFont("courier", "italic");
-    doc.setFontSize(11);
-    doc.setTextColor(40, 40, 40);
-    doc.text(employee.fullName || "Employee", L + 6, sigTextY);
-    doc.text(officerName, R - 4, sigTextY, { align: "right" });
+    // Both lines stay empty: people sign by hand. Their names used to be
+    // written there, which looked as if they had signed already.
     doc.setDrawColor(60, 60, 60);
     doc.setLineWidth(0.3);
     doc.line(L + 3, sigLineY, L + 38, sigLineY);
@@ -2781,7 +2816,9 @@ export default function PayrollSystem() {
     // Officer's role caption (manager / hr / accountant / payroll manager).
     doc.setFontSize(5.5);
     doc.setTextColor(90, 90, 90);
-    doc.text(`(${officerTitle})`, R - 3, sigCaptionY + 3, { align: "right" });
+    doc.text(`${officerName}, ${officerTitle}`, R - 3, sigCaptionY + 3, {
+      align: "right",
+    });
     doc.setTextColor(0, 0, 0);
 
     // VERIFIED seal sits BELOW the authorizing-officer signature block,
