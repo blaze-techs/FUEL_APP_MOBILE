@@ -43,9 +43,7 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
       "livetransaction",
       "mpesa",
       "terminal",
-      "pumpmapping",
       "fueltypes",
-      "price-finder",
     ],
   },
   {
@@ -105,7 +103,9 @@ export const NAVIGATION_MODULE_TO_WORKSPACE = Object.fromEntries(
 export const NAVIGATION_LEGACY_ALIASES: Record<string, string> = {
   shifts: "team",
   quality: "regional",
-  priceboard: "price-finder",
+  priceboard: "fueltypes",
+  pumpmapping: "fueltypes",
+  "price-finder": "fueltypes",
   "sales-invoices": "invoice",
   "integrations-settings": "integration",
   products: "inventory",

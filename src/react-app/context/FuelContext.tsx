@@ -797,14 +797,6 @@ const initialState: FuelState = {
       order: 20,
       visible: true,
     },
-    {
-      id: "pumpmapping",
-      label: "Pump Mapping V1",
-      originalLabel: "Pump Mapping V1",
-      description: "AI-powered pump ledger parsing & extraction",
-      order: 21,
-      visible: true,
-    },
     // ─── ADMINISTRATIVE TABS (Occasionally Used) ───
     {
       id: "communication",
@@ -890,15 +882,6 @@ const initialState: FuelState = {
       description:
         "The site's brain — auto-reorder, auto-sync, auto-refresh, activity log",
       order: 31,
-      visible: true,
-    },
-    {
-      id: "price-finder",
-      label: "Fuel Price Finder",
-      originalLabel: "Fuel Price Finder",
-      description:
-        "GPS-based nearby fuel price locator & auto fuel price comparison",
-      order: 32,
       visible: true,
     },
     {
@@ -1001,6 +984,8 @@ export const DEPRECATED_TOP_LEVEL_TAB_IDS = new Set([
   "sales-invoices", // merged into Invoice
   "debt", // merged into Credit Management
   "integrations-settings", // merged into Integration Hub
+  "pumpmapping", // removed
+  "price-finder", // removed
 ]);
 
 /**
@@ -2939,7 +2924,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       }
       // Record the change in the shared price-history trail so Rate History
       // (and the whole Fuel Type Manager matrix) sees changes from EVERY
-      // source — Price Board, Price Scheduler, Dashboard, Fuel Price Finder.
+      // source — Price Board, Price Scheduler, Dashboard.
       // Deduped inside recordPriceChange so double-callers don't double-log.
       if (oldPrice !== null && oldPrice !== price) {
         void recordPriceChange({

@@ -1324,7 +1324,7 @@ export default function Dashboard() {
               })}
             </div>
           )}
-          {/* Fuel price interlinks — jump to the editor/price-board/finder so a
+          {/* Fuel price interlinks — jump to the editor or price board so a
               price change here is reflected everywhere, and vice-versa. */}
           <div className="flex flex-wrap gap-1.5 mt-2">
             <button
@@ -1352,13 +1352,6 @@ export default function Dashboard() {
               title="Open Price Board"
             >
               Price Board
-            </button>
-            <button
-              onClick={() => navigateToTab("price-finder")}
-              className="text-[9px] px-2 py-1 rounded-lg bg-teal-100 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 hover:bg-teal-200"
-              title="Find nearby market fuel prices"
-            >
-              Find Prices
             </button>
           </div>
           <div className="flex items-center justify-between mt-3">

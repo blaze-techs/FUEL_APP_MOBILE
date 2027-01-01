@@ -110,7 +110,8 @@ export function salesFormat(draft: ShiftDraft, r: ShiftResult): string {
   ].join("\n");
 }
 
-const nozzleTitle = (n: NozzleResult) => {
+/** What a nozzle is called in the Pump Reading Format. */
+export const nozzleTitle = (n: Pick<NozzleResult, "no" | "fuel" | "name">) => {
   const name = (n.name || "").trim();
   if (!name || /^(no\.?\s*)?\d+$/i.test(name))
     return `Pump ${n.no} ${title(n.fuel)}`;

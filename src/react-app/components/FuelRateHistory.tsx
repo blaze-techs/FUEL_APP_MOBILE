@@ -87,7 +87,7 @@ export default function FuelRateHistory() {
       {byFuel.length === 0 ? (
         <p className="text-xs text-gray-500">
           No price changes recorded yet — changes from Fuel Type Manager, Price
-          Board, Price Scheduler, Dashboard or Fuel Price Finder appear here.
+          Board, Price Scheduler or Dashboard appear here.
         </p>
       ) : (
         <div className="space-y-3">

@@ -85,6 +85,21 @@ export async function archiveShopSales(
   }
 }
 
+/** Take a deleted till sale out of the shop sales kept for good. */
+export async function removeShopSale(
+  txn: unknown,
+  stationId?: string,
+): Promise<void> {
+  const line = shopLineOf(txn);
+  if (!line || Number.isNaN(timeOf(line.at).getTime())) return;
+  const key = PREFIX + monthOf(line.at);
+  const saved = await cloudStorageService.get<ShopMonth>(key, stationId);
+  const id = String((txn as { id: unknown }).id);
+  if (!saved || !(id in saved)) return;
+  const { [id]: _gone, ...rest } = saved;
+  await cloudStorageService.set(key, rest, stationId);
+}
+
 /** Months from `from` to `to`, both YYYY-MM-DD, as YYYY-MM. */
 export function monthsBetween(from: string, to: string): string[] {
   const out: string[] = [];

@@ -203,11 +203,6 @@ export const TAB_SEO: Record<string, TabSeo> = {
     title: "Audit Trail",
     description: "Cloud-synced audit log of every action across your station.",
   },
-  pumpmapping: {
-    title: "Pump Mapping",
-    description:
-      "Map physical pumps to digital records with document extraction and export.",
-  },
   communication: {
     title: "Communication",
     description: "Contacts, bulk SMS/email messaging, and message templates.",
@@ -244,11 +239,6 @@ export const TAB_SEO: Record<string, TabSeo> = {
     title: "Automation Engine",
     description:
       "Automate reorders, stock recording, and workflows with the automation engine.",
-  },
-  "price-finder": {
-    title: "Fuel Price Finder",
-    description:
-      "Hyper-local fuel price lookup by GPS with EPRA reference prices for Kenya.",
   },
   settings: {
     title: "General Settings",

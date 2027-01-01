@@ -39,7 +39,6 @@ import * as route36 from "../src/server/vercel-api/hls-proxy.js";
 import * as route37 from "../src/server/vercel-api/movies.js";
 import * as route38 from "../src/server/vercel-api/quenq-embed/[[...path]].js";
 import * as route39 from "../src/server/vercel-api/game-embed/[[...path]].js";
-import * as route40 from "../src/server/vercel-api/pump-mapping/[action].js";
 import * as route41 from "../src/server/vercel-api/domain/verify.js";
 import * as route42 from "../src/server/vercel-api/payhero/stkpush.js";
 import * as route43 from "../src/server/vercel-api/customer-portal.js";
@@ -306,12 +305,6 @@ const routes: RouteDef[] = [
     params: [{ name: "path", kind: "optionalCatchAll" }],
     module: route39,
     name: "game-embed/[[...path]].ts",
-  },
-  {
-    pattern: new RegExp("^/api/pump-mapping/([^/]+)/?$"),
-    params: [{ name: "action", kind: "single" }],
-    module: route40,
-    name: "pump-mapping/[action].ts",
   },
   {
     pattern: new RegExp("^/api/domain/verify/?$"),

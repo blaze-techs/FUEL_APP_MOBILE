@@ -666,6 +666,36 @@ export function useLoyalty(stationId: string) {
     [customers, config, stationId],
   );
 
+  /** Take back the points of a till sale that was deleted. */
+  const reverseSalePoints = useCallback(
+    (saleId: string): number => {
+      const earned = transactions.find(
+        (t) => t.type === "earn" && t.saleId === saleId,
+      );
+      if (!earned) return 0;
+      setTransactions((prev) => prev.filter((t) => t.id !== earned.id));
+      setCustomers((prev) =>
+        prev.map((c) => {
+          if (c.id !== earned.customerId) return c;
+          const points = Math.max(0, c.points - earned.points);
+          return {
+            ...c,
+            points,
+            lifetimePoints: Math.max(0, c.lifetimePoints - earned.points),
+            totalSpent: Math.max(0, c.totalSpent - (earned.amount || 0)),
+            totalVisits: Math.max(0, c.totalVisits - 1),
+            tier: config?.autoUpgradeTier
+              ? getTierFromPoints(points, config.tierThresholds)
+              : c.tier,
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+      );
+      return earned.points;
+    },
+    [transactions, config],
+  );
+
   const redeemPoints = useCallback(
     (
       customerId: string,
@@ -864,6 +894,7 @@ export function useLoyalty(stationId: string) {
 
     // Points operations
     earnPoints,
+    reverseSalePoints,
     redeemPoints,
     adjustPoints,
 

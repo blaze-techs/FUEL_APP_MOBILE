@@ -1031,11 +1031,11 @@ export default function News() {
                   <button
                     onClick={() => {
                       setSelectedItem(null);
-                      switchToTab("price-finder");
+                      switchToTab("fueltypes");
                     }}
                     className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors"
                   >
-                    <DollarSign size={16} /> View Live Fuel Prices
+                    <DollarSign size={16} /> View Fuel Prices
                   </button>
                 )}
                 <div className="flex gap-2">

@@ -101,8 +101,6 @@ export const ALL_TAB_IDS: string[] = [
   "automation",
   "documents",
   "integration",
-  "price-finder",
-  "pumpmapping",
   "regional",
   "terminal",
 ];

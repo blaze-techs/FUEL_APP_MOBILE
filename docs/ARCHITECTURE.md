@@ -37,7 +37,6 @@ host tab.
 | `reports` | `ReportsCenter.tsx` | overall / daybook / losscontrol / bankledger / cashflow / stationpnl / profit-loss / expenses / vat-return / daily-sales / kra-summary | `daybook_entries` (`daybook`), `bank_ledger_accounts`, `bank_ledger_entries`, derived from POS + compact blob |
 | `analytics` | `AdvancedAnalytics.tsx` | single | `sales_enhanced`, `inventory`, `pumps` DB tables (read) + compact blob |
 | `audit` | `AuditTrail.tsx` | single | `audit_log` |
-| `pumpmapping` | `PumpMappingV1.tsx` | single | `pump_mapping_*` |
 | `communication` | `Communication.tsx` | contacts / messages / templates / settings | `comm_contacts`, `comm_messages`, `comm_templates`, `comm_integration_config` |
 | `documents` | `DocumentCenter.tsx` | documents / converter | `user_documents` (table), Storage `fuelpro-files/documents/`, `converter_jobs` |
 | `data` | `DataManager.tsx` | overview / backup / clear / seed / storage & egress | `erp_export_state`, `app_kv` introspection, `fuelpro_realtime_enabled` flag (localStorage flag mirrors the guard) |
@@ -46,7 +45,6 @@ host tab.
 | `news` | `News.tsx` | articles / channels / tv / radio | `news_bookmarks`, `news_read`, `live_feed_favorites`, `live_feed_history`, `live_feed_analytics`, `live_feed_reminders`, `live_feed_subtitle_lang` |
 | `terminal` | `TerminalSessions.tsx` | single (opens/closes sessions) | DB `terminal_sessions` (table), `shift_handovers`, `gift_vouchers`, `discount_approvals` |
 | `automation` | `AutomationPanel.tsx` | settings / reorders / log | `automation_config_*`, `automation_reorder_log` |
-| `price-finder` | `FuelPriceLocator.tsx` | finder / tracker | `fuel_price_locator_cache`, DB `fuel_prices` |
 | `settings` | `GeneralSettings.tsx` | general / module-behavior / api / deployment | general_settings_v1 (cloud), `prefs.defaultTab`, `prefs.rememberLastTab` |
 | `documents` (legacy page) | `Documents.tsx` | — | not rendered in Home; kept for reference |
 
@@ -66,7 +64,7 @@ feature allowed to write it; every other feature MUST read through the same
 
 | Data item | Owner (writer) | Readers |
 | -- | -- | -- |
-| Fuel types + pump counts (`fuel_types_config`) | `FuelTypesManager` (`persist()`) | Dashboard, POS, SalesTracking, PriceBoard, FuelPriceLocator, FuelTracker, Invoice, SupplierManagement, FuelOffloading, AdvancedAnalytics, CustomerLoyalty, useStationFuelTypes |
+| Fuel types + pump counts (`fuel_types_config`) | `FuelTypesManager` (`persist()`) | Dashboard, POS, SalesTracking, PriceBoard, FuelTracker, Invoice, SupplierManagement, FuelOffloading, AdvancedAnalytics, CustomerLoyalty, useStationFuelTypes |
 | Fuel prices (compact blob pmsPrice/agoPrice) | `SetupWizard` + `DeliveryTracker` + `FuelContext.syncPriceToFuelTypes` | all of the above via `useStationFuelTypes.getPriceFor` |
 | POS sales (`pos_transactions`) | `PointOfSale.processPayment` | FuelMixReport, AbcInventoryAnalysis, AdvancedAnalytics, SalesTracking (read for prices?), Dashboard, CustomerPurchaseHistory, StationPnlSummary, CombinedStationsView |
 | Tank readings (`tank_readings` = `tankMonitor`) | `TankMonitor` + `TankTelemetry` | TheftAnomalyDetector, AutoReplenishment, EvaporationDriftDetector, ThresholdAlertRules, TamperAlarmLog, TankWaterTrace |

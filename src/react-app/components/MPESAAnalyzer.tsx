@@ -253,9 +253,12 @@ export default function MPESAAnalyzer() {
   // `restoredOnceRef` makes the expensive work one-shot while still picking up
   // transactions that arrive shortly after mount (the initial load may resolve
   // before the first realtime frame).
+  // Only when switched on: off, the analyzer always opens empty.
+  const [restore, setRestore] = useState(false);
+  const restoredRef = useRef<InflowRecord[] | null>(null);
   const restoredOnceRef = useRef(false);
   useEffect(() => {
-    if (!user || sharedTxns.length === 0) return;
+    if (!restore || !user || sharedTxns.length === 0) return;
     if (restoredOnceRef.current) return;
     // Only restore if there's no in-progress extraction (avoid clobbering).
     if (inflowData.length > 0) return;
@@ -291,19 +294,43 @@ export default function MPESAAnalyzer() {
         time: m.time,
         isOnline: false,
       }));
-      setInflowData([...restored, ...rederived]);
+      const rows = [...restored, ...rederived];
+      restoredRef.current = rows;
+      setInflowData(rows);
       setStats(st);
       addProgress(
         `Restored ${restored.length} transactions from cloud (previous session).`,
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, stationId, sharedTxns]);
+  }, [restore, user, stationId, sharedTxns]);
 
   // A station switch is a different data set — allow one restore for it.
   useEffect(() => {
     restoredOnceRef.current = false;
   }, [user, stationId]);
+
+  const savedCount = useMemo(
+    () =>
+      sharedTxns.filter(
+        (t) => t.origin === "statement" && !isUnrecordedRow(t.receipt),
+      ).length,
+    [sharedTxns],
+  );
+  const toggleRestore = () => {
+    const on = !restore;
+    setRestore(on);
+    restoredOnceRef.current = false;
+    // Off takes only the restored rows away, never a statement read just now.
+    if (!on && restoredRef.current && inflowData === restoredRef.current) {
+      setInflowData([]);
+      setRangeFiltered(null);
+      setRangeFilterBalance(null);
+      setStats(null);
+      setProgress([]);
+    }
+    if (!on) restoredRef.current = null;
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1095,6 +1122,39 @@ export default function MPESAAnalyzer() {
           are saved to a shared cloud store and appear in the Live Transaction
           feed. Real-time STK Push transactions appear below in the shared feed.
         </p>
+      </div>
+
+      {/* Restore the last session, off by default */}
+      <div className="flex items-center gap-3 px-4 py-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={restore}
+          aria-labelledby="restore-label"
+          onClick={toggleRestore}
+          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${restore ? "bg-green-600" : "bg-gray-300 dark:bg-gray-600"}`}
+        >
+          <span
+            className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white transition-transform ${restore ? "translate-x-5" : ""}`}
+          />
+        </button>
+        <div>
+          <p
+            id="restore-label"
+            className="text-sm font-medium text-gray-900 dark:text-white"
+          >
+            Restore transactions from cloud (previous session)
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {savedCount === 0
+              ? "No saved statement transactions yet."
+              : !restore
+                ? `Off. ${savedCount.toLocaleString()} saved transactions are not shown.`
+                : inflowData.length > 0 && inflowData !== restoredRef.current
+                  ? "On. The statement you are working on stays on screen."
+                  : `On. ${savedCount.toLocaleString()} saved transactions are shown below.`}
+          </p>
+        </div>
       </div>
 
       {/* Saved-to-shared indicator */}
