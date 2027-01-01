@@ -1,3 +1,5 @@
+import { statementDebt } from "@/react-app/lib/delivery-ledger";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 import React, {
   createContext,
   useContext,
@@ -1771,8 +1773,14 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
     stations.forEach((s) => {
       const d = s.data || {};
       // Merge sales history
-      if (d.salesHistory)
-        Object.assign(combinedData.salesHistory, d.salesHistory);
+      // Each station has its own 30 December: under one key they replaced each
+      // other. Revenue and litres were never added up at all.
+      for (const [key, entry] of Object.entries(d.salesHistory || {})) {
+        combinedData.salesHistory[`${key}@${s.id}`] = entry;
+        const sold = shiftTotals(entry);
+        combinedData.totalRevenue += sold.amount;
+        combinedData.totalFuelSold += sold.litres;
+      }
       if (d.clients) Object.assign(combinedData.clients, d.clients);
       if (d.invoices) Object.assign(combinedData.invoices, d.invoices);
       if (d.expenses) combinedData.expenses.push(...d.expenses);
@@ -1781,12 +1789,11 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
         if (d.deliveryData.entries)
           combinedData.deliveryData.entries.push(...d.deliveryData.entries);
         if (d.deliveryData.totals) {
-          combinedData.deliveryData.totals.balanceDue +=
-            d.deliveryData.totals.balanceDue || 0;
           combinedData.deliveryData.totals.totalSupplied +=
             d.deliveryData.totals.totalSupplied || 0;
         }
       }
+      combinedData.deliveryData.totals.balanceDue += statementDebt(d);
       if (d.mpesaTransactions)
         combinedData.mpesaTransactions.push(...d.mpesaTransactions);
       combinedData.pmsTankOpening += d.pmsTankOpening || 0;

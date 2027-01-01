@@ -1,18 +1,19 @@
+/* What every nozzle and every attendant sold in a period, from the saved
+ * shifts. It used to show the readings of the one shift that was open. */
+import { Download, Fuel, Users } from "lucide-react";
 import { useMemo } from "react";
-import { Fuel, Users, Download, Clock, TrendingUp } from "lucide-react";
-import { useStations } from "@/react-app/context/StationContext";
-import { useFuel } from "@/react-app/context/FuelContext";
-import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
-import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import PeriodPicker from "@/react-app/components/PeriodPicker";
 import { getFuelLabel } from "@/react-app/config/pricing";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useReportPeriod } from "@/react-app/hooks/useReportPeriod";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
-import { formatNumber } from "@/react-app/utils/formatUtils";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { nozzleSales, soldShifts } from "@/react-app/lib/fuel-sales";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
 interface ShiftEntry {
-  id?: string;
-  employeeId?: string;
   employeeName?: string;
   name?: string;
   date?: string;
@@ -22,268 +23,222 @@ interface ShiftEntry {
   checkOut?: string;
   status?: string;
   hoursWorked?: number;
+  shiftType?: string;
 }
 
-interface EmployeeEntry {
-  id?: string;
-  name?: string;
-  role?: string;
-  status?: string;
+const minutes = (t?: string): number | null => {
+  if (!t) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(t);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? null : d.getHours() * 60 + d.getMinutes();
+};
+
+/** Hours worked; a shift that ends after midnight counts through. */
+function hours(s: ShiftEntry): number {
+  if (typeof s.hoursWorked === "number") return s.hoursWorked;
+  const from = minutes(s.checkIn) ?? minutes(s.startTime);
+  const to = minutes(s.checkOut) ?? minutes(s.endTime);
+  if (from === null || to === null) return 0;
+  return ((to - from + 1440) % 1440) / 60;
 }
 
-/**
- * NozzleAnalysis — nozzle-wise + attendant-wise sales analysis
- * (Codelab FMS "Nozzle wise / Dispensing unit wise Sales" +
- * "Salesman wise Day Book"). All figures derive from the user's real
- * pump readings (fuelPumpsByType) and saved shift records — nothing
- * fabricated.
- */
 export default function NozzleAnalysis() {
   const { state } = useFuel();
   const { currentStation } = useStations();
-  const fuelTypeApi = useStationFuelTypes();
-  const stationId = currentStation?.id;
-  const currencySymbol = useMemo(
-    () =>
-      resolveCurrencySymbol(
-        state.companyData?.currency,
-        currentStation?.currency,
-      ),
-    [state.companyData?.currency, currentStation?.currency],
+  const currency = resolveCurrencySymbol(
+    state.companyData?.currency,
+    currentStation?.currency,
   );
-
-  const { data: shifts } = useCloudKV<ShiftEntry[]>(
+  const { period, from, to, setPeriod } = useReportPeriod();
+  const { data: rota } = useCloudKV<ShiftEntry[]>(
     "shift_data",
-    stationId,
-    [],
-  );
-  const { data: employees } = useCloudKV<EmployeeEntry[]>(
-    "shift_employees",
-    stationId,
+    currentStation?.id,
     [],
   );
 
-  // Nozzle-wise (per-pump) analysis. When a saved shift has no stored amount
-  // (salesKsh missing/0), value the dispensed litres at the station's current
-  // configured price so the nozzle report is never blank on amounts.
-  const pumpRows = useMemo(() => {
-    const pumps = state.fuelPumpsByType || {};
-    const rows: {
-      id: string;
-      label: string;
-      pumpId: string;
-      salesL: number;
-      salesAmount: number;
-      opening: number;
-      closing: number;
-    }[] = [];
-    let totalL = 0;
-    for (const [type, list] of Object.entries(pumps)) {
-      (list as any[]).forEach((p: any) => {
-        const salesL = p?.salesL ?? (p?.closingL ?? 0) - (p?.openingL ?? 0);
-        const stored = Number(p?.salesKsh ?? 0);
-        const price = fuelTypeApi.getPriceFor(getFuelLabel(type)) ?? 0;
-        rows.push({
-          id: `${type}-${p?.id ?? Math.random()}`,
-          label: getFuelLabel(type),
-          pumpId: p?.id ?? "—",
-          salesL,
-          salesAmount: stored > 0 ? stored : salesL * price,
-          opening: p?.openingL ?? 0,
-          closing: p?.closingL ?? 0,
-        });
-        totalL += salesL;
-      });
-    }
-    return { rows, totalL };
-  }, [state.fuelPumpsByType, fuelTypeApi]);
+  const nozzles = useMemo(
+    () => nozzleSales(state.salesHistory, from, to),
+    [state.salesHistory, from, to],
+  );
+  const litres = nozzles.reduce((s, n) => s + n.litres, 0);
 
-  // Attendant (salesman) day book — shifts with employee names + hours.
-  const attendantRows = useMemo(() => {
-    const empMap = new Map<string, EmployeeEntry>();
-    for (const e of employees) if (e.id) empMap.set(e.id, e);
-    const byShift = (shifts || []).filter(Boolean) as ShiftEntry[];
-    const agg = new Map<
+  const attendants = useMemo(() => {
+    const sold = new Map(
+      soldShifts(state.salesHistory, from, to).map((s) => [
+        `${s.date}_${s.shift}`,
+        s.amount,
+      ]),
+    );
+    const by = new Map<
       string,
-      { name: string; shifts: number; hours: number; lastDate: string }
+      {
+        name: string;
+        shifts: number;
+        hours: number;
+        last: string;
+        sales: number;
+      }
     >();
-    for (const s of byShift) {
-      const name =
-        s.employeeName ||
-        s.name ||
-        (s.employeeId && empMap.get(s.employeeId)?.name) ||
-        "Unassigned";
-      const rec = agg.get(name) || { name, shifts: 0, hours: 0, lastDate: "" };
-      rec.shifts += 1;
-      rec.hours += s.hoursWorked ?? hoursBetween(s.checkIn, s.checkOut) ?? 0;
-      if (s.date && (!rec.lastDate || s.date > rec.lastDate))
-        rec.lastDate = s.date;
-      agg.set(name, rec);
+    for (const s of Array.isArray(rota) ? rota : []) {
+      if (!s?.date || s.date < from || s.date > to || s.status === "absent")
+        continue;
+      const name = s.employeeName || s.name || "Unassigned";
+      const row = by.get(name) || {
+        name,
+        shifts: 0,
+        hours: 0,
+        last: "",
+        sales: 0,
+      };
+      const night =
+        s.shiftType === "night" || (minutes(s.startTime) ?? 0) >= 17 * 60;
+      row.shifts += 1;
+      row.hours += hours(s);
+      row.sales += sold.get(`${s.date}_${night ? "Night" : "Day"}`) || 0;
+      if (s.date > row.last) row.last = s.date;
+      by.set(name, row);
     }
-    return [...agg.values()].sort((a, b) => b.shifts - a.shifts);
-  }, [shifts, employees]);
+    return [...by.values()].sort((a, b) => b.shifts - a.shifts);
+  }, [rota, state.salesHistory, from, to]);
 
-  const exportCsv = () => {
-    downloadCsv(`nozzle-attendant-analysis-${todayLocalISO()}.csv`, [
-      ["--- NOZZLE-WISE SALES ---"],
-      ["Fuel", "Pump", "Opening (L)", "Closing (L)", "Dispensed (L)", "Amount"],
-      ...pumpRows.rows.map((r) => [
-        r.label,
-        r.pumpId,
-        r.opening,
-        r.closing,
-        r.salesL,
-        r.salesAmount,
-      ]),
-      [],
-      ["--- ATTENDANT DAY BOOK ---"],
-      ["Attendant", "Shifts", "Hours", "Last Shift Date"],
-      ...attendantRows.map((a) => [
-        a.name,
-        a.shifts,
-        a.hours.toFixed(2),
-        a.lastDate,
-      ]),
-    ]);
-  };
+  const head = "px-3 py-2 text-left text-xs uppercase";
+  const cell = "px-3 py-2";
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="w-5 h-5 text-amber-500" />
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white">
-            Nozzle & Attendant Analysis
-          </h3>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-lg font-bold">Nozzle & Attendant</h3>
+        <div className="flex gap-2">
+          <PeriodPicker value={period} onChange={setPeriod} />
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={!nozzles.length && !attendants.length}
+            onClick={() =>
+              downloadCsv(`nozzles-attendants-${from}-${to}.csv`, [
+                ["Nozzle", "Fuel", "Litres", "Amount", "Shifts"],
+                ...nozzles.map((n) => [
+                  n.name,
+                  getFuelLabel(n.fuel),
+                  n.litres,
+                  n.amount,
+                  n.shifts,
+                ]),
+                [],
+                ["Attendant", "Shifts", "Hours", "Station sales", "Last shift"],
+                ...attendants.map((a) => [
+                  a.name,
+                  a.shifts,
+                  a.hours.toFixed(2),
+                  a.sales.toFixed(2),
+                  a.last,
+                ]),
+              ])
+            }
+          >
+            <Download size={16} /> CSV
+          </button>
         </div>
-        <button
-          onClick={exportCsv}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-700 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-200"
-        >
-          <Download className="w-3.5 h-3.5" /> Export CSV
-        </button>
       </div>
 
-      {/* Nozzle-wise */}
-      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-        <h4 className="px-4 py-3 text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-700 flex items-center gap-2">
-          <Fuel className="w-4 h-4 text-amber-500" /> Nozzle-wise Sales (current
-          readings)
+      <section className="card">
+        <h4 className="mb-3 flex items-center gap-2 font-semibold">
+          <Fuel size={16} className="text-amber-500" /> Nozzles
         </h4>
-        {pumpRows.rows.length === 0 ? (
-          <p className="p-5 text-sm text-gray-500 dark:text-gray-400">
-            No pump readings yet — add a pump in Sales Tracking.
+        {nozzles.length === 0 ? (
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            No meter readings are saved for this period.
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs uppercase text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
-                  <th className="px-4 py-2">Fuel</th>
-                  <th className="px-4 py-2">Pump</th>
-                  <th className="px-4 py-2 text-right">Dispensed (L)</th>
-                  <th className="px-4 py-2 text-right">Amount</th>
-                  <th className="px-4 py-2 text-right">Share</th>
-                  <th className="px-4 py-2 w-40">Distribution</th>
+              <thead className="border-b border-gray-200 dark:border-gray-700">
+                <tr>
+                  <th className={head}>Nozzle</th>
+                  <th className={`${head} text-right`}>Litres</th>
+                  <th className={`${head} text-right`}>Amount</th>
+                  <th className={`${head} text-right`}>Share</th>
+                  <th className={`${head} text-right`}>Shifts</th>
                 </tr>
               </thead>
-              <tbody>
-                {pumpRows.rows.map((r) => {
-                  const share =
-                    pumpRows.totalL > 0
-                      ? (r.salesL / pumpRows.totalL) * 100
-                      : 0;
-                  return (
-                    <tr
-                      key={r.id}
-                      className="border-b border-gray-100 dark:border-gray-700/50"
-                    >
-                      <td className="px-4 py-2 font-medium text-gray-900 dark:text-white">
-                        {r.label}
-                      </td>
-                      <td className="px-4 py-2 text-gray-600 dark:text-gray-300">
-                        {r.pumpId}
-                      </td>
-                      <td className="px-4 py-2 text-right">
-                        {formatNumber(r.salesL, 1)} L
-                      </td>
-                      <td className="px-4 py-2 text-right">
-                        {currencySymbol} {formatNumber(r.salesAmount, 2)}
-                      </td>
-                      <td className="px-4 py-2 text-right text-gray-600 dark:text-gray-300">
-                        {share.toFixed(1)}%
-                      </td>
-                      <td className="px-4 py-2">
-                        <div className="h-2 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-amber-500"
-                            style={{ width: `${Math.min(100, share)}%` }}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Attendant day book */}
-      <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-        <h4 className="px-4 py-3 text-sm font-semibold text-gray-900 dark:text-white border-b border-gray-200 dark:border-gray-700 flex items-center gap-2">
-          <Users className="w-4 h-4 text-amber-500" /> Attendant Day Book
-        </h4>
-        {attendantRows.length === 0 ? (
-          <p className="p-5 text-sm text-gray-500 dark:text-gray-400">
-            No shifts recorded yet — schedule a shift in Team Manager → Shifts.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs uppercase text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
-                  <th className="px-4 py-2">Attendant</th>
-                  <th className="px-4 py-2 text-right">Shifts</th>
-                  <th className="px-4 py-2 text-right">Hours</th>
-                  <th className="px-4 py-2">Last Shift</th>
-                </tr>
-              </thead>
-              <tbody>
-                {attendantRows.map((a) => (
+              <tbody className="tabular-nums">
+                {nozzles.map((n) => (
                   <tr
-                    key={a.name}
+                    key={n.id}
                     className="border-b border-gray-100 dark:border-gray-700/50"
                   >
-                    <td className="px-4 py-2 font-medium text-gray-900 dark:text-white">
-                      {a.name}
-                    </td>
-                    <td className="px-4 py-2 text-right">{a.shifts}</td>
-                    <td className="px-4 py-2 text-right text-gray-600 dark:text-gray-300">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" />
-                        {a.hours.toFixed(1)}
+                    <td className={cell}>
+                      <span className="font-medium">{n.name}</span>{" "}
+                      <span className="text-gray-600 dark:text-gray-300">
+                        {getFuelLabel(n.fuel)}
                       </span>
                     </td>
-                    <td className="px-4 py-2 text-gray-600 dark:text-gray-300">
-                      {a.lastDate || "—"}
+                    <td className={`${cell} text-right`}>
+                      {formatNumber(n.litres, 2)}
                     </td>
+                    <td className={`${cell} text-right`}>
+                      {currency} {formatNumber(n.amount, 2)}
+                    </td>
+                    <td className={`${cell} text-right`}>
+                      {litres ? ((n.litres / litres) * 100).toFixed(1) : "0.0"}%
+                    </td>
+                    <td className={`${cell} text-right`}>{n.shifts}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </div>
+      </section>
+
+      <section className="card">
+        <h4 className="mb-1 flex items-center gap-2 font-semibold">
+          <Users size={16} className="text-amber-500" /> Attendants
+        </h4>
+        <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">
+          Station sales is what the whole station sold in the shifts they
+          worked.
+        </p>
+        {attendants.length === 0 ? (
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Nobody is on the rota for this period. Add shifts in Team Manager,
+            Shifts.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b border-gray-200 dark:border-gray-700">
+                <tr>
+                  <th className={head}>Attendant</th>
+                  <th className={`${head} text-right`}>Shifts</th>
+                  <th className={`${head} text-right`}>Hours</th>
+                  <th className={`${head} text-right`}>Station sales</th>
+                  <th className={head}>Last shift</th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {attendants.map((a) => (
+                  <tr
+                    key={a.name}
+                    className="border-b border-gray-100 dark:border-gray-700/50"
+                  >
+                    <td className={`${cell} font-medium`}>{a.name}</td>
+                    <td className={`${cell} text-right`}>{a.shifts}</td>
+                    <td className={`${cell} text-right`}>
+                      {formatNumber(a.hours, 1)}
+                    </td>
+                    <td className={`${cell} text-right`}>
+                      {currency} {formatNumber(a.sales, 2)}
+                    </td>
+                    <td className={cell}>{a.last}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
-}
-
-function hoursBetween(a?: string, b?: string): number | null {
-  if (!a || !b) return null;
-  const t1 = new Date(a).getTime();
-  const t2 = new Date(b).getTime();
-  if (!Number.isFinite(t1) || !Number.isFinite(t2) || t2 < t1) return null;
-  return (t2 - t1) / 3600000;
 }

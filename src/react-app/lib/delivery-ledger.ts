@@ -65,3 +65,44 @@ export function isDeliverySale(row: {
     ].includes(reg) && Number(row.amount) > 0
   );
 }
+
+const sameName = (a: string, b: string) =>
+  a.trim().replace(/\s+/g, " ").toLowerCase() ===
+  b.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Every customer's statement, worked out again. The open sheet is newer than
+ * its saved copy. */
+export function statementSheets(data: {
+  clients?: Record<string, any>;
+  deliveredTo?: string;
+  deliveryData?: { rows?: any[] };
+}): { name: string; sheet: DeliveryData }[] {
+  const out: { name: string; rows: any[] }[] = [];
+  for (const [key, c] of Object.entries(data.clients || {}))
+    if (Array.isArray(c?.rows))
+      out.push({ name: c.deliveredTo || key, rows: c.rows });
+  const open = data.deliveredTo;
+  if (open && data.deliveryData?.rows?.length) {
+    const rows = data.deliveryData.rows;
+    const at = out.findIndex((s) => sameName(s.name, open));
+    if (at >= 0) out[at] = { name: open, rows };
+    else out.push({ name: open, rows });
+  }
+  return out.map(({ name, rows }) => ({
+    name,
+    sheet: recalculateLedger({
+      columns: [],
+      rows,
+      totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
+    }),
+  }));
+}
+
+/** What all statement customers of a station owe together. */
+export const statementDebt = (
+  data: Parameters<typeof statementSheets>[0],
+): number =>
+  statementSheets(data).reduce(
+    (s, { sheet }) => s + Math.max(0, sheet.totals.balanceDue),
+    0,
+  );

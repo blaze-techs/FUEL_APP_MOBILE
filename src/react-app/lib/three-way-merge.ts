@@ -13,6 +13,8 @@ export interface MergeRules {
   together?: string[];
   /** Stop here and take one side, instead of mixing the parts. */
   whole?: (path: string[]) => boolean;
+  /** Figures that both sides only add to. */
+  added?: (path: string[]) => boolean;
 }
 
 /** Running totals: both changes count, so neither may replace the other. */
@@ -107,8 +109,9 @@ function merge(
   const name = path[path.length - 1] ?? "";
   if (typeof remote === "number" && typeof local === "number") {
     if (HIGHEST.has(name)) return Math.max(remote, local);
-    if (ADDED_UP.has(name) && typeof base === "number")
-      return Math.round((remote + local - base) * 1e6) / 1e6;
+    const from = typeof base === "number" ? base : 0;
+    if ((ADDED_UP.has(name) && typeof base === "number") || rules.added?.(path))
+      return Math.round((remote + local - from) * 1e6) / 1e6;
     return local;
   }
   if (rules.whole?.(path)) return local;
@@ -138,6 +141,15 @@ function merge(
         if (!(k in from)) set(k, remote[k]);
       } else if (!(k in remote)) {
         if (!(k in from) || !sameValue(local[k], from[k])) set(k, local[k]);
+      } else if (
+        path[0] === "invoices" &&
+        path.length === 1 &&
+        !(k in from) &&
+        !sameValue(remote[k], local[k])
+      ) {
+        // Two devices gave two invoices the same number: keep both.
+        set(k, remote[k]);
+        set(`${k}-B`, local[k]);
       } else set(k, merge(from[k], remote[k], local[k], rules, [...path, k]));
     }
     return out;
@@ -166,7 +178,10 @@ export function rulesFor(key: string): MergeRules {
   return {
     together: OPEN_SHIFT,
     // Readings, totals and checks of one shift belong together.
-    whole: (path) => path[0] === "salesHistory" && path.length >= 3,
+    whole: (path) =>
+      path[0] === "salesHistory" && path.length >= 3 && path[2] !== "posSales",
+    // Two tills selling in the same shift.
+    added: (path) => path[0] === "salesHistory" && path[2] === "posSales",
   };
 }
 

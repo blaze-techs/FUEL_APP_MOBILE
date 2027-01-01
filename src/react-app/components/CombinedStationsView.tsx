@@ -1,3 +1,5 @@
+import { statementDebt } from "@/react-app/lib/delivery-ledger";
+import { shiftTotals } from "@/react-app/lib/shift-totals";
 import { useStations } from "@/react-app/context/StationContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { formatNumber } from "@/react-app/utils/formatUtils";
@@ -115,9 +117,12 @@ export default function CombinedStationsView() {
             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
               {stationList.map((station) => {
                 const sData = station.data || {};
-                const sRevenue = sData.totalRevenue || 0;
-                const sFuel = sData.totalFuelSold || 0;
-                const sDebt = sData.deliveryData?.totals?.balanceDue || 0;
+                const sold = Object.values(sData.salesHistory || {}).map((x) =>
+                  shiftTotals(x),
+                );
+                const sRevenue = sold.reduce((s, x) => s + x.amount, 0);
+                const sFuel = sold.reduce((s, x) => s + x.litres, 0);
+                const sDebt = statementDebt(sData);
                 const sClients = Object.keys(sData.clients || {}).length;
 
                 return (

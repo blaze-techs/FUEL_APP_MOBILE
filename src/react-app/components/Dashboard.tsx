@@ -86,6 +86,7 @@ import {
 } from "@/react-app/lib/fuel-cost";
 import { isSpentExpense } from "@/react-app/lib/record-fields";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
 import { useShopSales } from "@/react-app/hooks/useShopSales";
 import { sumShopSales } from "@/react-app/lib/shop-sales";
 import BackupStatus from "@/react-app/components/BackupStatus";
@@ -509,12 +510,13 @@ export default function Dashboard() {
     [state.salesHistory, today],
   );
   const shop = useShopSales(currentStation?.id, firstDay, today);
+  // Credit accounts and every fuel statement, not only the sheet that is open.
+  const { total: totalDebt } = useCustomerDebts();
   const {
     totalRevenue,
     shopTotals,
     netProfit,
     totalFuelSold,
-    totalDebt,
     totalExpenses,
     fuelCost,
     todaySales,
@@ -549,8 +551,6 @@ export default function Dashboard() {
     const shopTotals = sumShopSales(shop.sales);
     revenue += shopTotals.amount;
     profit = revenue - costs.cost - shopTotals.cost - expenses;
-    const debt = state.deliveryData.totals.balanceDue;
-
     // Get today's sales
     // Both shifts: `find` stopped at the first, dropping the other from "today".
     const tSales = Object.entries(state.salesHistory)
@@ -565,14 +565,12 @@ export default function Dashboard() {
       shopTotals,
       netProfit: profit,
       totalFuelSold: fuel,
-      totalDebt: debt,
       totalExpenses: expenses,
       fuelCost: costs,
       todaySales: tSales,
     };
   }, [
     state.salesHistory,
-    state.deliveryData.totals,
     state.offloadingRecords,
     fuelTypeApi.activeFuelTypes,
     trackedExpenses,
@@ -792,7 +790,14 @@ export default function Dashboard() {
         expenseMap[key] = (expenseMap[key] || 0) + (e.amount || 0);
       });
     });
-    const labels = Object.keys(expenseMap).slice(0, 6);
+    for (const e of trackedExpenses || [])
+      if (isSpentExpense(e)) {
+        const key = (e.category || "Other").replace(/_/g, " ");
+        expenseMap[key] = (expenseMap[key] || 0) + (Number(e.amount) || 0);
+      }
+    const labels = Object.keys(expenseMap)
+      .sort((a, b) => expenseMap[b] - expenseMap[a])
+      .slice(0, 6);
     const data = labels.map((l) => expenseMap[l]);
     if (labels.length === 0) {
       labels.push("No Data");
@@ -816,7 +821,7 @@ export default function Dashboard() {
         },
       ],
     };
-  }, [state.salesHistory, currencySymbol]);
+  }, [state.salesHistory, trackedExpenses, currencySymbol]);
 
   const isRoyalTheme =
     typeof document !== "undefined" &&

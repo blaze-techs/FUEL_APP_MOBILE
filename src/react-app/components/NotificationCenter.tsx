@@ -1,3 +1,4 @@
+import { todayLocalISO } from "@/react-app/lib/dates";
 /**
  * NotificationCenter.tsx
  * Aggregates real-time alerts from across the app:
@@ -10,6 +11,8 @@
  *
  * Displays in a bell-icon dropdown in the Header.
  */
+import { agingOf } from "@/react-app/lib/customer-ledger";
+import type { StatementTxn } from "@/react-app/lib/credit-statement";
 import { useState, useEffect, useRef, useMemo } from "react";
 import {
   Bell,
@@ -129,30 +132,23 @@ export default function NotificationCenter() {
             stationId,
           );
           if (Array.isArray(creditAccounts)) {
+            const entries =
+              (await cloudStorageService.get<StatementTxn[]>(
+                "credit_transactions",
+                stationId,
+              )) || [];
             for (const acc of creditAccounts) {
-              const balance = creditBalance(acc);
-              if (balance > 0) {
-                // Accounts carry payment terms in days, not a due date.
-                const since = parseRecordDate(
-                  acc.lastPayment || acc.createdDate,
-                ).getTime();
-                const dueDate = acc.dueDate
-                  ? parseRecordDate(acc.dueDate).getTime()
-                  : Number.isFinite(since)
-                    ? since + (Number(acc.paymentTerms) || 0) * 86400000
-                    : 0;
-                if (dueDate && dueDate < now) {
-                  items.push({
-                    id: `credit-${acc.id}`,
-                    type: "danger",
-                    category: "credit",
-                    title: `Overdue Credit: ${acc.customerName || acc.name}`,
-                    message: `Balance: ${balance.toLocaleString()} — was due ${new Date(dueDate).toLocaleDateString()}`,
-                    tabId: "credit",
-                    timestamp: dueDate,
-                  });
-                }
-              }
+              const age = agingOf(acc, entries, todayLocalISO());
+              if (age.overdue > 0)
+                items.push({
+                  id: `credit-${acc.id}`,
+                  type: "danger",
+                  category: "credit",
+                  title: `Overdue Credit: ${acc.customerName || acc.name}`,
+                  message: `${age.overdue.toLocaleString()} is overdue, the oldest part for ${age.oldestDays} days`,
+                  tabId: "credit",
+                  timestamp: now - age.oldestDays * 86400000,
+                });
             }
           }
         } catch {

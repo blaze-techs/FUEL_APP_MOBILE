@@ -1,114 +1,74 @@
-/* FuelMixReport — eVMI/sales-analytics fuel-mix view: aggregates POS
- * transaction items by fuel label and shows the volume vs value mix with
- * percentage bars. Computed from the shared `pos_transactions` cloud KV.
- */
+/* Fuel Mix: how much of each fuel was sold, in litres and in money, from the
+ * saved shifts (the same figures as the Monthly Report). */
 import { PieChart } from "lucide-react";
 import { useMemo } from "react";
-import { useStations } from "@/react-app/context/StationContext";
-import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import PeriodPicker from "@/react-app/components/PeriodPicker";
+import { getFuelLabel } from "@/react-app/config/pricing";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useReportPeriod } from "@/react-app/hooks/useReportPeriod";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-import { posItemLitres } from "@/react-app/lib/record-fields";
-
-interface PosItemLike {
-  fuelType?: string;
-  litres?: number;
-  name?: string;
-  desc?: string;
-  quantity?: number;
-  total?: number;
-  amount?: number;
-}
-
-interface PosTxnLike {
-  items?: PosItemLike[];
-}
-
-interface MixRow {
-  fuel: string;
-  litres: number;
-  value: number;
-  volumeShare: number;
-  valueShare: number;
-}
+import { fuelMix, soldShifts } from "@/react-app/lib/fuel-sales";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
 export default function FuelMixReport() {
-  const { currentStation } = useStations();
-  const stationId = currentStation?.id;
+  const { state } = useFuel();
   const currency = getCurrencySymbol();
-  const { data: txns } = useCloudKV<PosTxnLike[]>(
-    "pos_transactions",
-    stationId,
-    [],
+  const { period, from, to, setPeriod } = useReportPeriod();
+  const mix = useMemo(
+    () => fuelMix(soldShifts(state.salesHistory, from, to)),
+    [state.salesHistory, from, to],
   );
 
-  const rows = useMemo<MixRow[]>(() => {
-    const byFuel = new Map<string, { litres: number; value: number }>();
-    for (const t of txns || []) {
-      for (const item of t.items || []) {
-        // Fuel lines are sold as quantity 1 with the volume in `litres`; shop
-        // goods have none and are not part of the fuel mix.
-        const litres = posItemLitres(item);
-        if (litres <= 0) continue;
-        const fuel = item.fuelType || item.name || item.desc || "Fuel";
-        const value = item.total ?? item.amount ?? 0;
-        const acc = byFuel.get(fuel) || { litres: 0, value: 0 };
-        acc.litres += litres;
-        acc.value += value;
-        byFuel.set(fuel, acc);
-      }
-    }
-    const totalL = [...byFuel.values()].reduce((s, r) => s + r.litres, 0);
-    const totalV = [...byFuel.values()].reduce((s, r) => s + r.value, 0);
-    return [...byFuel.entries()]
-      .map(([fuel, { litres, value }]) => ({
-        fuel,
-        litres,
-        value,
-        volumeShare: totalL ? (litres / totalL) * 100 : 0,
-        valueShare: totalV ? (value / totalV) * 100 : 0,
-      }))
-      .sort((a, b) => b.value - a.value);
-  }, [txns]);
-
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-      <h3 className="font-semibold text-gray-900 dark:text-gray-900 dark:text-white flex items-center gap-2">
-        <PieChart size={16} /> Fuel Mix
-      </h3>
-      <p className="text-xs text-gray-500 mb-4">
-        Volume vs revenue mix across fuel types from POS history.
-      </p>
-      {rows.length === 0 ? (
-        <p className="text-sm text-gray-500">
-          No POS sales yet — the mix appears after the first fuel sale.
+    <section className="card space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-lg font-bold">
+            <PieChart size={18} /> Fuel Mix
+          </h3>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Litres and money per fuel, from the saved shifts.
+          </p>
+        </div>
+        <PeriodPicker value={period} onChange={setPeriod} />
+      </div>
+      {mix.rows.length === 0 ? (
+        <p className="rounded-lg bg-gray-50 p-4 text-sm dark:bg-gray-800">
+          No shifts are saved for this period.
         </p>
       ) : (
-        <div className="space-y-3">
-          {rows.map((r) => (
-            <div key={r.fuel}>
-              <div className="flex justify-between text-sm mb-1">
-                <span className="font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                  {r.fuel}
-                </span>
-                <span className="text-gray-500">
-                  {r.litres.toLocaleString()} L • {currency}
-                  {r.value.toLocaleString()}
-                </span>
-              </div>
-              <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
-                <div
-                  className="h-full bg-amber-500"
-                  style={{ width: `${Math.min(100, r.valueShare)}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                {r.volumeShare.toFixed(1)}% of volume •{" "}
-                {r.valueShare.toFixed(1)}% of revenue
-              </p>
-            </div>
-          ))}
-        </div>
+        <>
+          <ul className="space-y-4">
+            {mix.rows.map((r) => (
+              <li key={r.fuel}>
+                <div className="flex flex-wrap justify-between gap-x-4 text-sm">
+                  <span className="font-semibold">{getFuelLabel(r.fuel)}</span>
+                  <span className="tabular-nums">
+                    {formatNumber(r.litres, 2)} L, {currency}{" "}
+                    {formatNumber(r.amount, 2)}
+                  </span>
+                </div>
+                <div className="mt-1 h-2.5 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                  <div
+                    className="h-full rounded-full bg-amber-500"
+                    style={{ width: `${Math.min(100, r.amountShare)}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                  {r.litreShare.toFixed(1)}% of the litres,{" "}
+                  {r.amountShare.toFixed(1)}% of the money
+                  {r.litres > 0 &&
+                    `, ${currency} ${formatNumber(r.amount / r.litres, 2)} a litre on average`}
+                </p>
+              </li>
+            ))}
+          </ul>
+          <p className="border-t border-gray-200 pt-3 text-sm font-semibold tabular-nums dark:border-gray-700">
+            Total: {formatNumber(mix.litres, 2)} L, {currency}{" "}
+            {formatNumber(mix.amount, 2)}
+          </p>
+        </>
       )}
-    </div>
+    </section>
   );
 }

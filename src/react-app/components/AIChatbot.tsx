@@ -59,6 +59,9 @@ import {
   exportDebtExcel,
   exportDebtTXT,
 } from "@/react-app/utils/exportUtils";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { fuelMix, soldShifts } from "@/react-app/lib/fuel-sales";
 import { isDeliverySale } from "@/react-app/lib/delivery-ledger";
 
 // Declare Speech Recognition types
@@ -105,6 +108,7 @@ interface Message {
 
 export default function AIChatbot() {
   const { state } = useFuel();
+  const debts = useCustomerDebts();
   const { currentStation } = useStations();
   const stationId = currentStation?.id ?? null;
   // Unified fuel types so the AI assistant knows about ALL the station's
@@ -228,52 +232,56 @@ export default function AIChatbot() {
       },
     };
 
-    // TODAY'S SALES - Full pump details
-    const pmsTotal = state.pmsPumps.reduce(
-      (sum, p) => sum + (Number(p.salesKsh) || 0),
-      0,
+    // TODAY'S SALES: both saved shifts of today, or the one being filled in.
+    const today = todayLocalISO();
+    const saved = soldShifts(state.salesHistory, today, today);
+    const open = fuelMix(
+      saved.length
+        ? saved
+        : soldShifts({
+            [`${state.salesDate}_${state.shift}`]: {
+              fuelPumpsByType: state.fuelPumpsByType,
+              pmsPumps: state.pmsPumps,
+              agoPumps: state.agoPumps,
+            },
+          }),
     );
-    const agoTotal = state.agoPumps.reduce(
-      (sum, p) => sum + (Number(p.salesKsh) || 0),
-      0,
-    );
-    const pmsLitres = state.pmsPumps.reduce(
-      (sum, p) => sum + (Number(p.salesL) || 0),
-      0,
-    );
-    const agoLitres = state.agoPumps.reduce(
-      (sum, p) => sum + (Number(p.salesL) || 0),
-      0,
-    );
-    const totalExpenses = state.expenses.reduce(
-      (sum, e) => sum + (Number(e.amount) || 0),
-      0,
-    );
+    const sold = (fuel: string) => {
+      const row = open.rows.find((r) => r.fuel === fuel);
+      return { litres: row?.litres || 0, amount: row?.amount || 0 };
+    };
+    const till = saved.length
+      ? saved.reduce((s, x) => s + x.till, 0)
+      : state.tillPayment;
+    const totalExpenses = saved.length
+      ? saved.reduce((s, x) => s + x.expenses, 0)
+      : state.expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
     context.todaySales = {
-      date: state.salesDate,
-      shift: state.shift,
-      petrol: {
-        litres: pmsLitres,
-        amount: pmsTotal,
-        pumpCount: state.pmsPumps.length,
-        pumps: state.pmsPumps,
-      },
-      diesel: {
-        litres: agoLitres,
-        amount: agoTotal,
-        pumpCount: state.agoPumps.length,
-        pumps: state.agoPumps,
-      },
-      totalLitres: pmsLitres + agoLitres,
-      totalRevenue: pmsTotal + agoTotal,
-      tillPayment: state.tillPayment,
-      cashInHand: pmsTotal + agoTotal - totalExpenses - state.tillPayment,
+      date: saved.length ? today : state.salesDate,
+      shift: saved.length
+        ? saved.map((s) => s.shift).join(" and ")
+        : state.shift,
+      petrol: sold("petrol"),
+      diesel: sold("diesel"),
+      totalLitres: open.litres,
+      totalRevenue: open.amount,
+      tillPayment: till,
+      cashInHand: open.amount - totalExpenses - till,
       expenses: state.expenses,
       totalExpenses,
-      netIncome:
-        state.tillPayment +
-        (pmsTotal + agoTotal - totalExpenses - state.tillPayment),
+      netIncome: open.amount - totalExpenses,
+    };
+
+    context.customerDebts = {
+      total: debts.total,
+      overdue: debts.overdue,
+      customers: debts.debts.slice(0, 20).map((d) => ({
+        name: d.name,
+        owes: d.owed,
+        overdue: d.overdue,
+        unpaidInvoices: d.invoices,
+      })),
     };
 
     // DELIVERY TRACKER - All delivery data
@@ -505,7 +513,6 @@ export default function AIChatbot() {
     const currency = context.currency || getCurrencySymbol();
     const {
       todaySales,
-      deliveryTracker,
       invoices,
       tankLevels,
       payroll,
@@ -557,10 +564,15 @@ export default function AIChatbot() {
       lowerMsg.includes("outstanding") ||
       lowerMsg.includes("owe")
     ) {
-      if (!deliveryTracker || deliveryTracker.totalDebt === 0) {
-        return `**Debt Status**\n\nNo outstanding debts recorded.\n\nTo track customer debts:\n1. Go to **Fuel Statement Report** tab\n2. Add deliveries with customer names\n3. The system will auto-calculate balances\n\nYou can also use the **Debt Payment Reminders** sub-tab (Credit Management) to send payment reminders.`;
-      }
-      return `**Outstanding Debts Summary**\n\n• Total Balance Due: ${currency} ${deliveryTracker.totalDebt?.toLocaleString()}\n• Total Records: ${deliveryTracker.totalRecords}\n• Unique Customers: ${deliveryTracker.uniqueCustomers}\n• Delivered To: ${deliveryTracker.deliveredTo || "N/A"}\n\n💡 Tip: Use the **Debt Reminder** tab to generate payment reminder letters.`;
+      if (!debts.debts.length)
+        return `**Debt Status**\n\nNobody owes you money right now. Sales on account go in **Credit Management** or **Fuel Statement Report**.`;
+      return `**Who owes you money**\n\n${debts.debts
+        .slice(0, 10)
+        .map(
+          (d) =>
+            `• ${d.name}: ${currency} ${d.owed.toLocaleString()}${d.overdue ? ` (${currency} ${d.overdue.toLocaleString()} overdue)` : ""}${d.invoices ? `, unpaid invoices ${currency} ${d.invoices.toLocaleString()}` : ""}`,
+        )
+        .join("\n")}\n\nTotal: ${currency} ${debts.total.toLocaleString()}`;
     }
 
     // Invoice queries
@@ -661,7 +673,7 @@ export default function AIChatbot() {
           return `• ${label} Price: ${currency} ${fuelTypeApi.getPriceFor(ft.name) ?? "N/A"}/L`;
         })
         .join("\n");
-      return `**Business Overview - ${context.businessName}**\n\n**Sales:**\n• Today's Revenue: ${currency} ${todaySales?.totalRevenue?.toLocaleString() || 0}\n${salesOverviewLines}\n\n💰 **Financials:**\n• Outstanding Debt: ${currency} ${deliveryTracker?.totalDebt?.toLocaleString() || 0}\n• Total Expenses Today: ${currency} ${todaySales?.totalExpenses?.toLocaleString() || 0}\n• Saved Invoices: ${invoices?.savedInvoices || 0}\n\n👥 **Staff:** ${payroll?.totalEmployees || 0} employees\n🚛 **Offloading:** ${offloading?.totalRecords || 0} records\n📅 **Sales History:** ${salesHistory?.totalDaysRecorded || 0} days recorded`;
+      return `**Business Overview - ${context.businessName}**\n\n**Sales:**\n• Today's Revenue: ${currency} ${todaySales?.totalRevenue?.toLocaleString() || 0}\n${salesOverviewLines}\n\n💰 **Financials:**\n• Outstanding Debt: ${currency} ${debts.total.toLocaleString()}\n• Total Expenses Today: ${currency} ${todaySales?.totalExpenses?.toLocaleString() || 0}\n• Saved Invoices: ${invoices?.savedInvoices || 0}\n\n👥 **Staff:** ${payroll?.totalEmployees || 0} employees\n🚛 **Offloading:** ${offloading?.totalRecords || 0} records\n📅 **Sales History:** ${salesHistory?.totalDaysRecorded || 0} days recorded`;
     }
 
     // Movies / Live TV / Radio / entertainment — the AI answers about the
@@ -746,7 +758,7 @@ Everything runs securely on your own data — sends use only the gateways YOU co
     }
 
     // Default response
-    return `I analyzed your business data for "${message}".\n\n${todaySales?.totalRevenue ? `Today's revenue is ${currency} ${todaySales.totalRevenue.toLocaleString()}.\n` : ""}${deliveryTracker?.totalDebt ? `Outstanding debt: ${currency} ${deliveryTracker.totalDebt.toLocaleString()}.\n` : ""}\n💡 Try asking me about:\n• Today's sales\n• Outstanding debts\n• Fuel prices\n• Business overview\n• Payroll summary\n\nI'm running in **local mode** using your actual business data.`;
+    return `I analyzed your business data for "${message}".\n\n${todaySales?.totalRevenue ? `Today's revenue is ${currency} ${todaySales.totalRevenue.toLocaleString()}.\n` : ""}${debts.total ? `Outstanding debt: ${currency} ${debts.total.toLocaleString()}.\n` : ""}\n💡 Try asking me about:\n• Today's sales\n• Outstanding debts\n• Fuel prices\n• Business overview\n• Payroll summary\n\nI'm running in **local mode** using your actual business data.`;
   };
 
   // ------------------------------------------------------------------

@@ -87,6 +87,7 @@ export default function DayBook() {
     let posCash = 0;
     let posMpesa = 0;
     let posCardBank = 0;
+    let posCredit = 0;
     let posMpesaNonFuel = 0;
     let posNonFuel = 0;
     const posForDate = (Array.isArray(posTxns) ? posTxns : []).filter(
@@ -105,6 +106,8 @@ export default function DayBook() {
         posMpesaNonFuel += nonFuelAmt;
       } else if (t?.paymentMethod === "card" || t?.paymentMethod === "bank")
         posCardBank += amt;
+      // Sold on account: nothing was paid yet, so no cash is expected for it.
+      else if (t?.paymentMethod === "credit") posCredit += amt;
       else posCash += amt;
     }
     till += posMpesaNonFuel;
@@ -112,7 +115,7 @@ export default function DayBook() {
     // goods) less what was paid by M-Pesa, card or bank, less expenses.
     const expectedCash = Math.max(
       0,
-      revenue + posNonFuel - till - posCardBank - expensesTotal,
+      revenue + posNonFuel - till - posCardBank - posCredit - expensesTotal,
     );
     return {
       revenue,
@@ -121,6 +124,7 @@ export default function DayBook() {
       posCash,
       posMpesa,
       posCardBank,
+      posCredit,
       posCount: posForDate.length,
       expectedCash,
       count: entriesForDate.length,
