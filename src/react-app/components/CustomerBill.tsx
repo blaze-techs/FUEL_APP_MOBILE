@@ -86,7 +86,7 @@ async function invoicePdf(
     subtotal: b.total,
     totalDue: b.total,
     notes: [
-      `Fuel supplied ${range}${b.vehicle ? ` to ${b.vehicle}` : ""}, from the ${source.toLowerCase()} as it was on ${new Date(party.asAt).toLocaleDateString("en-GB")}. Payments already made are on the statement.`,
+      `Fuel supplied${b.vehicle ? ` to ${b.vehicle}` : ""} (${range}), from the ${source.toLowerCase()} as it was on ${new Date(party.asAt).toLocaleDateString("en-GB")}. Payments already made are on the statement.`,
       ...mpesa.map(
         (m) =>
           `${m.label}: ${m.number}${m.accountRef ? `, account ${m.accountRef}` : ""}`,
@@ -142,7 +142,7 @@ export default function CustomerBill({
   const range = periodText(from, to);
   const statement = () => periodStatement(source, from, to);
   const presets: Array<[string, string, string]> = [
-    ["Everything", "", ""],
+    ["All days", "", ""],
     ["This month", monthStart(0), todayLocalISO()],
     ["Last month", monthStart(1), monthEnd(1)],
     ["Last 7 days", daysAgo(6), todayLocalISO()],

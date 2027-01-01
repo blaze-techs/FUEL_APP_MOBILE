@@ -62,15 +62,22 @@ const button: React.CSSProperties = {
   color: "#fff",
 };
 
-export default function PictureViewer({
-  pictures,
-  start,
-  onClose,
-}: {
+interface Props {
   pictures: ViewedPicture[];
   start: number;
   onClose: () => void;
-}) {
+}
+export default function PictureViewer(props: Props) {
+  // Apart, because the teleport draws its content a moment later, and the
+  // viewer has to find its own box when it starts.
+  return (
+    <Teleport>
+      <Viewer {...props} />
+    </Teleport>
+  );
+}
+
+function Viewer({ pictures, start, onClose }: Props) {
   const [at, setAt] = useState(start);
   const [view, setView] = useState<View>(WHOLE);
   const [moving, setMoving] = useState(false);
@@ -217,147 +224,141 @@ export default function PictureViewer({
     }
   };
   return (
-    <Teleport>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={pic.caption || "Picture"}
-        className="fixed inset-0 z-[10000] flex select-none flex-col"
-        style={{ background: "#05070c", color: "#fff" }}
-      >
-        <div className="flex items-center justify-between gap-2 p-2 pt-[max(8px,env(safe-area-inset-top))]">
-          <span
-            className="min-w-12 px-2 text-sm tabular-nums"
-            aria-live="polite"
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={pic.caption || "Picture"}
+      className="fixed inset-0 z-[10000] flex select-none flex-col"
+      style={{ background: "#05070c", color: "#fff" }}
+    >
+      <div className="flex items-center justify-between gap-2 p-2 pt-[max(8px,env(safe-area-inset-top))]">
+        <span className="min-w-12 px-2 text-sm tabular-nums" aria-live="polite">
+          {many ? `${at + 1} of ${pictures.length}` : ""}
+        </span>
+        <span className="flex gap-2">
+          <button
+            type="button"
+            className={look}
+            style={button}
+            aria-label="Smaller"
+            disabled={view.zoom <= 1}
+            onClick={() => zoom(1 / 1.5)}
           >
-            {many ? `${at + 1} of ${pictures.length}` : ""}
-          </span>
-          <span className="flex gap-2">
-            <button
-              type="button"
-              className={look}
-              style={button}
-              aria-label="Smaller"
-              disabled={view.zoom <= 1}
-              onClick={() => zoom(1 / 1.5)}
-            >
-              <Minus size={20} />
-            </button>
-            <button
-              type="button"
-              className={look}
-              style={button}
-              aria-label="Bigger"
-              disabled={view.zoom >= MOST}
-              onClick={() => zoom(1.5)}
-            >
-              <Plus size={20} />
-            </button>
-            <button
-              type="button"
-              className={look}
-              style={button}
-              aria-label="Share this picture"
-              onClick={() => void share()}
-            >
-              <Share2 size={18} />
-            </button>
-            <button
-              ref={close}
-              type="button"
-              className={look}
-              style={button}
-              aria-label="Close the picture"
-              onClick={onClose}
-            >
-              <X size={20} />
-            </button>
-          </span>
-        </div>
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          <div
-            ref={stage}
-            className="absolute inset-0 flex items-center justify-center"
+            <Minus size={20} />
+          </button>
+          <button
+            type="button"
+            className={look}
+            style={button}
+            aria-label="Bigger"
+            disabled={view.zoom >= MOST}
+            onClick={() => zoom(1.5)}
+          >
+            <Plus size={20} />
+          </button>
+          <button
+            type="button"
+            className={look}
+            style={button}
+            aria-label="Share this picture"
+            onClick={() => void share()}
+          >
+            <Share2 size={18} />
+          </button>
+          <button
+            ref={close}
+            type="button"
+            className={look}
+            style={button}
+            aria-label="Close the picture"
+            onClick={onClose}
+          >
+            <X size={20} />
+          </button>
+        </span>
+      </div>
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={stage}
+          className="absolute inset-0 flex items-center justify-center"
+          style={{
+            touchAction: "none",
+            cursor: view.zoom > 1 ? (moving ? "grabbing" : "grab") : "zoom-in",
+          }}
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={up}
+        >
+          <img
+            key={pic.url}
+            src={pic.url}
+            alt={pic.caption || `Picture ${at + 1}`}
+            draggable={false}
+            className="max-h-full max-w-full object-contain"
             style={{
-              touchAction: "none",
-              cursor:
-                view.zoom > 1 ? (moving ? "grabbing" : "grab") : "zoom-in",
+              transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+              transition: moving ? "none" : "transform .18s ease-out",
             }}
-            onPointerDown={down}
-            onPointerMove={move}
-            onPointerUp={up}
-            onPointerCancel={up}
-          >
-            <img
-              key={pic.url}
-              src={pic.url}
-              alt={pic.caption || `Picture ${at + 1}`}
-              draggable={false}
-              className="max-h-full max-w-full object-contain"
-              style={{
-                transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
-                transition: moving ? "none" : "transform .18s ease-out",
-              }}
-            />
-          </div>
-          {many && view.zoom === 1 && (
-            <>
-              <button
-                type="button"
-                className={`${look} absolute left-2 top-1/2 -translate-y-1/2`}
-                style={button}
-                aria-label="Previous picture"
-                onClick={() => go(-1)}
-              >
-                <ChevronLeft size={24} />
-              </button>
-              <button
-                type="button"
-                className={`${look} absolute right-2 top-1/2 -translate-y-1/2`}
-                style={button}
-                aria-label="Next picture"
-                onClick={() => go(1)}
-              >
-                <ChevronRight size={24} />
-              </button>
-            </>
-          )}
+          />
         </div>
-        {(pic.caption || many) && (
-          <div className="space-y-2 p-3 pb-[max(12px,env(safe-area-inset-bottom))] text-center">
-            {pic.caption && <p className="text-sm">{pic.caption}</p>}
-            {many && (
-              <div className="flex justify-start gap-1.5 overflow-x-auto sm:justify-center">
-                {pictures.map((p, i) => (
-                  <button
-                    key={`${p.url}-${i}`}
-                    type="button"
-                    aria-label={`Picture ${i + 1}`}
-                    aria-current={i === at || undefined}
-                    onClick={() => {
-                      setView(WHOLE);
-                      setAt(i);
-                    }}
-                    className="h-12 w-16 shrink-0 overflow-hidden rounded"
-                    style={{
-                      outline: i === at ? "2px solid #fff" : "none",
-                      outlineOffset: -2,
-                      opacity: i === at ? 1 : 0.55,
-                    }}
-                  >
-                    <img
-                      src={p.url}
-                      alt=""
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                    />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+        {many && view.zoom === 1 && (
+          <>
+            <button
+              type="button"
+              className={`${look} absolute left-2 top-1/2 -translate-y-1/2`}
+              style={button}
+              aria-label="Previous picture"
+              onClick={() => go(-1)}
+            >
+              <ChevronLeft size={24} />
+            </button>
+            <button
+              type="button"
+              className={`${look} absolute right-2 top-1/2 -translate-y-1/2`}
+              style={button}
+              aria-label="Next picture"
+              onClick={() => go(1)}
+            >
+              <ChevronRight size={24} />
+            </button>
+          </>
         )}
       </div>
-    </Teleport>
+      {(pic.caption || many) && (
+        <div className="space-y-2 p-3 pb-[max(12px,env(safe-area-inset-bottom))] text-center">
+          {pic.caption && <p className="text-sm">{pic.caption}</p>}
+          {many && (
+            <div className="flex justify-start gap-1.5 overflow-x-auto sm:justify-center">
+              {pictures.map((p, i) => (
+                <button
+                  key={`${p.url}-${i}`}
+                  type="button"
+                  aria-label={`Picture ${i + 1}`}
+                  aria-current={i === at || undefined}
+                  onClick={() => {
+                    setView(WHOLE);
+                    setAt(i);
+                  }}
+                  className="h-12 w-16 shrink-0 overflow-hidden rounded"
+                  style={{
+                    outline: i === at ? "2px solid #fff" : "none",
+                    outlineOffset: -2,
+                    opacity: i === at ? 1 : 0.55,
+                  }}
+                >
+                  <img
+                    src={p.url}
+                    alt=""
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

@@ -265,7 +265,8 @@ function ListEditor({ def }: { def: ListDef }) {
             disabled={loading}
             onClick={() => open()}
           >
-            <Plus size={16} /> Add {/^[aeiou]/.test(def.one) ? "an" : "a"} {def.one}
+            <Plus size={16} /> Add {/^[aeiou]/.test(def.one) ? "an" : "a"}{" "}
+            {def.one}
           </button>
           {def.key === "portfolio" && (
             <SeveralPictures

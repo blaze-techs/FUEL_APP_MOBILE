@@ -144,7 +144,7 @@ export const periodText = (from: string, to: string) =>
       ? `since ${human(from)}`
       : to
         ? `until ${human(to)}`
-        : "everything";
+        : "all days";
 
 /** The statement of a period as a record, for view, PDF, spreadsheet, print. */
 export function periodStatement(
