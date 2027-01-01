@@ -940,7 +940,8 @@ html.dark .text-amber-500 {
 html.dark .text-amber-600,
 html.dark .text-amber-700,
 html.dark .text-amber-800,
-html.dark .text-amber-900 {
+html.dark .text-amber-900,
+html.dark .text-amber-950 {
   color: rgb(250, 211, 145) !important;
 }
 
@@ -958,7 +959,8 @@ html.dark .text-blue-500 {
 html.dark .text-blue-600,
 html.dark .text-blue-700,
 html.dark .text-blue-800,
-html.dark .text-blue-900 {
+html.dark .text-blue-900,
+html.dark .text-blue-950 {
   color: rgb(166, 198, 250) !important;
 }
 
@@ -983,7 +985,9 @@ html.dark .text-emerald-500 {
 }
 html.dark .text-emerald-600,
 html.dark .text-emerald-700,
-html.dark .text-emerald-800 {
+html.dark .text-emerald-800,
+html.dark .text-emerald-900,
+html.dark .text-emerald-950 {
   color: rgb(147, 223, 198) !important;
 }
 
@@ -999,7 +1003,9 @@ html.dark .text-green-500 {
 }
 html.dark .text-green-600,
 html.dark .text-green-700,
-html.dark .text-green-800 {
+html.dark .text-green-800,
+html.dark .text-green-900,
+html.dark .text-green-950 {
   color: rgb(155, 228, 182) !important;
 }
 
@@ -1078,7 +1084,9 @@ html.dark .text-red-500 {
 }
 html.dark .text-red-600,
 html.dark .text-red-700,
-html.dark .text-red-800 {
+html.dark .text-red-800,
+html.dark .text-red-900,
+html.dark .text-red-950 {
   color: rgb(247, 170, 170) !important;
 }
 
@@ -1105,7 +1113,9 @@ html.dark .text-sky-500 {
 }
 html.dark .text-sky-600,
 html.dark .text-sky-700,
-html.dark .text-sky-800 {
+html.dark .text-sky-800,
+html.dark .text-sky-900,
+html.dark .text-sky-950 {
   color: rgb(146, 214, 245) !important;
 }
 
@@ -1145,7 +1155,9 @@ html.dark .text-yellow-500 {
 }
 html.dark .text-yellow-600,
 html.dark .text-yellow-700,
-html.dark .text-yellow-800 {
+html.dark .text-yellow-800,
+html.dark .text-yellow-900,
+html.dark .text-yellow-950 {
   color: rgb(245, 220, 143) !important;
 }
 

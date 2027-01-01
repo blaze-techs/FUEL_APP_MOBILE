@@ -550,7 +550,10 @@ export default function MiniSite() {
                 className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 transition hover:brightness-110"
                 style={{ backgroundColor: primary }}
               >
-                <Phone size={15} /> WhatsApp us
+                {/* Links get the accent colour: here that is the background. */}
+                <span className="inline-flex items-center gap-2 text-slate-900">
+                  <Phone size={15} /> WhatsApp us
+                </span>
               </a>
             )}
             {mapUrl && (

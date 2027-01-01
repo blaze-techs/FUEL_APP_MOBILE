@@ -4,7 +4,7 @@ import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import type { Activity } from "@/react-app/lib/activity-log";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
-import { NO_COMM_CONFIG, sendBy } from "@/react-app/lib/messaging";
+import { missingFor, NO_COMM_CONFIG, sendBy } from "@/react-app/lib/messaging";
 import { alertText } from "@/react-app/lib/open-alerts";
 import {
   dueDay,
@@ -87,11 +87,15 @@ export async function runRule(
         "comm_integration_config",
         station.id,
       );
-      const sent = await sendBy(
-        { ...NO_COMM_CONFIG, ...(config || {}) },
-        rule.then.channel,
-        { to: rule.then.to, text, subject: rule.name },
-      );
+      const comm = { ...NO_COMM_CONFIG, ...(config || {}) };
+      const missing = missingFor(comm, rule.then.channel);
+      const sent = missing.length
+        ? { ok: false, error: missing.join(", ") }
+        : await sendBy(comm, rule.then.channel, {
+            to: rule.then.to,
+            text,
+            subject: rule.name,
+          });
       run.ok = sent.ok;
       run.text = sent.ok
         ? `Sent to ${rule.then.to}: ${text}`

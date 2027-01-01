@@ -1291,6 +1291,13 @@ class CloudStorageService {
           if (typeof answer.version === "number")
             inStep(key, stationId, next, answer.version);
           if (base != null) this.noteChange(key, stationId, base, next);
+          // The very first entry of a list, unlike a list of ready-made ones.
+          else if (
+            answer.version === 1 &&
+            Array.isArray(next) &&
+            next.length === 1
+          )
+            this.noteChange(key, stationId, "[]", next);
           break;
         }
         if (attempt >= 4) throw new Error("This record keeps changing.");

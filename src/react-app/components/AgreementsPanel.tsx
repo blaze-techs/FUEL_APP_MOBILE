@@ -407,7 +407,7 @@ export default function AgreementsPanel() {
               : "Change agreement"}
           </h3>
           {read && (
-            <div className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+            <div className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-900/30 dark:text-amber-100">
               {read.other && (
                 <p className="font-semibold">
                   This does not look like an agreement.
