@@ -98,10 +98,42 @@ const FLAGS = {
   has_mpesa_statement: { type: "boolean" },
 };
 
+/** The document as a whole, for filing it. */
+const ABOUT = {
+  document_type: {
+    type: "string",
+    enum: [
+      "delivery_note",
+      "invoice",
+      "receipt",
+      "mpesa",
+      "bank_statement",
+      "payroll",
+      "sales_report",
+      "stock",
+      "customer_account",
+      "permit",
+      "fuel_certificate",
+      "contract",
+      "letter",
+      "report",
+      "other",
+    ],
+  },
+  document_title: text,
+  document_party: text,
+  document_date: text,
+  document_subjects: { type: "array", items: { type: "string" } },
+};
+
 export const INTAKE_SCHEMA = {
   type: "object",
-  properties: { ...FLAGS, ...LISTS },
-  required: [...Object.keys(FLAGS), ...Object.keys(LISTS)],
+  properties: { ...ABOUT, ...FLAGS, ...LISTS },
+  required: [
+    ...Object.keys(ABOUT),
+    ...Object.keys(FLAGS),
+    ...Object.keys(LISTS),
+  ],
 };
 
 // A model that refuses the schema gets the field names from here.
@@ -130,6 +162,13 @@ FLAGS. When one is true, leave that content out of the lists: another reader tak
 - has_shift_notebook: a handwritten shift page with pump or nozzle readings, Till, Cash and Expenses. Its expenses, till and dipstick belong to the shift.
 - has_shift_report: a typed or printed shift report with Top and Bottom readings, Total sales, Till and Cash, or a monthly table of shifts.
 - has_mpesa_statement: an M-PESA statement with a table of transactions.
+
+THE DOCUMENT AS A WHOLE. Always fill this, also when every list is empty.
+- document_type: what kind of paper it is, one of ${ABOUT.document_type.enum.join(", ")}. A contract, lease or agreement is "contract". A photo or paper that fits none is "other".
+- document_title: a few words that say what it is.
+- document_party: the company or person it is from, or the customer it is for. Never the station itself. For a permit, the authority that issued it.
+- document_date: the date of the document. For a payslip or monthly report, the month it covers, as YYYY-MM.
+- document_subjects: three to eight single words that say what it is about.
 
 HOW
 1. Read every digit separately. Compare 1/7, 0/6, 3/8, 5/6 and 4/9 with the same digit elsewhere on the page. Check where commas and points stand: 10,000 and 1,000 are different.

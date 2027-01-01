@@ -7,6 +7,7 @@
  * This file only reads, checks and compares. Nothing here saves: the operator
  * sees what was found, corrects it and presses Save (`DocumentIntake.tsx`).
  */
+import type { About } from "@/react-app/lib/document-filing";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 import {
   extractComplianceFieldsFromText,
@@ -18,6 +19,8 @@ import {
   type QualityDraft,
 } from "@/react-app/lib/fuel-quality";
 import { parseMpesaLines } from "@/react-app/lib/mpesa-statement-parser";
+
+export type { About };
 
 export type IntakeKind =
   | "delivery"
@@ -536,6 +539,8 @@ const value = (kind: IntakeKind, key: string, raw: unknown): string => {
 
 export interface AiReading {
   items: IntakeItem[];
+  /** The document as a whole, for filing it. */
+  about: About;
   /** The file is, or has, one of these; each has its own careful reader. */
   certificate: boolean;
   notebook: boolean;
@@ -563,8 +568,24 @@ export function fromAi(raw: unknown, today: string): AiReading {
       );
       if (real) items.push(item);
     }
+  const named = (v: unknown) => {
+    const s = clean(v);
+    return /^(null|none|n\/a|unknown|-+)$/i.test(s) ? "" : s;
+  };
   return {
     items,
+    about: {
+      type: named(r.document_type),
+      title: named(r.document_title).slice(0, 120),
+      party: named(r.document_party).slice(0, 60),
+      date: /^\d{4}-\d{2}$/.test(named(r.document_date))
+        ? named(r.document_date)
+        : toDay(r.document_date),
+      words: (Array.isArray(r.document_subjects) ? r.document_subjects : [])
+        .map(named)
+        .filter(Boolean)
+        .slice(0, 8),
+    },
     certificate: r.has_fuel_certificate === true,
     notebook: r.has_shift_notebook === true,
     shiftReport: r.has_shift_report === true,

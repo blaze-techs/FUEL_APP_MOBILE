@@ -10,6 +10,7 @@ import {
   toDay,
   toNumber,
   toTime,
+  type About,
   type IntakeItem,
   type IntakeKind,
 } from "@/react-app/lib/document-intake";
@@ -35,6 +36,12 @@ export interface Intake {
   /** Read on this device because no AI reader answered. */
   onDevice: boolean;
   reason: string;
+  /** What the document is, for filing it. */
+  about: About | null;
+  /** Its words, as far as they were read. */
+  text: string;
+  statement: boolean;
+  certificate: boolean;
 }
 
 const hasShifts = (s: SplitResult | null) =>
@@ -103,7 +110,28 @@ async function statementIn(file: File, today: string): Promise<IntakeItem[]> {
     );
 }
 
-export async function readDocument(
+// The Document Center files an upload while the reader looks for records in
+// it. Both need the same reading, and it is paid for once.
+const readings = new WeakMap<File, Promise<Intake>>();
+export function readDocument(
+  file: File,
+  opts: { today: string; handled?: Handled[] },
+): Promise<Intake> {
+  if (opts.handled?.length) return read(file, opts);
+  let r = readings.get(file);
+  if (!r) {
+    r = read(file, opts);
+    readings.set(file, r);
+    // Worth another try later, when it was the connection.
+    void r.then(
+      (x) => x.onDevice && readings.delete(file),
+      () => readings.delete(file),
+    );
+  }
+  return r;
+}
+
+async function read(
   file: File,
   opts: { today: string; handled?: Handled[] },
 ): Promise<Intake> {
@@ -115,6 +143,10 @@ export async function readDocument(
     notebook: false,
     onDevice: false,
     reason: "",
+    about: null,
+    text: "",
+    statement: false,
+    certificate: false,
   };
   const finish = (): Intake => ({
     ...out,
@@ -125,6 +157,7 @@ export async function readDocument(
 
   const text = await printedText(file).catch(() => "");
   const printed = text.trim().length > 20 && /\d/.test(text);
+  out.text = text;
   if (printed) out.shifts = splitBatch(text, file.name);
   // What can be read exactly needs no AI. A PDF or Word file can hold more.
   if (hasShifts(out.shifts) && !isPdf(file) && !isWord(file)) return finish();
@@ -136,6 +169,7 @@ export async function readDocument(
     if (out.items.length) return finish();
   }
   if (printed && looksLikeStatement(text)) {
+    out.statement = true;
     out.items = fromText(text, today);
     if (out.items.length) return finish();
   }
@@ -151,6 +185,9 @@ export async function readDocument(
     const read = fromAi(await ai.readAnyDocument(sent), today);
     out.items = read.items;
     out.notebook = read.notebook;
+    out.about = read.about;
+    out.statement = read.statement;
+    out.certificate = read.certificate;
     if (read.certificate && !handled.has("quality")) {
       const { readCertificate } = await import("@/react-app/lib/fuel-quality");
       out.items.push(
@@ -181,6 +218,7 @@ export async function readDocument(
   if (hasShifts(out.shifts)) return finish();
   out.onDevice = true;
   const words = printed ? text : await textOfFile(file).catch(() => "");
+  out.text = words;
   out.shifts = splitBatch(words, file.name);
   if (!hasShifts(out.shifts)) {
     out.items = fromText(words, today);
