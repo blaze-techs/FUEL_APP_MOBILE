@@ -188,14 +188,12 @@ class SilentPrintService {
   private async init(): Promise<void> {
     try {
       await this.dbStore.init();
-      await this.loadQueue();
-      this.startAutoProcessing();
-      this.setupOnlineListener();
     } catch (e) {
       console.error("Failed to initialize print service:", e);
-      // Fallback to localStorage-based queue
-      this.loadQueueFromLocalStorage();
     }
+    await this.setAsideOldJobs();
+    this.startAutoProcessing();
+    this.setupOnlineListener();
   }
 
   private setupOnlineListener(): void {
@@ -204,24 +202,12 @@ class SilentPrintService {
     window.addEventListener("online", () => {
       this.isOnline = true;
       this.notifyListeners();
-      // Retry failed jobs when back online
-      this.processOfflineQueue();
     });
 
     window.addEventListener("offline", () => {
       this.isOnline = false;
       this.notifyListeners();
     });
-  }
-
-  private async processOfflineQueue(): Promise<void> {
-    const failedJobs = await this.dbStore.getJobsByStatus("failed");
-    for (const job of failedJobs) {
-      job.status = "pending";
-      job.retries = 0;
-      await this.dbStore.saveJob(job);
-    }
-    this.processPrintQueue();
   }
 
   /**
@@ -351,7 +337,9 @@ class SilentPrintService {
         job.status = "completed";
         job.completedAt = new Date().toISOString();
         this.queue.shift();
-        await this.dbStore.deleteJob(job.id);
+        // Both copies, or the job is found again at the next start.
+        this.saveQueueToLocalStorage();
+        await this.dbStore.deleteJob(job.id).catch(() => {});
         await this.addToHistory(job);
       } catch (error) {
         job.retries++;
@@ -368,7 +356,8 @@ class SilentPrintService {
           job.error =
             error instanceof Error ? error.message : "Max retries exceeded";
           this.queue.shift();
-          await this.dbStore.deleteJob(job.id);
+          this.saveQueueToLocalStorage();
+          await this.dbStore.deleteJob(job.id).catch(() => {});
           await this.addToHistory(job);
           console.error(
             `Print job ${job.id} failed after ${job.retries} retries:`,
@@ -462,12 +451,12 @@ class SilentPrintService {
   /**
    * Browser fallback for receipt printing
    */
-  private printReceiptBrowser(
+  private async printReceiptBrowser(
     receipt: ReceiptData,
     settings: PrintSettings,
-  ): void {
+  ): Promise<void> {
     const receiptHTML = this.generateReceiptHTML(receipt);
-    this.printHTML(receiptHTML, settings);
+    await this.printHTML(receiptHTML, settings);
   }
 
   /**
@@ -562,7 +551,7 @@ class SilentPrintService {
     } catch (error) {
       if (settings.fallbackToBrowser !== false) {
         const invoiceHTML = this.generateInvoiceHTML(invoiceData);
-        this.printHTML(invoiceHTML, settings);
+        await this.printHTML(invoiceHTML, settings);
       } else {
         throw error;
       }
@@ -626,7 +615,7 @@ class SilentPrintService {
     settings: PrintSettings,
   ): Promise<void> {
     const reportHTML = this.generateSalesReportHTML(reportData);
-    this.printHTML(reportHTML, settings);
+    await this.printHTML(reportHTML, settings);
   }
 
   /**
@@ -636,6 +625,9 @@ class SilentPrintService {
    */
   private generateSalesReportHTML(reportData: any): string {
     const cur = reportData.currency || getCurrencySymbol();
+    /** A day's sales of one fuel: an amount, or litres and amount together. */
+    const amountOf = (v: any): number =>
+      Number(typeof v === "object" && v ? (v.sales ?? v.amount) : v) || 0;
     // Derive the list of fuel types from the report data (dynamic).
     const fuelTypes: string[] =
       Array.isArray(reportData.fuelTypes) && reportData.fuelTypes.length > 0
@@ -675,7 +667,7 @@ class SilentPrintService {
                 ${fuelTypes
                   .map(
                     (ft) =>
-                      `<td style="border: 1px solid #ddd; padding: 8px;">${cur} ${((entry.fuelSales && entry.fuelSales[ft]) || 0).toLocaleString()}</td>`,
+                      `<td style="border: 1px solid #ddd; padding: 8px;">${cur} ${amountOf(entry.fuelSales?.[ft]).toLocaleString()}</td>`,
                   )
                   .join("")}
                 <td style="border: 1px solid #ddd; padding: 8px;">${cur} ${(entry.totalSales || 0).toLocaleString()}</td>
@@ -690,10 +682,10 @@ class SilentPrintService {
               ${fuelTypes
                 .map(
                   (ft) =>
-                    `<td style="border: 1px solid #ddd; padding: 8px;">${cur} ${((reportData.totals && (reportData.totals[ft] || reportData.totals.fuelTotals?.[ft])) || 0).toLocaleString()}</td>`,
+                    `<td style="border: 1px solid #ddd; padding: 8px;">${cur} ${amountOf(reportData.totals?.[ft] ?? reportData.totals?.fuelTotals?.[ft]).toLocaleString()}</td>`,
                 )
                 .join("")}
-              <td style="border: 1px solid #ddd; padding: 8px;">${cur} ${(reportData.totals?.total || 0).toLocaleString()}</td>
+              <td style="border: 1px solid #ddd; padding: 8px;">${cur} ${(Number(reportData.totals?.total) || (reportData.entries || []).reduce((sum: number, e: any) => sum + amountOf(e.totalSales), 0)).toLocaleString()}</td>
             </tr>
           </tfoot>
         </table>
@@ -807,36 +799,37 @@ class SilentPrintService {
   }
 
   /**
-   * Load queue from localStorage
+   * Jobs left by an earlier visit are never printed on their own: a print
+   * window that opens at login was not asked for by anyone. They go to the
+   * print history as failed, where "Retry" can still print them.
    */
-  private loadQueueFromLocalStorage(): void {
+  private async setAsideOldJobs(): Promise<void> {
+    const mine = new Set(this.queue.map((j) => j.id));
+    const old = new Map<string, SilentPrintJob>();
     try {
-      const saved = localStorage.getItem(QUEUE_KEY);
-      if (saved) {
-        this.queue = JSON.parse(saved);
-      }
+      for (const j of await this.dbStore.getAllJobs()) old.set(j.id, j);
     } catch (e) {
-      console.error("Failed to load print queue from localStorage:", e);
+      console.warn("Could not read old print jobs:", e);
     }
-  }
-
-  /**
-   * Load queue from IndexedDB
-   */
-  private async loadQueue(): Promise<void> {
     try {
-      const jobs = await this.dbStore.getAllJobs();
-      const pendingJobs = jobs.filter(
-        (j) => j.status === "pending" || j.status === "processing",
-      );
-      this.queue = pendingJobs;
-
-      // Also check localStorage for any jobs not in IndexedDB
-      this.loadQueueFromLocalStorage();
-    } catch (e) {
-      console.error("Failed to load print queue from IndexedDB:", e);
-      this.loadQueueFromLocalStorage();
+      const saved = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      if (Array.isArray(saved))
+        for (const j of saved) if (j?.id) old.set(j.id, j);
+    } catch {
+      /* unreadable: overwritten below */
     }
+    const known = new Set((await this.getHistory(500)).map((j) => j.id));
+    for (const job of old.values()) {
+      if (mine.has(job.id)) continue;
+      await this.dbStore.deleteJob(job.id).catch(() => {});
+      if (known.has(job.id) || job.status === "completed") continue;
+      await this.addToHistory({
+        ...job,
+        status: "failed",
+        error: "The app was closed before it was printed",
+      });
+    }
+    this.saveQueueToLocalStorage();
   }
 
   /**
@@ -934,6 +927,18 @@ class SilentPrintService {
    */
   async retryFailed(): Promise<void> {
     const failed = await this.getFailedJobs();
+    // Out of the history, so a second "Retry" does not print them twice.
+    try {
+      const again = new Set(failed.map((j) => j.id));
+      localStorage.setItem(
+        `fuelpro_print_history_${this.getStationId()}`,
+        JSON.stringify(
+          (await this.getHistory(500)).filter((j) => !again.has(j.id)),
+        ),
+      );
+    } catch {
+      /* the history is only a record */
+    }
     for (const job of failed) {
       job.retries = 0;
       job.status = "pending";
