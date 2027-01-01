@@ -1,3 +1,4 @@
+import { usePortalInStep } from "@/react-app/hooks/useCustomerPortal";
 import { usePageInStep } from "@/react-app/hooks/useStationPage";
 import { useStationRules } from "@/react-app/hooks/useStationRules";
 import { returnedReference } from "@/react-app/lib/subscription-service";
@@ -1063,6 +1064,7 @@ function AppShellMarker() {
 /** Apart from the screen, so that its work draws nothing again. */
 function PageInStep() {
   usePageInStep();
+  usePortalInStep();
   return null;
 }
 

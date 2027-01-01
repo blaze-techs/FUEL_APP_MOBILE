@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Mail, Phone } from "lucide-react";
 import {
   FUELPRO_SUPPORT_EMAIL,
@@ -5,7 +6,23 @@ import {
   telHref,
 } from "@/react-app/config/support-contact";
 
+/** Pages of a station or a customer: their questions are for the station. */
+const THEIRS = /^#?\/(site|account|portal|customer-site)\//;
+const isTheirs = () =>
+  THEIRS.test(window.location.hash) || THEIRS.test(window.location.pathname);
+
 export default function SupportFooter() {
+  const [hidden, setHidden] = useState(isTheirs);
+  useEffect(() => {
+    const look = () => setHidden(isTheirs());
+    window.addEventListener("hashchange", look);
+    window.addEventListener("popstate", look);
+    return () => {
+      window.removeEventListener("hashchange", look);
+      window.removeEventListener("popstate", look);
+    };
+  }, []);
+  if (hidden) return null;
   const SUPPORT_EMAIL = FUELPRO_SUPPORT_EMAIL;
   const supportPhone = FUELPRO_SUPPORT_PHONE;
   const supportPhoneHref = telHref(supportPhone);

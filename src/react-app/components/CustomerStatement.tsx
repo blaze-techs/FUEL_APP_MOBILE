@@ -4,16 +4,11 @@ import { Download, FileText, MessageCircle, Printer } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import CustomerAccountLinkPanel from "@/react-app/components/CustomerAccountLinkPanel";
 import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
-import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCreditBook } from "@/react-app/hooks/useCreditBook";
 import { PERIODS, periodRange } from "@/react-app/hooks/useReportPeriod";
 import { buildStatement } from "@/react-app/lib/credit-statement";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-import type {
-  CreditTransactionInput,
-  InvoiceInput,
-} from "@/react-app/lib/customer-portal-service";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import { buildWhatsAppWebUrl } from "@/react-app/lib/payslip-delivery";
@@ -30,7 +25,6 @@ export default function CustomerStatement({
   initialAccountId?: string;
 }) {
   const { currentStation } = useStations();
-  const { state } = useFuel();
   const { accounts, entries, aging } = useCreditBook();
   const currency = getCurrencySymbol();
   const [accountId, setAccountId] = useState(initialAccountId);
@@ -40,15 +34,6 @@ export default function CustomerStatement({
     if (initialAccountId) setAccountId(initialAccountId);
   }, [initialAccountId]);
 
-  const invoices = useMemo(
-    () =>
-      // Invoices are keyed by number and do not carry it themselves.
-      Object.entries(state.invoices || {}).map(([number, invoice]) => ({
-        number,
-        ...(invoice as object),
-      })),
-    [state.invoices],
-  );
   const account = accounts.find((a) => a.id === accountId);
   const s = useMemo(
     () => (account ? buildStatement(entries, account.id, from, to) : null),
@@ -327,25 +312,7 @@ export default function CustomerStatement({
               </table>
             </div>
           )}
-          <CustomerAccountLinkPanel
-            account={{
-              id: account.id,
-              customerName: account.customerName,
-              balance: account.balanceUsed,
-              creditLimit: account.creditLimit,
-              phone: account.phone,
-            }}
-            transactions={entries as CreditTransactionInput[]}
-            invoices={invoices as InvoiceInput[]}
-            station={{
-              name: currentStation?.name,
-              phone: currentStation?.phone,
-              email: currentStation?.email,
-            }}
-            stationId={currentStation?.id}
-            currencySymbol={currency}
-            compact
-          />
+          <CustomerAccountLinkPanel accountId={account.id} />
         </>
       )}
     </section>

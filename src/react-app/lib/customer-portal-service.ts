@@ -31,7 +31,17 @@ import cloudStorageService from "./cloud-storage-service";
 import { grantApiBase } from "./company-grant-service";
 import { getMpesaConfig, getKopokopoConfig } from "./mpesa-integration-service";
 import { randomBase62, isCapabilityCode } from "./random-code";
+import { agingOf } from "./customer-ledger";
+import type { StatementTxn } from "./credit-statement";
 import type { CustomerRecord } from "./customer-records";
+import { localDateISO } from "./dates";
+import {
+  balanceOf,
+  dueOf,
+  STATE_LABELS,
+  stateOf,
+  type SavedInvoice,
+} from "./invoices";
 import { joinStoredKey, parseBackupKey } from "./stored-key";
 
 /**
@@ -95,6 +105,11 @@ export interface PortalInvoice {
   date: string;
   amount: number;
   status: "paid" | "unpaid";
+  /** What is still to be paid, after part payments. */
+  left?: number;
+  /** In words: Paid, Part paid, Unpaid or Overdue. */
+  state?: string;
+  due?: string;
 }
 
 /**
@@ -137,9 +152,8 @@ export interface CustomerPortalDocument {
   /** 0–100+, or null when no limit is set (never divide by zero). */
   utilisation: number | null;
   status: string;
-  /** Snapshot time — makes clear this is an as-at figure, not live. */
+  /** When the figures were last taken from the station's books. */
   asAt: string;
-  periodDays: number;
   transactions: PortalTransaction[];
   /** Issued-from station identity, so the customer knows the sender. */
   stationName: string;
@@ -153,6 +167,14 @@ export interface CustomerPortalDocument {
   paymentMethods: PortalPaymentMethod[];
   /** Totals over the transactions shown, or null when there are none. */
   statement: PortalStatement | null;
+  /** Older than the agreed days to pay. */
+  overdue?: number;
+  /** How old the oldest unpaid part is. */
+  oldestDays?: number;
+  /** Agreed days to pay. */
+  terms?: number;
+  logoUrl?: string;
+  country?: string;
   /** Full records the customer can view, download and print. */
   records?: CustomerRecord[];
   expiresAt: string;
@@ -160,10 +182,13 @@ export interface CustomerPortalDocument {
 
 export interface CustomerPortalConfig {
   expiryDays: number;
+  /** Pages follow the books by themselves. */
+  inStep: boolean;
 }
 
 export const DEFAULT_CUSTOMER_PORTAL_CONFIG: CustomerPortalConfig = {
   expiryDays: PORTAL_DEFAULT_EXPIRY_DAYS,
+  inStep: true,
 };
 
 // ── config ────────────────────────────────────────────────────────────────
@@ -176,6 +201,7 @@ export function normalizePortalConfig(
     expiryDays: Number.isFinite(days)
       ? Math.min(365, Math.max(1, Math.trunc(days)))
       : PORTAL_DEFAULT_EXPIRY_DAYS,
+    inStep: raw?.inStep !== false,
   };
 }
 
@@ -247,6 +273,10 @@ export interface CreditAccountInput {
   phone?: string;
   email?: string;
   paymentInstructions?: string;
+  paymentTerms?: number;
+  createdDate?: string;
+  totalPayments?: number;
+  totalPurchases?: number;
 }
 
 export interface CreditTransactionInput {
@@ -265,6 +295,8 @@ interface StationInput {
   name?: string;
   phone?: string;
   email?: string;
+  logo?: string;
+  country?: string;
 }
 
 /** How many invoices a link may carry, matching the transaction cap. */
@@ -333,6 +365,7 @@ export function buildCustomerPortalDoc(
   input: BuildPortalDocInput,
 ): CustomerPortalDocument {
   const now = input.now ?? Date.now();
+  const today = localDateISO(new Date(now));
   const account = input.account;
   const balance = Number.isFinite(Number(account.balance))
     ? Number(account.balance)
@@ -380,15 +413,27 @@ export function buildCustomerPortalDoc(
     .filter(
       (inv) => inv && inv.status !== "void" && invoiceBelongsTo(inv, matchName),
     )
-    .map<PortalInvoice>((inv) => ({
-      number: String(inv.number || ""),
-      date: String(inv.date || ""),
-      amount: Number.isFinite(Number(inv.totalAmount))
-        ? Number(inv.totalAmount)
-        : 0,
-      status:
-        String(inv.status || "").toLowerCase() === "paid" ? "paid" : "unpaid",
-    }))
+    .map<PortalInvoice>((inv) => {
+      const saved = inv as SavedInvoice;
+      const found = stateOf(saved, today);
+      const said = String(inv.status || "").toLowerCase() === "paid";
+      // Without an amount nothing is settled because nothing is left.
+      const state =
+        found === "paid" && !said && !(Number(inv.totalAmount) > 0)
+          ? "unpaid"
+          : found;
+      return {
+        number: String(inv.number || ""),
+        date: String(inv.date || ""),
+        amount: Number.isFinite(Number(inv.totalAmount))
+          ? Number(inv.totalAmount)
+          : 0,
+        status: state === "paid" || said ? "paid" : "unpaid",
+        left: said ? 0 : balanceOf(saved),
+        state: STATE_LABELS[said ? "paid" : state],
+        due: dueOf(saved) || undefined,
+      };
+    })
     .sort((a, b) => Date.parse(b.date || "") - Date.parse(a.date || ""))
     .slice(0, PORTAL_INVOICE_LIMIT);
 
@@ -424,7 +469,15 @@ export function buildCustomerPortalDoc(
           count: mine.length,
         };
 
-  void now;
+  const aging = agingOf(
+    {
+      ...account,
+      // Here the balance is a figure already worked out.
+      balanceUsed: balance,
+    },
+    (input.transactions || []) as unknown as StatementTxn[],
+    today,
+  );
   return {
     token: input.token,
     customerName: accountName,
@@ -437,7 +490,6 @@ export function buildCustomerPortalDoc(
     utilisation: limit > 0 ? Math.round((balance / limit) * 100) : null,
     status: String(account.status || "active"),
     asAt: new Date(now).toISOString(),
-    periodDays: PORTAL_DEFAULT_EXPIRY_DAYS,
     transactions: mine,
     stationName: String(station.name || ""),
     stationPhone: station.phone ? String(station.phone) : undefined,
@@ -447,6 +499,11 @@ export function buildCustomerPortalDoc(
     invoices,
     paymentMethods,
     statement,
+    overdue: aging.overdue,
+    oldestDays: aging.oldestDays,
+    terms: Number(account.paymentTerms) || 0,
+    logoUrl: station.logo || undefined,
+    country: station.country || undefined,
     records: input.records || [],
     expiresAt: input.expiresAt,
   };
@@ -470,6 +527,13 @@ export function buildPaymentMethods(input: {
     accountReference?: string;
   } | null;
   kopokopo?: { enabled?: boolean; tillNumber?: string } | null;
+  /** The bank account in Settings, Business. */
+  bank?: {
+    bankName?: string;
+    branchName?: string;
+    accountHolder?: string;
+    accountNumber?: string;
+  } | null;
 }): PortalPaymentMethod[] {
   const out: PortalPaymentMethod[] = [];
   const mpesa = input.mpesa;
@@ -491,6 +555,17 @@ export function buildPaymentMethods(input: {
       number: String(kopo.tillNumber).trim(),
     });
   }
+  const bank = input.bank;
+  if (bank?.bankName?.trim() && bank.accountNumber?.trim())
+    out.push({
+      kind: "bank",
+      label: [bank.bankName, bank.branchName]
+        .map((x) => x?.trim())
+        .filter(Boolean)
+        .join(", "),
+      number: bank.accountNumber.trim(),
+      accountRef: bank.accountHolder?.trim() || undefined,
+    });
   return out;
 }
 
@@ -514,9 +589,12 @@ export async function createCustomerPortalLink(opts: {
   stationId?: string;
   records?: CustomerRecord[];
   currencySymbol: string;
+  bank?: Parameters<typeof buildPaymentMethods>[0]["bank"];
   expiryDays?: number;
   /** Re-publish the figures behind an existing link, keeping its address. */
   existing?: { token: string; expiresAt: string; createdAt?: string };
+  /** What the customer sees now: nothing is written when it is the same. */
+  shown?: CustomerPortalDocument;
 }): Promise<{ token: string; url: string; expiresAt: string } | null> {
   const config = normalizePortalConfig({
     expiryDays: opts.expiryDays ?? PORTAL_DEFAULT_EXPIRY_DAYS,
@@ -536,11 +614,15 @@ export async function createCustomerPortalLink(opts: {
         getMpesaConfig(opts.stationId),
         getKopokopoConfig(opts.stationId),
       ]);
-      paymentMethods = buildPaymentMethods({ mpesa, kopokopo });
+      paymentMethods = buildPaymentMethods({
+        mpesa,
+        kopokopo,
+        bank: opts.bank,
+      });
     } catch {
       // A config read failure must not block issuing a link; the customer
       // simply gets the page without a payment section.
-      paymentMethods = [];
+      paymentMethods = buildPaymentMethods({ bank: opts.bank });
     }
   }
 
@@ -555,6 +637,9 @@ export async function createCustomerPortalLink(opts: {
     currencySymbol: opts.currencySymbol,
     expiresAt,
   });
+
+  if (opts.shown && portalText(opts.shown) === portalText(doc))
+    return { token, url: customerPortalUrl(token), expiresAt };
 
   const record: CustomerPortalLinkRecord = {
     customerName: doc.customerName,
@@ -579,6 +664,10 @@ export async function createCustomerPortalLink(opts: {
   return { token, url: customerPortalUrl(token), expiresAt };
 }
 
+/** The page without the time it was made, to see whether anything differs. */
+export const portalText = (d: CustomerPortalDocument): string =>
+  JSON.stringify({ ...d, asAt: "" });
+
 /** Revoke one link. Deleting the document is what actually kills it. */
 export async function revokeCustomerPortalLink(
   token: string,
@@ -600,12 +689,23 @@ export async function listCustomerPortalLinks(options?: {
   accountId?: string;
   stationId?: string;
 }): Promise<
-  Array<CustomerPortalLinkRecord & { token: string; expired: boolean }>
+  Array<
+    CustomerPortalLinkRecord & {
+      token: string;
+      expired: boolean;
+      /** What the customer sees when they open it. */
+      document?: CustomerPortalDocument;
+    }
+  >
 > {
   try {
     const all = await cloudStorageService.getAll(LINK_PREFIX);
     const out: Array<
-      CustomerPortalLinkRecord & { token: string; expired: boolean }
+      CustomerPortalLinkRecord & {
+        token: string;
+        expired: boolean;
+        document?: CustomerPortalDocument;
+      }
     > = [];
     const now = Date.now();
     for (const [key, value] of Object.entries(all || {})) {
@@ -643,6 +743,10 @@ export async function listCustomerPortalLinks(options?: {
         expiresAt,
         revoked: meta?.revoked === true,
         expired: expiresAt ? Date.parse(expiresAt) < now : false,
+        document:
+          docLike?.token === token
+            ? (docLike as CustomerPortalDocument)
+            : undefined,
       });
     }
     return out.sort(

@@ -66,6 +66,7 @@ import {
 } from "@/react-app/lib/mini-site-service";
 import { PromoVideo } from "@/react-app/components/PromoVideo";
 import { formatNumber } from "@/react-app/utils/formatUtils";
+import { intlPhone } from "@/react-app/lib/intl-phone";
 import { resolveCountryCode } from "@/react-app/lib/geo-utils";
 
 type LoadState = "loading" | "missing" | "ready";
@@ -417,7 +418,7 @@ export function StationPageView({
   const waLink = useMemo(
     () =>
       whatsappLink(
-        doc?.whatsapp || doc?.phone || "",
+        intlPhone(doc.whatsapp || doc.phone, doc.country || "KE"),
         `Hello ${doc?.siteName || ""}, I found you online and have a question.`,
       ),
     [doc],

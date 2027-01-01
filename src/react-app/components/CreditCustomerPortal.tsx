@@ -1,318 +1,452 @@
-/* CreditCustomerPortal — reverse-engineered Codelab FMS "personalised
- * portal for Credit Customer": a shareable read-only snapshot the station
- * owner can copy and send to a credit customer — their current balance,
- * limit, recent activity, and payment instructions. Unlike the internal
- * Credit Accounts view, this formats a customer-facing card + copies a
- * ready-to-send WhatsApp/SMS text. Uses live credit account data.
+/**
+ * Customer Portal: every credit customer with their private page. What they
+ * owe, whether they have a page and opened it, and sending it to them.
  */
-import { Copy, Share2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useStations } from "@/react-app/context/StationContext";
-import { useFuel } from "@/react-app/context/FuelContext";
-import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import { getCurrencySymbol } from "@/react-app/lib/currency";
-import MiniSiteLink from "@/react-app/components/MiniSiteLink";
+import { ArrowLeft, Copy, Link2, MessageCircle, Search } from "lucide-react";
 import CustomerAccountLinkPanel from "@/react-app/components/CustomerAccountLinkPanel";
-import { miniSiteShareLine } from "@/react-app/lib/mini-site-service";
-import {
-  type CreditTransactionInput,
-  type InvoiceInput,
-} from "@/react-app/lib/customer-portal-service";
-import { toastSuccess } from "@/react-app/lib/toast";
-import { creditBalance, recordDay } from "@/react-app/lib/record-fields";
 import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
-import { useCustomerRecords } from "@/react-app/hooks/useCustomerRecords";
+import {
+  Ask,
+  Empty,
+  Field,
+  inputClass,
+  Stat,
+} from "@/react-app/components/ui/Bits";
+import {
+  usePortalLinks,
+  usePortalPages,
+  type PortalLink,
+} from "@/react-app/hooks/useCustomerPortal";
+import { agingOf } from "@/react-app/lib/customer-ledger";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { intlPhone } from "@/react-app/lib/intl-phone";
+import { miniSiteShareLine } from "@/react-app/lib/mini-site-service";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
+import { recordDay } from "@/react-app/lib/record-fields";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
-interface CreditAccountLike {
-  id: string;
-  customerName?: string;
-  name?: string;
-  creditLimit?: number;
-  phone?: string;
-  email?: string;
-  status?: string;
-  paymentInstructions?: string;
-}
-
-interface CreditTransactionLike {
-  id: string;
-  accountId: string;
-  type: string;
-  amount: number;
-  description?: string;
-  date?: string;
-  createdAt?: string;
-}
-
-function formatMoney(currency: string, n: number): string {
-  return `${currency}${n.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
+const FILTERS = [
+  ["all", "All"],
+  ["owes", "Owe money"],
+  ["late", "Late"],
+  ["none", "Without a page"],
+  ["ending", "Page ends soon"],
+] as const;
+type Filter = (typeof FILTERS)[number][0];
+const box =
+  "rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800";
+const soon = (l: PortalLink | undefined) =>
+  !!l && Date.parse(l.expiresAt) - Date.now() < 7 * 86_400_000;
 
 export default function CreditCustomerPortal({
   initialAccountId = "",
 }: {
-  /** Preselects a customer when arriving from the Credit Accounts list. */
+  /** Opens one customer when arriving from the Credit Accounts list. */
   initialAccountId?: string;
 } = {}) {
-  const { currentStation } = useStations();
-  const { state } = useFuel();
-  const stationId = currentStation?.id;
-  const currency = getCurrencySymbol();
-  // The station's saved invoices, so the customer's page can list what they
-  // owe. FuelContext is already mounted app-wide, so this is not a new fetch.
-  const invoices = useMemo(
-    () =>
-      // Invoices are keyed by number and do not carry it themselves.
-      Object.entries(state.invoices || {}).map(([number, invoice]) => ({
-        number,
-        ...(invoice as object),
-      })),
-    [state.invoices],
-  );
-
-  const { data: accounts } = useCloudKV<CreditAccountLike[]>(
-    "credit_accounts",
-    stationId,
-    [],
-  );
-  const { data: transactions } = useCloudKV<CreditTransactionLike[]>(
-    "credit_transactions",
-    stationId,
-    [],
-  );
-
-  const [accountId, setAccountId] = useState(initialAccountId);
-
-  // Arriving from the Credit Accounts list ("Account Page") preselects that
-  // customer. Applied in an effect, not the initializer, so a later deep-link
-  // into the already-mounted portal still switches accounts.
+  const pages = usePortalPages();
+  const {
+    links,
+    loading: linksLoading,
+    reload,
+  } = usePortalLinks(pages.stationId);
+  const { accounts, entries, currency } = pages;
+  const [chosen, setChosen] = useState(initialAccountId);
+  const [find, setFind] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [making, setMaking] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [openedAt] = useState(() => new Date().toISOString());
   useEffect(() => {
-    if (initialAccountId) setAccountId(initialAccountId);
+    if (initialAccountId) setChosen(initialAccountId);
   }, [initialAccountId]);
 
-  const account = (accounts || []).find((a) => a.id === accountId);
-  const accountName = account
-    ? account.customerName || account.name || "Customer"
-    : "";
+  const rows = useMemo(() => {
+    const today = todayLocalISO();
+    const live = new Map<string, PortalLink>();
+    for (const l of links)
+      if (!l.expired && !l.revoked && !live.has(l.accountId))
+        live.set(l.accountId, l);
+    return accounts
+      .map((a) => ({
+        account: a,
+        name: String(a.customerName || a.name || "No name"),
+        link: live.get(a.id),
+        ...agingOf(a, entries, today),
+      }))
+      .sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
+  }, [accounts, entries, links]);
+  const word = find.trim().toLowerCase();
+  const shown = rows.filter(
+    (r) =>
+      (!word ||
+        `${r.name} ${r.account.phone || ""}`.toLowerCase().includes(word)) &&
+      (filter === "all" ||
+        (filter === "owes" && r.balance > 0) ||
+        (filter === "late" && r.overdue > 0) ||
+        (filter === "none" && !r.link) ||
+        (filter === "ending" && soon(r.link))),
+  );
+  const money = (n: number) => `${currency} ${formatNumber(n, 2)}`;
+  const without = rows.filter((r) => !r.link && r.balance > 0);
+  const row = rows.find((r) => r.account.id === chosen);
 
-  const recent = useMemo(() => {
-    if (!account) return [];
-    return (transactions || [])
+  const makeAll = async () => {
+    setMaking(false);
+    let ok = 0;
+    for (const [i, r] of without.entries()) {
+      setProgress(`${i + 1} of ${without.length}`);
+      if (await pages.put(r.account).catch(() => null)) ok++;
+    }
+    setProgress("");
+    await reload();
+    if (ok === without.length)
+      toastSuccess(
+        `${ok} ${ok === 1 ? "page is" : "pages are"} ready to be sent.`,
+      );
+    else
+      toastError(
+        `${ok} of ${without.length} pages were made. Try the others again.`,
+      );
+  };
+
+  if (row) {
+    const { account } = row;
+    const records = pages.recordsOf(account);
+    const limit = Number(account.creditLimit) || 0;
+    const recent = entries
       .filter((t) => t.accountId === account.id)
       .sort((a, b) =>
-        (b.date || b.createdAt || "").localeCompare(
-          a.date || a.createdAt || "",
+        String(b.date || b.createdAt || "").localeCompare(
+          String(a.date || a.createdAt || ""),
         ),
       )
       .slice(0, 5);
-  }, [account, transactions]);
-
-  const { records, nameShared } = useCustomerRecords(
-    account ?? null,
-    stationId,
-  );
-  const [openedAt] = useState(() => new Date().toISOString());
-
-  const balance = creditBalance(account);
-  const limit = account?.creditLimit ?? 0;
-  const available = Math.max(0, limit - balance);
-  const stationName = currentStation?.name || "Your fuel station";
-
-  const portalText = useMemo(() => {
-    if (!account) return "";
-    // The station's public page carries the live prices and opening hours, so
-    // appending it here means the customer gets one message, not two. It is
-    // omitted entirely when nothing is published (miniSiteShareLine returns "").
-    const siteLine = miniSiteShareLine(stationId, "Prices and opening hours:");
-    const lines = [
-      `${stationName} — Credit Account Statement`,
-      `Customer: ${accountName}`,
-      `Balance: ${formatMoney(currency, balance)} of ${formatMoney(currency, limit)} limit`,
-      `Available credit: ${formatMoney(currency, available)}`,
-      ``,
-      `Recent activity:`,
-      ...recent.map(
-        (t) =>
-          `- ${recordDay(t.date || t.createdAt)}: ${t.type} ${formatMoney(currency, t.amount)}${t.description ? ` (${t.description})` : ""}`,
-      ),
-      ``,
-      `Please settle your balance at the station or via the agreed payment channel.`,
-      ...(siteLine ? ["", siteLine] : []),
-    ];
-    return lines.join("\n");
-  }, [
-    account,
-    accountName,
-    balance,
-    limit,
-    available,
-    recent,
-    stationName,
-    currency,
-    stationId,
-  ]);
-
-  const copyPortal = async () => {
-    if (!portalText) return;
-    try {
-      await navigator.clipboard.writeText(portalText);
-      toastSuccess("Portal snapshot copied — paste into WhatsApp/SMS/email.");
-    } catch {
-      toastSuccess("Select and copy the snapshot text manually.");
-    }
-  };
-
-  const shareWhatsApp = () => {
-    if (!portalText) return;
-    const phone = (account?.phone || "").replace(/\D/g, "");
-    const url = phone
-      ? `https://wa.me/${phone}?text=${encodeURIComponent(portalText)}`
-      : `https://wa.me/?text=${encodeURIComponent(portalText)}`;
-    window.open(url, "_blank", "noopener");
-  };
+    const site = miniSiteShareLine(pages.stationId, "Prices and hours:");
+    const text = [
+      `${pages.facts.name}, credit account`,
+      `Customer: ${row.name}`,
+      row.balance < 0
+        ? `Paid ahead: ${money(-row.balance)}`
+        : `To be paid: ${money(row.balance)}`,
+      ...(row.overdue > 0 ? [`Of this is late: ${money(row.overdue)}`] : []),
+      ...(limit > 0
+        ? [`Credit left: ${money(Math.max(0, limit - row.balance))}`]
+        : []),
+      ...(recent.length
+        ? [
+            "",
+            "Last entries:",
+            ...recent.map(
+              (t) =>
+                `${recordDay(t.date || t.createdAt)}: ${/pay/i.test(t.type) ? "payment" : "purchase"} ${money(Math.abs(Number(t.amount) || 0))}${t.description ? `, ${t.description}` : ""}`,
+            ),
+          ]
+        : []),
+      ...(account.paymentInstructions
+        ? ["", String(account.paymentInstructions)]
+        : []),
+      ...(site ? ["", site] : []),
+    ].join("\n");
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          className="btn btn-outline"
+          onClick={() => setChosen("")}
+        >
+          <ArrowLeft size={16} /> All customers
+        </button>
+        <div>
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+            {row.name}
+          </h3>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {account.phone || "No phone number"}
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Stat
+            label={row.balance < 0 ? "Paid ahead" : "Owes you"}
+            value={money(Math.abs(row.balance))}
+            tone={row.balance > 0 ? "warn" : "good"}
+          />
+          <Stat
+            label="Late"
+            value={money(row.overdue)}
+            note={
+              row.overdue > 0
+                ? `The oldest part for ${row.oldestDays} days`
+                : undefined
+            }
+            tone={row.overdue > 0 ? "bad" : "good"}
+          />
+          <Stat label="Limit" value={limit > 0 ? money(limit) : "None"} />
+          <Stat
+            label="Credit left"
+            value={
+              limit > 0 ? money(Math.max(0, limit - row.balance)) : "No limit"
+            }
+          />
+        </div>
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <CustomerAccountLinkPanel
+            accountId={account.id}
+            links={links}
+            onChanged={() => void reload()}
+          />
+          <section aria-label="Message" className={`${box} space-y-3 p-4`}>
+            <h4 className="font-semibold text-gray-900 dark:text-white">
+              The figures as a message
+            </h4>
+            <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-gray-100 p-3 font-sans text-sm text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+              {text}
+            </pre>
+            <div className="flex flex-wrap gap-2">
+              <a
+                className="btn btn-outline"
+                href={`https://wa.me/${intlPhone(account.phone, pages.facts.country)}?text=${encodeURIComponent(text)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <MessageCircle size={16} /> WhatsApp
+              </a>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() =>
+                  void navigator.clipboard.writeText(text).then(
+                    () => toastSuccess("Message copied."),
+                    () => toastError("Select the text and copy it."),
+                  )
+                }
+              >
+                <Copy size={16} /> Copy
+              </button>
+            </div>
+          </section>
+        </div>
+        {pages.nameShared(account) && (
+          <p
+            role="alert"
+            className="rounded-xl border border-amber-500 bg-amber-50 p-3 text-sm text-amber-950"
+          >
+            More than one account is named {row.name}. Invoices, fuel statements
+            and receipts are found by name, so they are left out: one customer
+            must not see those of the other. Give each account its own name to
+            show them.
+          </p>
+        )}
+        {records.length > 0 ? (
+          <CustomerRecordsList
+            records={records}
+            party={{
+              stationName: pages.facts.name,
+              customerName: row.name,
+              currencySymbol: currency,
+              asAt: openedAt,
+              logo: pages.facts.logo,
+            }}
+          />
+        ) : (
+          <Empty>There are no records of this customer yet.</Empty>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div className="card space-y-4 rounded border">
-      <div className="flex items-center gap-2">
-        <Share2 className="w-5 h-5 text-sky-500" />
-        <div>
-          <h4 className="font-bold text-gray-900 dark:text-white">
-            Credit Customer Portal
-          </h4>
-          <p className="text-xs text-gray-500">
-            See what a customer owes and share their account page and records
-            with them.
-          </p>
-        </div>
+    <div className="space-y-4">
+      <div>
+        <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+          Customer Portal
+        </h3>
+        <p className="text-sm text-gray-700 dark:text-gray-300">
+          Each credit customer can have a private page with what they owe, how
+          to pay and their papers, opened from a link without an account.
+        </p>
       </div>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Customer account</p>
-          <select
-            value={accountId}
-            onChange={(e) => setAccountId(e.target.value)}
-            className="px-2 py-1 rounded text-xs !min-h-0 h-8"
-          >
-            <option value="">Select account…</option>
-            {(accounts || []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.customerName || a.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <button
-          onClick={copyPortal}
-          className="btn btn-secondary !p-2 !text-xs"
-          disabled={!account}
-        >
-          <Copy className="w-3 h-3" /> Copy Snapshot
-        </button>
-        <button
-          onClick={shareWhatsApp}
-          className="btn btn-primary !p-2 !text-xs"
-          disabled={!account}
-        >
-          <Share2 className="w-3 h-3" /> WhatsApp
-        </button>
-      </div>
-
-      {account && (
-        <div className="rounded border border-sky-200 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-900/20 p-4 space-y-2">
-          <p className="font-semibold text-sm">
-            {stationName} — Credit Account
-          </p>
-          <p className="text-sm">{accountName}</p>
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div>
-              <p className="text-xs text-gray-500">Balance</p>
-              <p className="font-bold text-red-600">
-                {formatMoney(currency, balance)}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-gray-500">Limit</p>
-              <p className="font-bold">{formatMoney(currency, limit)}</p>
-            </div>
-            <div>
-              <p className="text-xs text-gray-500">Available</p>
-              <p className="font-bold text-emerald-600">
-                {formatMoney(currency, available)}
-              </p>
-            </div>
-          </div>
-          {recent.length > 0 && (
-            <div className="text-xs space-y-0.5">
-              <p className="font-semibold">Recent activity</p>
-              {recent.map((t) => (
-                <p key={t.id}>
-                  {recordDay(t.date || t.createdAt)} — {t.type}{" "}
-                  {formatMoney(currency, t.amount)}
-                  {t.description ? ` (${t.description})` : ""}
-                </p>
-              ))}
-            </div>
+      {accounts.length === 0 ? (
+        <div className="space-y-3">
+          <Empty>
+            {pages.loading
+              ? "Looking for your customers."
+              : "There are no credit customers yet."}
+          </Empty>
+          {!pages.loading && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => navigateToTab("credit", { subTab: "accounts" })}
+            >
+              Add a credit customer
+            </button>
           )}
         </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="Customers" value={rows.length} />
+            <Stat
+              label="With a page"
+              value={linksLoading ? "…" : rows.filter((r) => r.link).length}
+            />
+            <Stat
+              label="Owed to you"
+              value={money(
+                rows.reduce((n, r) => n + Math.max(0, r.balance), 0),
+              )}
+            />
+            <Stat
+              label="Late"
+              value={money(rows.reduce((n, r) => n + r.overdue, 0))}
+              tone={rows.some((r) => r.overdue > 0) ? "bad" : "good"}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="relative min-w-[12rem] flex-1">
+              <span className="sr-only">Search a customer</span>
+              <Search
+                size={16}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+              />
+              <input
+                type="search"
+                className={`${inputClass} !pl-9`}
+                placeholder="Search a name or phone number"
+                value={find}
+                onChange={(e) => setFind(e.target.value)}
+              />
+            </label>
+            <select
+              className={`${inputClass} !w-auto`}
+              aria-label="Which customers"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as Filter)}
+            >
+              {FILTERS.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {without.length > 0 && !linksLoading && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!!progress || pages.loading}
+                onClick={() => setMaking(true)}
+              >
+                <Link2 size={16} />
+                {progress
+                  ? `Making ${progress}`
+                  : `Make ${without.length} missing ${without.length === 1 ? "page" : "pages"}`}
+              </button>
+            )}
+          </div>
+
+          {shown.length === 0 ? (
+            <Empty>No customer fits this search.</Empty>
+          ) : (
+            <ul
+              className={`${box} divide-y divide-gray-200 dark:divide-gray-700`}
+            >
+              {shown.map((r) => (
+                <li key={r.account.id}>
+                  <button
+                    type="button"
+                    onClick={() => setChosen(r.account.id)}
+                    className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-white/5"
+                  >
+                    <span className="min-w-0 flex-1 basis-40">
+                      <span className="block break-words font-medium text-gray-900 dark:text-white">
+                        {r.name}
+                      </span>
+                      <span className="block text-sm text-gray-600 dark:text-gray-300">
+                        {!r.link
+                          ? "No page"
+                          : `Page until ${new Date(r.link.expiresAt).toLocaleDateString("en-GB", { dateStyle: "medium" })}`}
+                      </span>
+                    </span>
+                    <span className="text-right text-sm tabular-nums">
+                      <span className="block font-semibold text-gray-900 dark:text-white">
+                        {r.balance < 0
+                          ? `${money(-r.balance)} paid ahead`
+                          : money(r.balance)}
+                      </span>
+                      {r.overdue > 0 && (
+                        <span className="block text-red-700 dark:text-red-300">
+                          {money(r.overdue)} late
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <section className={`${box} space-y-3 p-4`} aria-label="Settings">
+            <h4 className="font-semibold text-gray-900 dark:text-white">
+              For all pages
+            </h4>
+            <label className="flex items-start gap-2 text-sm text-gray-800 dark:text-gray-200">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={pages.config.inStep}
+                onChange={(e) => pages.setConfig({ inStep: e.target.checked })}
+              />
+              <span>
+                Put new purchases and payments on the pages by itself, while the
+                app is open
+              </span>
+            </label>
+            <Field label="A link works for" className="max-w-xs">
+              <select
+                className={inputClass}
+                value={pages.config.expiryDays}
+                onChange={(e) =>
+                  pages.setConfig({ expiryDays: Number(e.target.value) })
+                }
+              >
+                {[...new Set([7, 30, 90, 180, 365, pages.config.expiryDays])]
+                  .sort((a, b) => a - b)
+                  .map((d) => (
+                    <option key={d} value={d}>
+                      {d} days
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              The pages name your phone number, bank account and M-PESA numbers
+              from Settings. Check them before you send a link.
+            </p>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => navigateToTab("settings", { subTab: "company" })}
+            >
+              Check them
+            </button>
+          </section>
+        </>
       )}
-
-      {nameShared && (
-        <p className="rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-sm text-amber-900 dark:text-amber-200">
-          More than one credit account is named {accountName}. Invoices, fuel
-          statements and receipts are linked by name, so they are left out to
-          avoid showing one customer another's records. Give each account a
-          different name to include them.
-        </p>
+      {making && (
+        <Ask
+          title={`Make ${without.length} ${without.length === 1 ? "page" : "pages"}?`}
+          yes="Make them"
+          onNo={() => setMaking(false)}
+          onYes={() => void makeAll()}
+        >
+          For every customer who owes money and has no page. Nothing is sent:
+          you send each link yourself.
+        </Ask>
       )}
-
-      {account && records.length > 0 && (
-        <CustomerRecordsList
-          records={records}
-          party={{
-            stationName,
-            customerName: accountName,
-            currencySymbol: currency,
-            asAt: openedAt,
-          }}
-        />
-      )}
-
-      {/* Shareable account PAGE for this one customer — the second mini site.
-          Unlike the snapshot above (static text), this is a real link the
-          customer opens to see their own balance; unguessable, expiring and
-          revocable. */}
-      <CustomerAccountLinkPanel
-        account={
-          account
-            ? {
-                id: account.id,
-                customerName: account.customerName || account.name,
-                balance,
-                creditLimit: account.creditLimit,
-                status: account.status,
-                phone: account.phone,
-                paymentInstructions: account.paymentInstructions,
-              }
-            : null
-        }
-        transactions={(transactions || []) as CreditTransactionInput[]}
-        invoices={invoices as InvoiceInput[]}
-        station={{
-          name: currentStation?.name,
-          phone: currentStation?.phone,
-          email: currentStation?.email,
-        }}
-        stationId={stationId}
-        currencySymbol={currency}
-      />
-
-      {/* The same public link that goes out in the statement above — shown
-          here so the owner can preview or send it on its own. */}
-      <MiniSiteLink variant="inline" className="pt-1" />
     </div>
   );
 }

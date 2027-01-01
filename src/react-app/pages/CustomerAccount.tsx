@@ -29,7 +29,6 @@ import {
   Check,
   ArrowDownLeft,
   ArrowUpRight,
-  CircleDot,
   FileText,
   MessageCircle,
 } from "lucide-react";
@@ -39,14 +38,15 @@ import {
   customerPortalUrl,
   type CustomerPortalDocument,
 } from "@/react-app/lib/customer-portal-service";
-import { SUPPORT_EMAIL } from "@/react-app/config/support-contact";
+import { intlPhone } from "@/react-app/lib/intl-phone";
+import { whatsappLink } from "@/react-app/lib/mini-site-service";
 import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
 
 type LoadState = "loading" | "missing" | "ready";
 
 function money(symbol: string, n: number): string {
   const value = Number.isFinite(n) ? n : 0;
-  return `${symbol}${value.toLocaleString(undefined, {
+  return `${symbol} ${value.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -88,6 +88,7 @@ export default function CustomerAccount() {
   // Guards the view counter against React's double-invoked effects in dev,
   // which would otherwise record two views for one visit.
   const countedRef = useRef(false);
+  const [wrong, setWrong] = useState(false);
 
   useAlwaysNoindex();
 
@@ -95,6 +96,14 @@ export default function CustomerAccount() {
     let cancelled = false;
     setState("loading");
     setDoc(null);
+    // Opened again after a while: the station may have written something new.
+    const again = () => {
+      if (document.visibilityState !== "visible") return;
+      void fetchCustomerPortalDoc(token).then(
+        (d) => !cancelled && d && setDoc(d),
+      );
+    };
+    document.addEventListener("visibilitychange", again);
     (async () => {
       const found = await fetchCustomerPortalDoc(token);
       if (cancelled) return;
@@ -115,6 +124,7 @@ export default function CustomerAccount() {
     })();
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", again);
     };
   }, [token]);
 
@@ -146,12 +156,16 @@ export default function CustomerAccount() {
             This account link is not available
           </h1>
           <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-            The link may have expired, or the station may have replaced it. Ask
-            the station to send you a new one.
+            The link may have ended, or you may be without a connection. Ask the
+            station to send you a new one.
           </p>
-          <p className="mt-3 text-xs text-gray-500 dark:text-gray-500">
-            {SUPPORT_EMAIL}
-          </p>
+          <button
+            type="button"
+            className="btn btn-outline mx-auto mt-4"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
@@ -172,9 +186,17 @@ export default function CustomerAccount() {
       <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-5">
         {/* Header: who this is from */}
         <header className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
-              Account statement
+          {doc.logoUrl && !wrong && (
+            <img
+              src={doc.logoUrl}
+              alt=""
+              onError={() => setWrong(true)}
+              className="h-14 w-14 shrink-0 rounded-lg bg-white object-contain p-1"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              Your account with
             </p>
             <h1 className="text-xl font-bold text-gray-900 dark:text-white truncate">
               {doc.stationName || "Your station"}
@@ -211,13 +233,27 @@ export default function CustomerAccount() {
         <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-5">
           <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
             <Wallet className="w-4 h-4" />
-            <span className="text-xs uppercase tracking-wide">
-              Outstanding balance
+            <span className="text-sm">
+              {doc.balance < 0 ? "Paid ahead" : "To be paid"}
             </span>
           </div>
           <p className="mt-1 text-3xl font-bold text-gray-900 dark:text-white tabular-nums">
-            {money(doc.currencySymbol, doc.balance)}
+            {money(doc.currencySymbol, Math.abs(doc.balance))}
           </p>
+          {(doc.overdue || 0) > 0 && (
+            <p className="mt-1 text-sm font-medium text-red-700 dark:text-red-300">
+              {money(doc.currencySymbol, doc.overdue || 0)} of this is late
+              {doc.oldestDays
+                ? `, the oldest part for ${doc.oldestDays} days`
+                : ""}
+              .
+            </p>
+          )}
+          {doc.balance > 0 && !(doc.overdue || 0) && (doc.terms || 0) > 0 && (
+            <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">
+              Each purchase is to be paid within {doc.terms} days.
+            </p>
+          )}
 
           {hasLimit ? (
             <div className="mt-4">
@@ -241,17 +277,111 @@ export default function CustomerAccount() {
               )}
             </div>
           ) : (
-            <p className="mt-2 text-xs text-gray-500 dark:text-gray-500">
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
               No credit limit is set on this account.
             </p>
           )}
 
           <p className="mt-3 flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-500">
             <CalendarClock className="w-3.5 h-3.5" />
-            As at {new Date(doc.asAt).toLocaleString()} ·{" "}
-            <CircleDot className="w-3 h-3" /> {doc.status}
+            From the books of{" "}
+            {new Date(doc.asAt).toLocaleString("en-GB", {
+              dateStyle: "medium",
+              timeStyle: "short",
+            })}
+            {/active/i.test(doc.status) ? "" : `. Account: ${doc.status}`}
           </p>
         </section>
+
+        {/* Payment instructions + channels + contact (only what the station
+            configured — a wrong paybill number sends money to a stranger). */}
+        {(doc.paymentInstructions ||
+          doc.paymentMethods.length > 0 ||
+          doc.stationPhone ||
+          doc.stationEmail) && (
+          <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+              Pay your account
+            </h2>
+            {doc.paymentInstructions && (
+              <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-line">
+                {doc.paymentInstructions}
+              </p>
+            )}
+            {doc.paymentMethods.length > 0 && (
+              <ul className="space-y-2">
+                {doc.paymentMethods.map((m) => (
+                  <li
+                    key={`${m.kind}-${m.number}`}
+                    className="rounded-lg border border-gray-200 dark:border-white/10 px-3 py-2"
+                  >
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {m.label}
+                    </p>
+                    <p className="flex items-center justify-between gap-2 font-mono text-base font-semibold text-gray-900 dark:text-white">
+                      {m.number}
+                      <button
+                        type="button"
+                        aria-label={`Copy the number ${m.number}`}
+                        className="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 dark:border-white/10"
+                        onClick={() =>
+                          void navigator.clipboard?.writeText(m.number)
+                        }
+                      >
+                        <Copy className="h-4 w-4" />
+                      </button>
+                    </p>
+                    {m.accountRef && (
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {m.kind === "bank" ? "Name" : "Account"}: {m.accountRef}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {doc.stationPhone && doc.balance > 0 && (
+              <PaidNote doc={doc} phone={doc.stationPhone} />
+            )}
+            <div className="flex flex-wrap gap-2">
+              {doc.stationPhone && (
+                <a
+                  href={`tel:${doc.stationPhone.replace(/[^\d+]/g, "")}`}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-emerald-700 !text-white text-sm"
+                  aria-label="Call the station"
+                >
+                  <Phone className="w-4 h-4" /> Call station
+                </a>
+              )}
+              {doc.stationEmail && (
+                <a
+                  href={`mailto:${doc.stationEmail}?subject=${encodeURIComponent(
+                    `Account query — ${doc.customerName}`,
+                  )}&body=${encodeURIComponent(
+                    `Hello ${doc.stationName || "there"},\n\nI have a query about my account.\n\nAccount: ${doc.customerName}\nBalance shown: ${money(doc.currencySymbol, doc.balance)}\n\nMy question:\n`,
+                  )}`}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 dark:border-white/10 text-sm text-gray-700 dark:text-gray-300"
+                  aria-label="Email the station about this account"
+                >
+                  <Mail className="w-4 h-4" /> Message station
+                </a>
+              )}
+              {doc.stationPhone && (
+                <a
+                  href={`https://wa.me/${intlPhone(doc.stationPhone, doc.country)}?text=${encodeURIComponent(
+                    `Hello ${doc.stationName || "there"}, I have a query about the account of ${doc.customerName} (balance ${money(doc.currencySymbol, doc.balance)}).`,
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 dark:border-white/10 text-sm text-gray-700 dark:text-gray-300"
+                  aria-label="Message the station on WhatsApp"
+                >
+                  <MessageCircle className="w-4 h-4" /> WhatsApp
+                </a>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Statement summary — totals over exactly the rows listed below, so
             the figures and the list can never disagree. */}
@@ -259,9 +389,7 @@ export default function CustomerAccount() {
           <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-5">
             <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
               <FileText className="w-4 h-4" />
-              <span className="text-xs uppercase tracking-wide">
-                Statement summary
-              </span>
+              <span className="text-sm">Statement summary</span>
             </div>
             <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
@@ -314,6 +442,7 @@ export default function CustomerAccount() {
               customerName: doc.customerName,
               currencySymbol: doc.currencySymbol,
               asAt: doc.asAt,
+              logo: doc.logoUrl,
             }}
           />
         )}
@@ -345,6 +474,7 @@ export default function CustomerAccount() {
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400">
                         {shortDate(inv.date)}
+                        {!paid && inv.due ? `, due ${shortDate(inv.due)}` : ""}
                       </p>
                     </span>
                     <span
@@ -354,10 +484,20 @@ export default function CustomerAccount() {
                           : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
                       }`}
                     >
-                      {paid ? "Paid" : "Unpaid"}
+                      {inv.state || (paid ? "Paid" : "Unpaid")}
                     </span>
                     <span className="text-sm font-medium text-gray-900 dark:text-white tabular-nums">
-                      {money(doc.currencySymbol, inv.amount)}
+                      {money(
+                        doc.currencySymbol,
+                        paid ? inv.amount : (inv.left ?? inv.amount),
+                      )}
+                      {!paid &&
+                        inv.left !== undefined &&
+                        inv.left < inv.amount && (
+                          <span className="block text-xs font-normal text-gray-600 dark:text-gray-400">
+                            left of {money(doc.currencySymbol, inv.amount)}
+                          </span>
+                        )}
                     </span>
                   </li>
                 );
@@ -424,96 +564,76 @@ export default function CustomerAccount() {
           )}
         </section>
 
-        {/* Payment instructions + channels + contact (only what the station
-            configured — a wrong paybill number sends money to a stranger). */}
-        {(doc.paymentInstructions ||
-          doc.paymentMethods.length > 0 ||
-          doc.stationPhone ||
-          doc.stationEmail) && (
-          <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-              Settle your account
-            </h2>
-            {doc.paymentInstructions && (
-              <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-line">
-                {doc.paymentInstructions}
-              </p>
-            )}
-            {doc.paymentMethods.length > 0 && (
-              <ul className="space-y-2">
-                {doc.paymentMethods.map((m) => (
-                  <li
-                    key={`${m.kind}-${m.number}`}
-                    className="rounded-lg border border-gray-200 dark:border-white/10 px-3 py-2"
-                  >
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      {m.label}
-                    </p>
-                    <p className="text-sm font-semibold text-gray-900 dark:text-white font-mono">
-                      {m.number}
-                    </p>
-                    {m.accountRef && (
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        Account: {m.accountRef}
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {doc.stationPhone && (
-                <a
-                  href={`tel:${doc.stationPhone.replace(/[^\d+]/g, "")}`}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-emerald-700 !text-white text-sm"
-                  aria-label="Call the station"
-                >
-                  <Phone className="w-4 h-4" /> Call station
-                </a>
-              )}
-              {doc.stationEmail && (
-                <a
-                  href={`mailto:${doc.stationEmail}?subject=${encodeURIComponent(
-                    `Account query — ${doc.customerName}${doc.accountId ? ` (${doc.accountId})` : ""}`,
-                  )}&body=${encodeURIComponent(
-                    `Hello ${doc.stationName || "there"},\n\nI have a query about my account.\n\nAccount: ${doc.accountId || "—"}\nBalance shown: ${money(doc.currencySymbol, doc.balance)}\n\nMy question:\n`,
-                  )}`}
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 dark:border-white/10 text-sm text-gray-700 dark:text-gray-300"
-                  aria-label="Email the station about this account"
-                >
-                  <Mail className="w-4 h-4" /> Message station
-                </a>
-              )}
-              {/* WhatsApp uses the station's configured number only — no
-                  guessed country code, which is how wrong numbers happen. */}
-              {doc.stationPhone && (
-                <a
-                  href={`https://wa.me/${doc.stationPhone.replace(/[^\d]/g, "")}?text=${encodeURIComponent(
-                    `Hello ${doc.stationName || "there"}, I have a query about my account ${doc.accountId || ""} (balance ${money(doc.currencySymbol, doc.balance)}).`,
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-gray-200 dark:border-white/10 text-sm text-gray-700 dark:text-gray-300"
-                  aria-label="Message the station on WhatsApp"
-                >
-                  <MessageCircle className="w-4 h-4" /> WhatsApp
-                </a>
-              )}
-            </div>
-          </section>
-        )}
-
         <footer className="text-center text-xs text-gray-500 dark:text-gray-500 pb-6">
           <p>
             This statement was issued by {doc.stationName || "your station"} and
             is valid until {shortDate(doc.expiresAt)}.
           </p>
           <p className="mt-1">
-            Figures are a snapshot, not a live balance. Questions?{" "}
-            {SUPPORT_EMAIL}
+            New purchases and payments appear after the station has written them
+            down. Something wrong? Tell the station.
           </p>
         </footer>
       </div>
     </div>
+  );
+}
+
+/** Tells the station about a payment, with what it needs to find it. */
+function PaidNote({
+  doc,
+  phone,
+}: {
+  doc: CustomerPortalDocument;
+  phone: string;
+}) {
+  const [amount, setAmount] = useState("");
+  const [code, setCode] = useState("");
+  const text = `Hello ${doc.stationName}, I paid ${doc.currencySymbol} ${amount} for the account of ${doc.customerName}.${code ? ` The payment code is ${code.toUpperCase()}.` : ""} Please write it in my account.`;
+  const field =
+    "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-base text-gray-900 dark:border-white/20 dark:bg-white/5 dark:text-white";
+  const ok = Number(amount) > 0;
+  return (
+    <details className="rounded-lg border border-gray-200 p-3 dark:border-white/10">
+      <summary className="min-h-8 cursor-pointer text-sm font-medium text-gray-900 dark:text-white">
+        I have paid, tell the station
+      </summary>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className="text-sm text-gray-800 dark:text-gray-200">
+          Amount
+          <input
+            className={field}
+            inputMode="decimal"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))}
+          />
+        </label>
+        <label className="text-sm text-gray-800 dark:text-gray-200">
+          M-PESA or bank code
+          <input
+            className={`${field} uppercase`}
+            autoCapitalize="characters"
+            value={code}
+            onChange={(e) =>
+              setCode(e.target.value.replace(/[^\w-]/g, "").slice(0, 30))
+            }
+          />
+        </label>
+      </div>
+      <a
+        aria-disabled={!ok}
+        className={`btn btn-primary mt-3 ${ok ? "" : "pointer-events-none opacity-50"}`}
+        href={
+          ok ? whatsappLink(intlPhone(phone, doc.country), text) : undefined
+        }
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <MessageCircle className="h-4 w-4" /> Send on WhatsApp
+      </a>
+      <p className="mt-2 text-xs text-gray-600 dark:text-gray-400">
+        Your balance changes after the station has checked the payment.
+      </p>
+    </details>
   );
 }
