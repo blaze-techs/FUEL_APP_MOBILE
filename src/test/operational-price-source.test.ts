@@ -109,9 +109,10 @@ describe("legacy price consumers validate before falling back", () => {
     expect(src).toMatch(/isPlausibleStationPrice\(/);
   });
 
-  it("DeliveryTracker validates the legacy scalar", () => {
+  it("DeliveryTracker takes prices from the Fuel Type Manager only", () => {
     const src = read("src/react-app/components/DeliveryTracker.tsx");
-    expect(src).toMatch(/isPlausibleStationPrice\(/);
+    expect(src).toMatch(/getPriceFor\(/);
+    expect(src).not.toMatch(/state\.(petrol|diesel|kerosene)Price/);
   });
 
   it("PointOfSale refuses to sell a fuel with no configured price", () => {

@@ -4,6 +4,8 @@
  * trimmed).
  */
 
+import { normalizeFuelType } from "@/react-app/config/pricing";
+
 export interface ContractPriceRule {
   id: string;
   customer: string;
@@ -21,9 +23,12 @@ export function resolveContractPrice(
   const cust = (customer || "").trim().toLowerCase();
   const fuel = (fuelLabel || "").trim().toLowerCase();
   if (!cust || !fuel) return std;
+  // "Super Petrol", "petrol" and "PMS" are the same fuel.
+  const kind = normalizeFuelType(fuel);
   const hit = (rules || []).find(
     (r) =>
-      r.fuelType.trim().toLowerCase() === fuel &&
+      (r.fuelType.trim().toLowerCase() === fuel ||
+        (!!kind && normalizeFuelType(r.fuelType) === kind)) &&
       r.customer.trim().toLowerCase() === cust &&
       r.price > 0,
   );

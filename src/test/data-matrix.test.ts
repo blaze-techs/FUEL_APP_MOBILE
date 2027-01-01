@@ -24,7 +24,10 @@ function sourceOf(file: string): string {
 }
 
 function libSourceOf(fragment: string): string {
-  const p = join(LIB_DIR, fragment);
+  // "x.ts" is in lib; "hooks/x.ts" says its own folder.
+  const p = fragment.includes("/")
+    ? join(LIB_DIR, "..", fragment)
+    : join(LIB_DIR, fragment);
   return existsSync(p) ? readFileSync(p, "utf8") : "";
 }
 

@@ -782,7 +782,7 @@ const initialState: FuelState = {
       label: "Maintenance",
       originalLabel: "Maintenance",
       description: "Equipment maintenance & servicing schedules",
-      order: 17,
+      order: 18,
       visible: true,
     },
     // ─── ANALYTICS & REPORTING TABS (Regularly Used) ───
@@ -791,7 +791,7 @@ const initialState: FuelState = {
       label: "Reports Center",
       originalLabel: "Reports Center",
       description: "Generate business reports and analytics",
-      order: 18,
+      order: 19,
       visible: true,
     },
     {
@@ -799,7 +799,7 @@ const initialState: FuelState = {
       label: "Analytics",
       originalLabel: "Analytics",
       description: "Predictions, trends & business intelligence",
-      order: 19,
+      order: 20,
       visible: true,
     },
     {
@@ -807,7 +807,7 @@ const initialState: FuelState = {
       label: "Audit Trail",
       originalLabel: "Audit Trail",
       description: "Complete activity log for compliance",
-      order: 20,
+      order: 21,
       visible: true,
     },
     // ─── ADMINISTRATIVE TABS (Occasionally Used) ───

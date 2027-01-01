@@ -139,17 +139,31 @@ export default function CreditAgingReport() {
                   </td>
                   <td className="p-2 text-right">
                     {r.accountId && (
-                      <button
-                        type="button"
-                        className="text-sm font-medium text-blue-700 underline dark:text-blue-300"
-                        onClick={() =>
-                          navigateToTab("credit", {
-                            customerName: r.name,
-                          } satisfies CreditPrefill)
-                        }
-                      >
-                        Open
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="text-sm font-medium text-blue-700 underline dark:text-blue-300"
+                          onClick={() =>
+                            navigateToTab("credit", {
+                              customerName: r.name,
+                            } satisfies CreditPrefill)
+                          }
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          className="ml-3 text-sm font-medium text-blue-700 underline dark:text-blue-300"
+                          onClick={() =>
+                            navigateToTab("credit", {
+                              customerName: r.name,
+                              subTab: "portal",
+                            } satisfies CreditPrefill)
+                          }
+                        >
+                          Account page
+                        </button>
+                      </>
                     )}
                   </td>
                 </tr>

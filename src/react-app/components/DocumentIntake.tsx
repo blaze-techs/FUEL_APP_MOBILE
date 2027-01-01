@@ -13,6 +13,7 @@ import { getVATRate } from "@/react-app/config/pricing";
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
+  clientOf,
   KINDS,
   findSaved,
   missingIn,
@@ -631,12 +632,34 @@ export default function DocumentIntake({
         ],
       }),
     );
-    await put("customerFuel", (x) =>
-      dispatch({
-        type: "SET_CLIENTS",
-        payload: x.reduce(withCustomerFuel, latest.current.clients),
-      }),
-    );
+    await put("customerFuel", async (x) => {
+      const now = latest.current;
+      // The sheet that is open is newer than its saved copy.
+      const saved = clientOf(now.clients, now.deliveredTo)?.[0];
+      const name = saved || now.deliveredTo?.trim();
+      const clients =
+        name && now.deliveryData?.rows?.length
+          ? {
+              ...now.clients,
+              [name]: {
+                ...now.clients[name],
+                ...now.deliveryData,
+                deliveredTo: now.deliveredTo,
+              },
+            }
+          : now.clients;
+      const next = x.reduce(withCustomerFuel, clients);
+      dispatch({ type: "SET_CLIENTS", payload: next });
+      if (name && Array.isArray(next[name]?.rows))
+        dispatch({
+          type: "SET_DELIVERY_DATA",
+          payload: {
+            columns: next[name].columns,
+            rows: next[name].rows,
+            totals: next[name].totals,
+          },
+        });
+    });
     await put("expense", (x) =>
       change("expenses_data", stationId, (now) => [
         ...x.map((i) => expenseOf(i, stationId || "default")),

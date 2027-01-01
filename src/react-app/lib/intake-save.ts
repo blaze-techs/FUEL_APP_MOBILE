@@ -89,6 +89,7 @@ export function withCustomerFuel(
   const f = i.fields;
   const pays = f.entry === "payment";
   const row: DeliveryRow = {
+    _id: `dlv-${i.id}`,
     date: f.date,
     reg: pays ? "PAYMENT" : (f.reg || "").toUpperCase(),
     fuel: pays ? "" : getFuelLabel(f.fuel) || f.fuel || "",
@@ -99,12 +100,14 @@ export function withCustomerFuel(
   };
   const found = clientOf(clients, f.customer);
   const name = found?.[0] ?? f.customer.trim();
-  const old = found?.[1] ?? {
+  // A customer known from an invoice has a phone here, but no sheet yet.
+  const old = {
     columns: COLUMNS,
     rows: [],
     totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
     deliveredTo: name,
     year: Number(f.date.slice(0, 4)),
+    ...found?.[1],
   };
   const rows = [...(old.rows || [])];
   let at = rows.length;

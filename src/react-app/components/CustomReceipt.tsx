@@ -1,21 +1,21 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Download,
   Eye,
   Plus,
   Save,
-  Share2,
   Trash2,
   FilePlus2,
   RotateCcw,
   Upload,
 } from "lucide-react";
+import { useKnownCustomers } from "@/react-app/components/DocumentFields";
+import { LivePreview, PdfDialog } from "@/react-app/components/PdfPreview";
+import { balanceOf, type SavedInvoice } from "@/react-app/lib/invoices";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import {
-  exportCustomReceiptPDF,
-  type PdfOutputAction,
+  buildReceiptPdf,
   type CustomReceiptPdfData,
 } from "@/react-app/lib/invoice-pdf";
 import {
@@ -42,9 +42,21 @@ const newLine = (): ReceiptLine => ({
   quantity: 1,
   rate: 0,
 });
-const blankReceipt = (company: any, currency: string): CustomReceipt => ({
+/** RCT-0001, RCT-0002: one after the highest that is saved. */
+const nextReceiptNumber = (saved: CustomReceipt[] | null | undefined) => {
+  const used = (Array.isArray(saved) ? saved : [])
+    .map((r) => /^RCT-(\d{1,5})$/.exec(r?.receiptNumber || "")?.[1])
+    .map(Number)
+    .filter(Number.isFinite);
+  return `RCT-${String(Math.max(0, ...used) + 1).padStart(4, "0")}`;
+};
+const blankReceipt = (
+  company: any,
+  currency: string,
+  receiptNumber: string,
+): CustomReceipt => ({
   id: crypto.randomUUID(),
-  receiptNumber: "RCT-" + Date.now().toString().slice(-6),
+  receiptNumber,
   receiptDate: today(),
   invoiceReference: "",
   companyData: {
@@ -99,11 +111,46 @@ export default function CustomReceipt() {
   const currency = /^[A-Z]{3}$/.test(companyCode)
     ? companyCode
     : currentStation?.currency || getDetectedCurrency();
-  const symbol = getCurrencySymbol(currency);
   const [draft, setDraft] = useState<CustomReceipt>(() =>
-    blankReceipt(state.companyData, currency),
+    blankReceipt(state.companyData, currency, nextReceiptNumber(savedReceipts)),
   );
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<CustomReceipt | null>(null);
+  // The saved receipts arrive after the form is open.
+  useEffect(() => {
+    if (loading || editingId || draft.customerName) return;
+    const receiptNumber = nextReceiptNumber(savedReceipts);
+    setDraft((d) =>
+      /^RCT-\d+$/.test(d.receiptNumber) ? { ...d, receiptNumber } : d,
+    );
+  }, [loading, savedReceipts]);
+  const known = useKnownCustomers();
+  /** Fill the receipt from an invoice: its customer, items and payment. */
+  const fromInvoice = (no: string) => {
+    const inv = (state.invoices || {})[no] as SavedInvoice | undefined;
+    if (!inv) return update({ invoiceReference: no });
+    const last = inv.payments?.[inv.payments.length - 1];
+    update({
+      invoiceReference: no,
+      customerName: inv.customer?.name || inv.customerName || "",
+      customerAddress: inv.customer?.address || "",
+      subject: `Payment of invoice ${no}`,
+      currency: inv.currency || currency,
+      taxEnabled: Number(inv.taxRate) > 0,
+      taxRate: Number(inv.taxRate) || draft.taxRate,
+      paymentStatus: balanceOf(inv) > 0 ? "Partially Paid" : "Paid in Full",
+      paymentMethod: last
+        ? [last.method, last.reference].filter(Boolean).join(" ")
+        : draft.paymentMethod,
+      items: (inv.items || []).map((i) => ({
+        id: crypto.randomUUID(),
+        description: String(i.desc || ""),
+        details: "",
+        quantity: Number(i.qty) || 0,
+        rate: Number(i.price) || 0,
+      })),
+    });
+  };
   const items = draft.items || [];
   const subtotal = useMemo(
     () =>
@@ -139,7 +186,13 @@ export default function CustomReceipt() {
       ),
     });
   const reset = () => {
-    setDraft(blankReceipt(state.companyData, currency));
+    setDraft(
+      blankReceipt(
+        state.companyData,
+        currency,
+        nextReceiptNumber(savedReceipts),
+      ),
+    );
     setEditingId(null);
   };
   const save = () => {
@@ -185,29 +238,16 @@ export default function CustomReceipt() {
     setEditingId(saved.id);
     toastSuccess("Custom receipt saved to this station.");
   };
-  const exportPdf = async (action: PdfOutputAction) => {
-    try {
-      await exportCustomReceiptPDF(
-        {
-          ...draft,
-          companyData: {
-            ...draft.companyData,
-            logo: draft.companyData?.logo || state.companyData?.logo || "",
-          },
-          subtotal,
-          taxAmount: tax,
-          totalAmount: total,
-          currency: draft.currency || currency,
-        },
-        action,
-      );
-    } catch (error) {
-      toastError(
-        error instanceof Error
-          ? error.message
-          : "Could not create the receipt PDF.",
-      );
-    }
+  const draftPdf = {
+    ...draft,
+    companyData: {
+      ...draft.companyData,
+      logo: draft.companyData?.logo || state.companyData?.logo || "",
+    },
+    subtotal,
+    taxAmount: tax,
+    totalAmount: total,
+    currency: draft.currency || currency,
   };
   const edit = (receipt: CustomReceipt) => {
     setDraft({
@@ -259,9 +299,7 @@ export default function CustomReceipt() {
             Custom Receipt Builder
           </h2>
           <p className="mt-1 max-w-3xl text-sm text-gray-500 dark:text-gray-400">
-            Create a branded official receipt in the style of your reference:
-            customer, invoice reference, item details, optional VAT, payment
-            summary, bank details and signatory/stamp area.
+            An official receipt with your logo, customer, items, tax and stamp.
           </p>
         </div>
         <button
@@ -272,7 +310,7 @@ export default function CustomReceipt() {
           <FilePlus2 size={16} /> New receipt
         </button>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,0.8fr)] gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-5">
         <div className="space-y-5">
           <section className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4 sm:p-5 space-y-4">
             <h3 className="font-semibold text-gray-900 dark:text-white">
@@ -375,9 +413,17 @@ export default function CustomReceipt() {
                 <input
                   className={inputClass}
                   value={draft.invoiceReference}
-                  onChange={(e) => update({ invoiceReference: e.target.value })}
-                  placeholder="INV-0002"
+                  list="receipt-invoices"
+                  onChange={(e) => fromInvoice(e.target.value)}
+                  placeholder="Choose one to fill in the receipt"
                 />
+                <datalist id="receipt-invoices">
+                  {Object.entries(state.invoices || {}).map(([no, inv]) => (
+                    <option key={no} value={no}>
+                      {inv?.customer?.name}
+                    </option>
+                  ))}
+                </datalist>
               </div>
               <div className="sm:col-span-2">
                 <label className={labelClass}>Business logo</label>
@@ -418,9 +464,21 @@ export default function CustomReceipt() {
                 <input
                   className={inputClass}
                   value={draft.customerName}
-                  onChange={(e) => update({ customerName: e.target.value })}
+                  list="receipt-customers"
+                  onChange={(e) => {
+                    const c = known.find((k) => k.name === e.target.value);
+                    update({
+                      customerName: e.target.value,
+                      ...(c?.address ? { customerAddress: c.address } : {}),
+                    });
+                  }}
                   placeholder="Customer / organization name"
                 />
+                <datalist id="receipt-customers">
+                  {known.map((k) => (
+                    <option key={k.name} value={k.name} />
+                  ))}
+                </datalist>
               </div>
               <div>
                 <label className={labelClass}>
@@ -704,51 +762,13 @@ export default function CustomReceipt() {
               <Save size={16} />
               {editingId ? "Save changes" : "Save receipt"}
             </button>
-            <button
-              type="button"
-              onClick={() => exportPdf("preview")}
-              className="btn btn-outline flex items-center gap-2"
-            >
-              <Eye size={16} /> Preview PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => exportPdf("download")}
-              className="btn btn-outline flex items-center gap-2"
-            >
-              <Download size={16} /> Download PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => exportPdf("share")}
-              className="btn btn-outline flex items-center gap-2"
-            >
-              <Share2 size={16} /> Share PDF
-            </button>
           </div>
         </div>
         <aside className="space-y-4">
-          <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4">
-            <h3 className="mb-3 font-semibold">Live total summary</h3>
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between gap-2">
-                <span>Subtotal</span>
-                <strong>{money(subtotal)}</strong>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span>Tax</span>
-                <strong>{money(tax)}</strong>
-              </div>
-              <div className="flex justify-between gap-2 border-t pt-3 text-lg">
-                <span>Total</span>
-                <strong>{money(total)}</strong>
-              </div>
-            </div>
-            <p className="mt-3 text-xs text-gray-500">
-              Amounts are rounded to 2 decimal places. Tax is not applied unless
-              you enable it.
-            </p>
-          </div>
+          <LivePreview
+            build={() => buildReceiptPdf(draftPdf)}
+            signature={JSON.stringify(draftPdf)}
+          />
           <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="font-semibold">Saved custom receipts</h3>
@@ -788,51 +808,11 @@ export default function CustomReceipt() {
                         Edit
                       </button>
                       <button
+                        type="button"
                         className="btn btn-outline btn-sm"
-                        onClick={() =>
-                          void exportCustomReceiptPDF(receipt, "preview").catch(
-                            (e) =>
-                              toastError(
-                                e instanceof Error
-                                  ? e.message
-                                  : "PDF preview failed.",
-                              ),
-                          )
-                        }
+                        onClick={() => setViewing(receipt)}
                       >
-                        <Eye size={13} /> View
-                      </button>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        onClick={() =>
-                          void exportCustomReceiptPDF(
-                            receipt,
-                            "download",
-                          ).catch((e) =>
-                            toastError(
-                              e instanceof Error
-                                ? e.message
-                                : "PDF download failed.",
-                            ),
-                          )
-                        }
-                      >
-                        <Download size={13} /> PDF
-                      </button>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        onClick={() =>
-                          void exportCustomReceiptPDF(receipt, "share").catch(
-                            (e) =>
-                              toastError(
-                                e instanceof Error
-                                  ? e.message
-                                  : "PDF share failed.",
-                              ),
-                          )
-                        }
-                      >
-                        <Share2 size={13} /> Share
+                        <Eye size={13} /> Preview
                       </button>
                       <button
                         className="text-red-600 p-1"
@@ -856,6 +836,13 @@ export default function CustomReceipt() {
           </button>
         </aside>
       </div>
+      {viewing && (
+        <PdfDialog
+          title={`Receipt ${viewing.receiptNumber}`}
+          build={() => buildReceiptPdf(viewing)}
+          onClose={() => setViewing(null)}
+        />
+      )}
     </div>
   );
 }

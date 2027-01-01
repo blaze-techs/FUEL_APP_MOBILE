@@ -1423,14 +1423,14 @@ export default function GeneratorFuelTracker() {
             />
           ) : view === "readings" ? (
             <Readings key={g.id} g={g} rows={rows} change={change} />
-          ) : (
+          ) : view === "setup" ? (
             <Setup
               key={g.id}
               g={g}
               change={change}
               onDelete={() => setDeleting(true)}
             />
-          )}
+          ) : null}
         </>
       )}
       {deleting && g && (

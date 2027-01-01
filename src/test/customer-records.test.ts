@@ -150,7 +150,9 @@ describe("customer records", () => {
     ]);
     expect(r["fuel-statement"].rows.map((x) => x[5])).toEqual([17000, 12000]);
     expect(r["fuel-statement"].summary.at(-1)?.value).toBe(12000);
-    expect(r.invoices.rows).toEqual([["2026-12-03", "INV-1", "Unpaid", 500]]);
+    expect(r.invoices.rows).toEqual([
+      ["2026-12-03", "INV-1", "Unpaid", 500, 500],
+    ]);
     expect(r.purchases.rows[0].slice(1)).toEqual([
       "R1",
       "Diesel",

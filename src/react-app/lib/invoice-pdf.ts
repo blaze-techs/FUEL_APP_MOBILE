@@ -1,15 +1,10 @@
-/**
- * invoice-pdf.ts
- * A minimalist, template-aware invoice PDF builder.
- * Reverse-engineered from Reatech360's invoice settings: selectable
- * templates (Classic / Modern Minimal / Bold Header) + bank details
- * (incl. SWIFT/BIC) + payment terms + notes + terms & conditions.
- */
+/** PDFs of invoices, quotations and receipts: the same file is shown as the
+ * preview, downloaded and shared. */
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
-import { addLogoToPDF } from "@/react-app/utils/exportUtils";
+import { loadLogoAsDataURL } from "@/react-app/utils/exportUtils";
 import type {
   PdfTemplate,
   BankPaymentDetails,
@@ -64,6 +59,12 @@ export interface InvoicePdfData {
   documentTitle?: string;
   /** Quotation expiry date, rendered only when supplied. */
   validUntil?: string;
+  dueDate?: string;
+  /** Received so far. Shown with the balance. */
+  amountPaid?: number;
+  discount?: number;
+  /** A large mark over the page, such as PAID or VOID. */
+  stamp?: string;
 }
 
 export type DocumentPdfType = "invoice" | "quotation" | "receipt";
@@ -135,121 +136,386 @@ export function buildBankLines(
   return lines;
 }
 
-function tableRows(data: InvoicePdfData): {
-  headers: string[];
-  rows: Array<(string | number)[]>;
-} {
-  const items = data.invoiceItems || [];
-  const quantityHeader = data.quantityLabel || "Qty (DAYS)";
-  const symbol = getCurrencySymbol(data.companyData?.currency || data.currency);
-  const taxRate = Math.max(0, Number(data.taxRate) || 0);
-  const headers = [
-    "Description",
-    quantityHeader,
-    taxRate > 0 || data.pricesIncludeTax
-      ? "Unit Price (incl. tax)"
-      : "Unit Price",
-    taxRate > 0 || data.pricesIncludeTax ? "Total (incl. tax)" : "Total",
-  ];
-  const withTax = (amount: number) =>
-    Math.round((amount * (1 + taxRate / 100) + Number.EPSILON) * 100) / 100;
-  const rows = items.map((item) => [
-    item.desc || item.name || "",
-    item.qty || 0,
-    symbol +
-      formatNumber(taxRate > 0 ? withTax(item.price || 0) : item.price || 0, 2),
-    symbol +
-      formatNumber(taxRate > 0 ? withTax(item.total || 0) : item.total || 0, 2),
-  ]);
-  return { headers, rows };
+/** The PDF fonts have no ₦ or ₹, so those currencies go by their code. */
+export function pdfSymbol(currency?: string): string {
+  const s = getCurrencySymbol(currency);
+  return /^[\x20-\xff€]+$/.test(s) && s !== "€" ? s : currency || s;
+}
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+/** 2026-12-31 as 31 December 2026. Anything else stays as it is. */
+export function longDate(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(value)) return value;
+  const d = new Date(value.length === 10 ? `${value}T12:00:00` : value);
+  return Number.isNaN(d.getTime())
+    ? value
+    : d.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
 }
 
-function renderTable(
-  doc: any,
-  data: InvoicePdfData,
-  startY: number,
-  headFill: false | [number, number, number],
-): number {
-  const { headers, rows } = tableRows(data);
-  if (rows.length === 0) return startY + 12;
+/** Puts the logo inside a box without stretching it. Returns its height. */
+export async function placeLogo(
+  doc: jsPDF,
+  src: string | undefined,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number,
+): Promise<number> {
+  const data = await loadLogoAsDataURL(src);
+  if (!data) return 0;
+  try {
+    const { width, height } = doc.getImageProperties(data);
+    const scale = Math.min(maxW / width, maxH / height);
+    doc.addImage(data, x, y, width * scale, height * scale);
+    return height * scale;
+  } catch {
+    // A logo that cannot be read must not stop the document.
+    return 0;
+  }
+}
+
+const THEMES: Record<
+  PdfTemplate,
+  {
+    accent: [number, number, number];
+    band: boolean;
+    head: [number, number, number] | false;
+  }
+> = {
+  classic: { accent: [30, 58, 95], band: false, head: [30, 58, 95] },
+  minimal: { accent: [180, 83, 9], band: false, head: false },
+  bold: { accent: [17, 24, 39], band: true, head: [17, 24, 39] },
+};
+const INK: [number, number, number] = [31, 41, 55];
+const SOFT: [number, number, number] = [75, 85, 99];
+const LEFT = 15;
+const BOTTOM = 20;
+
+async function drawDocument(doc: jsPDF, data: InvoicePdfData): Promise<void> {
+  const theme = THEMES[data.invoiceTemplate || "classic"];
+  const type = resolveDocumentType(data);
+  const company = data.companyData || {};
+  const width = doc.internal.pageSize.getWidth();
+  const height = doc.internal.pageSize.getHeight();
+  const right = width - LEFT;
+  const symbol = pdfSymbol(data.currency || company.currency);
+  const money = (n: number) => `${symbol} ${formatNumber(cents(n), 2)}`;
+  const font = (size: number, bold = false, color = INK) => {
+    doc.setFont("helvetica", bold ? "bold" : "normal");
+    doc.setFontSize(size);
+    doc.setTextColor(...color);
+  };
+  const lines = (text: string, max: number): string[] =>
+    doc.splitTextToSize(String(text), max);
+  let y = 14;
+  const room = (need: number) => {
+    if (y + need <= height - BOTTOM) return;
+    doc.addPage();
+    y = 18;
+  };
+
+  // Who it is from, and what it is.
+  const white: [number, number, number] = [255, 255, 255];
+  const contact = [
+    company.poBox ? `P.O. Box: ${company.poBox}` : "",
+    company.contacts || "",
+    company.email || "",
+  ].filter(Boolean);
+  const bandHeight = 40;
+  if (theme.band) {
+    doc.setFillColor(...theme.accent);
+    doc.rect(0, 0, width, bandHeight, "F");
+  }
+  const logo = await placeLogo(doc, company.logo, LEFT, 10, 40, 22);
+  let hy = logo && !theme.band ? 10 + logo + 7 : 17;
+  const nameX = logo && theme.band ? LEFT + 45 : LEFT;
+  font(15, true, theme.band ? white : INK);
+  const nameLines = lines(company.name || " ", 105);
+  doc.text(nameLines, nameX, hy);
+  hy += nameLines.length * 6;
+  font(9, false, theme.band ? white : SOFT);
+  for (const c of contact) {
+    const l = lines(c, 105);
+    doc.text(l, nameX, hy);
+    hy += l.length * 4.4;
+  }
+  font(20, true, theme.band ? white : theme.accent);
+  doc.text(resolveDocumentTitle(data), right, 18, { align: "right" });
+  y = theme.band ? Math.max(bandHeight, hy) + 10 : Math.max(hy, 26) + 3;
+  if (!theme.band) {
+    doc.setDrawColor(...theme.accent);
+    doc.setLineWidth(theme.head ? 0.6 : 0.3);
+    doc.line(LEFT, y, right, y);
+    y += 9;
+  }
+
+  // Who it is for, next to the numbers and dates.
+  const top = y;
+  font(8, true, theme.accent);
+  doc.text(recipientLabel(data), LEFT, y);
+  y += 5.5;
+  font(11, true);
+  const nameRows = lines(data.customerName || "Customer", 90);
+  doc.text(nameRows, LEFT, y);
+  y += nameRows.length * 5;
+  font(9.5, false, SOFT);
+  for (const t of [data.customerAddress, data.customerPhone]) {
+    if (!t) continue;
+    const l = lines(t, 90);
+    doc.text(l, LEFT, y);
+    y += l.length * 4.6;
+  }
+  let my = top;
+  const meta: Array<[string, string]> = [
+    [numberLabel(data).replace(":", ""), data.invoiceNumber || "Draft"],
+    ["Date", longDate(data.invoiceDate || "")],
+    ["Due", longDate(data.dueDate || "")],
+    ["Valid until", longDate(data.validUntil || "")],
+    ["Terms", type === "receipt" ? "" : data.paymentTerms || ""],
+  ];
+  for (const [label, value] of meta) {
+    if (!value) continue;
+    font(9, false, SOFT);
+    doc.text(label, right - 62, my);
+    font(9, true);
+    const l = lines(value, 40);
+    doc.text(l, right, my, { align: "right" });
+    my += Math.max(1, l.length) * 5.2;
+  }
+  y = Math.max(y, my) + 5;
+
+  // The items.
+  const items = data.invoiceItems || [];
+  const incl = data.pricesIncludeTax ? " (incl. tax)" : "";
   autoTable(doc, {
-    startY,
-    head: [headers],
-    body: rows,
-    theme: "plain",
-    headStyles: {
-      fillColor: headFill === false ? false : headFill,
-      textColor: headFill === false ? [0, 0, 0] : [255, 255, 255],
-      fontSize: 10,
-      fontStyle: "bold",
-      lineWidth: 0.2,
-      lineColor: [0, 0, 0],
+    startY: y,
+    margin: { left: LEFT, right: LEFT, bottom: BOTTOM },
+    head: [
+      [
+        "#",
+        "Description",
+        data.quantityLabel || "Qty",
+        `Unit price${incl}`,
+        `Amount${incl}`,
+      ],
+    ],
+    body: items.map((item, i) => {
+      const qty = Number(item.qty) || 0;
+      const price = Number(item.price) || 0;
+      return [
+        String(i + 1),
+        item.desc || item.name || "",
+        formatNumber(qty, Number.isInteger(qty) ? 0 : 2),
+        formatNumber(price, 2),
+        formatNumber(Number(item.total) || cents(qty * price), 2),
+      ];
+    }),
+    theme: theme.head ? "striped" : "plain",
+    styles: {
+      font: "helvetica",
+      fontSize: 9.5,
+      cellPadding: 2.6,
+      textColor: INK,
+      overflow: "linebreak",
+      valign: "middle",
     },
-    bodyStyles: { fontSize: 10, lineWidth: 0.1, lineColor: [0, 0, 0] },
+    headStyles: {
+      fillColor: theme.head || [255, 255, 255],
+      textColor: theme.head ? white : theme.accent,
+      fontStyle: "bold",
+      fontSize: 9,
+    },
+    didDrawCell: (c) => {
+      if (theme.head || c.section !== "body") return;
+      doc.setDrawColor(229, 231, 235);
+      doc.setLineWidth(0.2);
+      doc.line(
+        c.cell.x,
+        c.cell.y + c.cell.height,
+        c.cell.x + c.cell.width,
+        c.cell.y + c.cell.height,
+      );
+    },
     columnStyles: {
-      0: { cellWidth: 65 },
-      1: { cellWidth: 25, halign: "center" },
-      2: { cellWidth: 40, halign: "right" },
-      3: { cellWidth: 40, halign: "right" },
+      0: { cellWidth: 10, halign: "center" },
+      1: { cellWidth: "auto" },
+      2: { cellWidth: 25, halign: "center" },
+      3: { cellWidth: 34, halign: "right" },
+      4: { cellWidth: 36, halign: "right" },
+    },
+    didParseCell: (c) => {
+      if (c.section === "head" && c.column.index > 2)
+        c.cell.styles.halign = "right";
+      if (c.section === "head" && c.column.index === 2)
+        c.cell.styles.halign = "center";
     },
   });
-  return (doc as any).lastAutoTable.finalY;
-}
+  y = (doc as any).lastAutoTable.finalY + 7;
 
-function totalLabel(data: InvoicePdfData): string {
-  const symbol = getCurrencySymbol(data.companyData?.currency || data.currency);
-  const subtotal =
-    data.subtotal ??
-    (data.invoiceItems || []).reduce(
-      (sum, item) =>
-        sum +
-        (Number(item.total) ||
-          (Number(item.qty) || 0) * (Number(item.price) || 0)),
-      0,
-    );
+  // The sum, step by step, so that it can be checked.
   const rate = Math.max(0, Number(data.taxRate) || 0);
-  const tax =
-    data.taxAmount ??
-    Math.round(((subtotal * rate) / 100 + Number.EPSILON) * 100) / 100;
-  return "Total: " + symbol + formatNumber(data.totalDue ?? subtotal + tax, 2);
-}
-
-function taxBreakdownLabel(data: InvoicePdfData): string {
-  const rate = Math.max(0, Number(data.taxRate) || 0);
-  const hasExplicitTax =
-    Number.isFinite(Number(data.taxAmount)) &&
-    data.taxAmount !== undefined &&
-    data.taxAmount !== null;
-  if (rate <= 0 && (!hasExplicitTax || Number(data.taxAmount) <= 0)) return "";
-  const symbol = getCurrencySymbol(data.companyData?.currency || data.currency);
-  const subtotal =
+  const subtotal = cents(
     data.subtotal ??
-    (data.invoiceItems || []).reduce(
-      (sum, item) =>
-        sum +
-        (Number(item.total) ||
-          (Number(item.qty) || 0) * (Number(item.price) || 0)),
-      0,
-    );
-  const tax =
-    data.taxAmount ??
-    Math.round(((subtotal * rate) / 100 + Number.EPSILON) * 100) / 100;
-  const taxLabel = rate > 0 ? "Tax (" + rate + "%): " : "Tax: ";
-  return (
-    "Subtotal: " +
-    symbol +
-    formatNumber(subtotal, 2) +
-    "  |  " +
-    taxLabel +
-    symbol +
-    formatNumber(tax, 2)
+      items.reduce(
+        (sum, it) =>
+          sum +
+          (Number(it.total) ||
+            cents((Number(it.qty) || 0) * (Number(it.price) || 0))),
+        0,
+      ),
   );
+  const tax = cents(data.taxAmount ?? (subtotal * rate) / 100);
+  const total = cents(
+    data.totalDue ?? subtotal + tax - (Number(data.discount) || 0),
+  );
+  const paid = cents(Number(data.amountPaid) || 0);
+  const sums: Array<[string, string, boolean]> = [];
+  if (tax || data.discount) sums.push(["Subtotal", money(subtotal), false]);
+  if (data.discount) sums.push(["Discount", `-${money(data.discount)}`, false]);
+  if (tax) sums.push([rate ? `Tax ${rate}%` : "Tax", money(tax), false]);
+  sums.push([type === "receipt" ? "Total paid" : "Total", money(total), true]);
+  if (paid && type === "invoice") {
+    sums.push(["Paid", money(paid), false]);
+    sums.push(["Balance due", money(Math.max(0, total - paid)), true]);
+  }
+  room(sums.length * 7 + 12);
+  for (const [label, value, strong] of sums) {
+    if (strong) {
+      doc.setDrawColor(...theme.accent);
+      doc.setLineWidth(0.4);
+      doc.line(right - 78, y - 4.6, right, y - 4.6);
+    }
+    font(strong ? 12 : 10, strong, strong ? theme.accent : INK);
+    doc.text(label, right - 78, y);
+    doc.text(value, right, y, { align: "right" });
+    y += strong ? 8.5 : 6.5;
+  }
+  font(9, false, SOFT);
+  const words = lines(amountInWords(total, data.currency || "KES"), width - 30);
+  room(words.length * 4.6);
+  doc.text(words, LEFT, y);
+  y += words.length * 4.6 + 6;
+
+  const block = (title: string, body: string[]) => {
+    const text = body.flatMap((t) => lines(t, width - 30));
+    if (!text.length) return;
+    room(Math.min(40, 6 + text.length * 4.6));
+    font(9, true, theme.accent);
+    doc.text(title, LEFT, y);
+    y += 5;
+    font(9, false, SOFT);
+    for (const t of text) {
+      room(4.6);
+      doc.text(t, LEFT, y);
+      y += 4.6;
+    }
+    y += 4;
+  };
+  if (type !== "receipt")
+    block("Payment details", buildBankLines(data.bankDetails, company as any));
+  block(
+    type === "receipt" ? "Payment" : "Notes",
+    data.notes ? data.notes.split("\n") : [],
+  );
+  block(
+    "Terms and conditions",
+    data.termsConditions ? data.termsConditions.split("\n") : [],
+  );
+  if (type !== "receipt") {
+    room(20);
+    y += 10;
+    doc.setDrawColor(156, 163, 175);
+    doc.setLineWidth(0.2);
+    doc.line(LEFT, y, LEFT + 65, y);
+    font(8.5, false, SOFT);
+    doc.text(
+      `Authorised signature${company.name ? `, ${company.name}` : ""}`,
+      LEFT,
+      y + 4.5,
+    );
+  }
+
+  const pages = doc.getNumberOfPages();
+  for (let p = 1; p <= pages; p++) {
+    doc.setPage(p);
+    if (data.stamp) {
+      const grey = /void/i.test(data.stamp);
+      doc.saveGraphicsState();
+      doc.setGState(doc.GState({ opacity: 0.14 }));
+      font(90, true, grey ? [107, 114, 128] : [5, 150, 105]);
+      doc.text(data.stamp.toUpperCase(), width / 2, height / 2 + 20, {
+        align: "center",
+        angle: 30,
+      });
+      doc.restoreGraphicsState();
+    }
+    font(8, false, SOFT);
+    doc.text(
+      [company.name, `${numberLabel(data)} ${data.invoiceNumber || "Draft"}`]
+        .filter(Boolean)
+        .join("   "),
+      LEFT,
+      height - 9,
+    );
+    doc.text(`Page ${p} of ${pages}`, right, height - 9, { align: "right" });
+  }
 }
 
-export function makeDocumentPdfFilename(data: InvoicePdfData): string {
-  const name = (data.customerName || "Customer").replace(/[^a-z0-9_-]+/gi, "_");
-  const title = resolveDocumentTitle(data).replace(/[^a-z0-9_-]+/gi, "_");
-  return title + "_" + (data.invoiceNumber || "draft") + "_" + name + ".pdf";
+export interface BuiltPdf {
+  blob: Blob;
+  filename: string;
+  title: string;
+}
+
+export const fileSafe = (s: string) => s.replace(/[^a-z0-9_-]+/gi, "_");
+
+/** The PDF of an invoice, quotation or sales receipt. */
+export async function buildInvoicePdf(data: InvoicePdfData): Promise<BuiltPdf> {
+  const title = resolveDocumentTitle(data);
+  const number = data.invoiceNumber || "draft";
+  const doc = new jsPDF();
+  doc.setProperties({
+    title: `${title} ${number}`,
+    subject: `${title} ${number}`,
+    author: data.companyData?.name || "FuelPro",
+    creator: "FuelPro",
+  });
+  await drawDocument(doc, data);
+  return {
+    blob: doc.output("blob"),
+    filename: `${title}_${fileSafe(number)}_${fileSafe(data.customerName || "Customer")}.pdf`,
+    title: `${title} ${number}`,
+  };
+}
+
+/** Hand the file to the phone's share sheet, or download it. */
+export async function outputPdf(
+  pdf: BuiltPdf,
+  action: "download" | "share",
+): Promise<void> {
+  if (action === "share" && navigator.share) {
+    const file = new File([pdf.blob], pdf.filename, {
+      type: "application/pdf",
+    });
+    if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ title: pdf.title, files: [file] });
+        return;
+      } catch (e) {
+        // Closing the share sheet is not a fault.
+        if ((e as Error)?.name === "AbortError") return;
+      }
+    }
+  }
+  const url = URL.createObjectURL(pdf.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = pdf.filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export interface CustomReceiptPdfData {
@@ -286,7 +552,7 @@ export interface CustomReceiptPdfData {
   notes?: string;
 }
 
-function amountInWords(amount: number, currency: string): string {
+export function amountInWords(amount: number, currency: string): string {
   const small = [
     "Zero",
     "One",
@@ -334,8 +600,10 @@ function amountInWords(amount: number, currency: string): string {
     } else if (n > 0) parts.push(small[n]);
     return parts.join(" ");
   };
-  const whole = Math.floor(Math.max(0, amount) + 0.0000001);
-  const cents = Math.round((Math.max(0, amount) - whole) * 100);
+  // From cents: 9.999 is ten, not "nine and one hundred cents".
+  const all = Math.round(Math.max(0, amount) * 100);
+  const whole = Math.floor(all / 100);
+  const cents = all % 100;
   const chunks = [
     { value: Math.floor(whole / 1_000_000_000), name: "Billion" },
     { value: Math.floor((whole % 1_000_000_000) / 1_000_000), name: "Million" },
@@ -376,24 +644,17 @@ function receiptDateLabel(value: string): string {
   });
 }
 
-/** Branded, editable receipt layout modeled on the supplied tax/no-tax samples. */
-export async function exportCustomReceiptPDF(
+/** The PDF of an official receipt. */
+export async function buildReceiptPdf(
   data: CustomReceiptPdfData,
-  action: PdfOutputAction = "download",
-): Promise<void> {
-  const previewWindow =
-    action === "preview" ? window.open("about:blank", "_blank") : null;
-  if (action === "preview" && !previewWindow)
-    throw new Error(
-      "The PDF preview was blocked. Allow pop-ups and try again.",
-    );
+): Promise<BuiltPdf> {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 16;
   const company = data.companyData || {};
   const currency = data.currency || company.currency || "KES";
-  const symbol = getCurrencySymbol(currency);
+  const symbol = pdfSymbol(currency);
   const subtotal =
     data.subtotal ??
     data.items.reduce(
@@ -418,14 +679,8 @@ export async function exportCustomReceiptPDF(
   const navy: [number, number, number] = [0, 75, 129];
   const pale: [number, number, number] = [239, 244, 250];
   let y = 14;
-  if (company.logo) {
-    try {
-      const logoY = await addLogoToPDF(doc, company.logo, margin, 12, 38, 24);
-      y = Math.max(y, logoY);
-    } catch {
-      /* A bad optional logo must not prevent the receipt from being created. */
-    }
-  }
+  const logo = await placeLogo(doc, company.logo, margin, 12, 38, 24);
+  if (logo) y = 12 + logo + 2;
   doc.setTextColor(...navy);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(15);
@@ -519,7 +774,7 @@ export async function exportCustomReceiptPDF(
 
   const body = data.items.map((item, index) => [
     String(index + 1) + ".",
-    [item.description, item.details].filter(Boolean).join("\\n"),
+    [item.description, item.details].filter(Boolean).join("\n"),
     Number.isInteger(Number(item.quantity))
       ? formatNumber(item.quantity)
       : formatNumber(item.quantity, 2),
@@ -609,7 +864,13 @@ export async function exportCustomReceiptPDF(
     data.accountNumber ? "Account No: " + data.accountNumber : "",
     data.notes ? "Notes: " + data.notes : "",
   ].filter(Boolean);
-  const paymentHeight = 12 + paymentLines.length * 4.5;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.8);
+  // A long line takes two, and the box must grow with it.
+  const paymentText = paymentLines.flatMap(
+    (line) => doc.splitTextToSize(line, pageWidth - margin * 2 - 8) as string[],
+  );
+  const paymentHeight = 12 + paymentText.length * 3.4;
   if (y + paymentHeight + 43 > pageHeight - 20) {
     doc.addPage();
     y = 18;
@@ -632,12 +893,7 @@ export async function exportCustomReceiptPDF(
   doc.setTextColor(55, 65, 81);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.8);
-  doc.text(
-    paymentLines.map((line) => "• " + line),
-    margin + 4,
-    y + 12,
-    { maxWidth: pageWidth - margin * 2 - 8 },
-  );
+  doc.text(paymentText, margin + 4, y + 12);
   y += paymentHeight + 10;
 
   const signatureY = Math.min(y + 2, pageHeight - 48);
@@ -711,402 +967,10 @@ export async function exportCustomReceiptPDF(
     author: company.name || "FuelPro",
     creator: "FuelPro Custom Receipt Builder",
   });
-  const safeName = (data.receiptNumber || "draft").replace(
-    /[^a-z0-9_-]+/gi,
-    "_",
-  );
-  const safeCustomer = (data.customerName || "Customer").replace(
-    /[^a-z0-9_-]+/gi,
-    "_",
-  );
-  const filename = "RECEIPT_" + safeName + "_" + safeCustomer + ".pdf";
-  const blob = doc.output("blob");
-  if (action === "preview") {
-    const url = URL.createObjectURL(blob);
-    if (!previewWindow)
-      throw new Error(
-        "The PDF preview was blocked. Allow pop-ups and try again.",
-      );
-    previewWindow.opener = null;
-    previewWindow.location.href = url;
-    window.setTimeout(() => URL.revokeObjectURL(url), 300000);
-    return;
-  }
-  if (action === "share") {
-    const file = new File([blob], filename, { type: "application/pdf" });
-    if (
-      typeof navigator !== "undefined" &&
-      navigator.share &&
-      (!navigator.canShare || navigator.canShare({ files: [file] }))
-    ) {
-      await navigator.share({
-        title: "Official Receipt " + (data.receiptNumber || ""),
-        files: [file],
-      });
-      return;
-    }
-  }
-  doc.save(filename);
-}
-
-export type PdfOutputAction = "download" | "preview" | "share";
-
-async function renderMinimal(doc: any, data: InvoicePdfData) {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const company = data.companyData || {};
-  let y = 12;
-  if (company.logo) {
-    const logoY = await addLogoToPDF(doc, company.logo, 15, 8, 50, 28);
-    if (logoY > 8) y = logoY;
-  }
-  doc.setDrawColor("#d1d5db");
-  doc.setLineWidth(0.3);
-  doc.line(15, y, pageWidth - 15, y);
-
-  doc.setTextColor("#111827");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.text(resolveDocumentTitle(data), 15, y + 6);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-
-  const rightX = pageWidth - 80;
-  let rightY = y + 2;
-  doc.setFont("helvetica", "bold");
-  doc.text(
-    data.invoiceNumber ? numberLabel(data) + " " + data.invoiceNumber : "",
-    rightX,
-    rightY,
-  );
-  rightY += 6;
-  doc.setFont("helvetica", "normal");
-  if (data.invoiceDate) doc.text("Date: " + data.invoiceDate, rightX, rightY);
-  rightY += 6;
-  if (data.validUntil)
-    doc.text("Valid until: " + data.validUntil, rightX, rightY);
-  rightY += 8;
-
-  doc.setFont("helvetica", "bold");
-  doc.text(recipientLabel(data), 15, rightY);
-  rightY += 6;
-  doc.setFont("helvetica", "normal");
-  if (data.customerName) doc.text(data.customerName, 15, rightY);
-  rightY += 5;
-  if (data.customerAddress) doc.text(data.customerAddress, 15, rightY);
-  rightY += 5;
-  if (data.customerPhone) doc.text(data.customerPhone, 15, rightY);
-  y = rightY + 8;
-
-  if (data.notes) {
-    doc.setTextColor("#6b7280");
-    doc.setFont("helvetica", "italic");
-    doc.setFontSize(9);
-    doc.text(data.notes, 15, y);
-    y += 12;
-  }
-
-  y = renderTable(doc, data, y, false) + 10;
-
-  doc.setDrawColor("#b45309");
-  doc.setLineWidth(0.6);
-  doc.line(pageWidth - 90, y - 4, pageWidth - 15, y - 4);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.setTextColor("#b45309");
-  doc.text(totalLabel(data), pageWidth - 60, y);
-  const taxSummary = taxBreakdownLabel(data);
-  if (taxSummary) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.text(taxSummary, pageWidth - 15, y + 5, { align: "right" });
-  }
-  y += taxSummary ? 18 : 14;
-
-  const bankLines = buildBankLines(data.bankDetails, company as any);
-  if (bankLines.length > 0) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor("#374151");
-    bankLines.forEach((line) => {
-      doc.text(line, 15, y);
-      y += 6;
-    });
-    y += 6;
-  }
-
-  if (data.termsConditions) {
-    doc.setFont("helvetica", "italic");
-    doc.setFontSize(8);
-    doc.setTextColor("#9ca3af");
-    doc.text(data.termsConditions, 15, y);
-  }
-}
-
-async function renderBold(doc: any, data: InvoicePdfData) {
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const company = data.companyData || {};
-  const bandH = 46;
-
-  doc.setFillColor(17, 24, 39);
-  doc.rect(0, 0, pageWidth, bandH, "F");
-  if (company.logo) {
-    await addLogoToPDF(doc, company.logo, 15, 10, 42, 24);
-  }
-  doc.setTextColor("#ffffff");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
-  doc.text(resolveDocumentTitle(data), 15, 20);
-  doc.setFontSize(10);
-  doc.setFont("helvetica", "normal");
-  if (company.name) doc.text(company.name, 15, 30);
-  if (company.email || company.contacts || company.poBox) {
-    const bits = [
-      company.email,
-      company.contacts,
-      company.poBox ? "P.O. Box: " + company.poBox : "",
-    ].filter(Boolean);
-    doc.text(bits.join(" · "), 15, 36);
-  }
-  doc.setFont("helvetica", "bold");
-  doc.text(
-    data.invoiceNumber ? numberLabel(data) + " " + data.invoiceNumber : "",
-    pageWidth - 15,
-    20,
-    { align: "right" },
-  );
-  if (data.invoiceDate) {
-    doc.setFont("helvetica", "normal");
-    doc.text("Date: " + data.invoiceDate, pageWidth - 15, 28, {
-      align: "right",
-    });
-  }
-  if (data.validUntil) {
-    doc.setFont("helvetica", "normal");
-    doc.text("Valid until: " + data.validUntil, pageWidth - 15, 34, {
-      align: "right",
-    });
-  }
-
-  let y = bandH + 12;
-  doc.setTextColor("#111827");
-  doc.setFontSize(11);
-  doc.setFont("helvetica", "bold");
-  doc.text(recipientLabel(data), 15, y);
-  y += 7;
-  doc.setFont("helvetica", "normal");
-  if (data.customerName) {
-    doc.text(data.customerName, 15, y);
-    y += 6;
-  }
-  if (data.customerAddress) {
-    doc.text(data.customerAddress, 15, y);
-    y += 6;
-  }
-  y = renderTable(doc, data, y, [17, 24, 39]) + 12;
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(13);
-  doc.text(totalLabel(data), 120, y);
-  const taxSummary = taxBreakdownLabel(data);
-  if (taxSummary) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.text(taxSummary, 120, y + 5);
-  }
-  y += taxSummary ? 18 : 14;
-
-  const bankLines = buildBankLines(data.bankDetails, company as any);
-  if (bankLines.length > 0) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor("#374151");
-    doc.text("Payment details", 15, y);
-    y += 6;
-    bankLines.forEach((line) => {
-      doc.text(line, 15, y);
-      y += 6;
-    });
-    y += 6;
-  }
-  if (data.termsConditions) {
-    doc.setFont("helvetica", "italic");
-    doc.setFontSize(8);
-    doc.setTextColor("#9ca3af");
-    doc.text(data.termsConditions, 15, y);
-  }
-}
-
-/** Build a document PDF for download, in-browser preview, or native sharing. */
-export async function exportInvoicePDFTemplate(
-  data: InvoicePdfData,
-  action: PdfOutputAction = "download",
-): Promise<void> {
-  const previewWindow =
-    action === "preview" ? window.open("about:blank", "_blank") : null;
-  if (action === "preview" && !previewWindow) {
-    throw new Error(
-      "The PDF preview was blocked. Allow pop-ups and try again.",
-    );
-  }
-  // Normalize identity once so the visible heading, PDF metadata, filename,
-  // and share-sheet title can never disagree.
-  const documentData: InvoicePdfData = {
-    ...data,
-    documentType: resolveDocumentType(data),
-    documentTitle: resolveDocumentTitle(data),
+  const number = data.receiptNumber || "draft";
+  return {
+    blob: doc.output("blob"),
+    filename: `RECEIPT_${fileSafe(number)}_${fileSafe(data.customerName || "Customer")}.pdf`,
+    title: `Official receipt ${number}`,
   };
-  const template = documentData.invoiceTemplate || "classic";
-  const doc = new jsPDF();
-  const documentNumber = documentData.invoiceNumber || "draft";
-  doc.setProperties({
-    title: documentData.documentTitle,
-    subject: documentData.documentTitle + " " + documentNumber,
-    author: documentData.companyData?.name || "FuelPro",
-    creator: "FuelPro",
-  });
-
-  if (template === "minimal") {
-    await renderMinimal(doc, documentData);
-  } else if (template === "bold") {
-    await renderBold(doc, documentData);
-  } else {
-    await renderClassic(doc, documentData);
-  }
-
-  const filename = makeDocumentPdfFilename(documentData);
-  const blob = doc.output("blob");
-  if (action === "preview") {
-    const url = URL.createObjectURL(blob);
-    const preview = previewWindow;
-    if (!preview)
-      throw new Error(
-        "The PDF preview was blocked. Allow pop-ups and try again.",
-      );
-    preview.opener = null;
-    preview.location.href = url;
-    window.setTimeout(() => URL.revokeObjectURL(url), 300_000);
-    return;
-  }
-
-  if (action === "share") {
-    const file = new File([blob], filename, { type: "application/pdf" });
-    if (
-      typeof navigator !== "undefined" &&
-      navigator.share &&
-      (!navigator.canShare || navigator.canShare({ files: [file] }))
-    ) {
-      await navigator.share({
-        title: documentData.documentTitle || "Document",
-        files: [file],
-      });
-      return;
-    }
-  }
-
-  doc.save(filename);
-}
-
-/** Classic template: clean company header, recipient block, item table and totals. */
-async function renderClassic(doc: any, data: InvoicePdfData) {
-  const company = data.companyData || {};
-  const pageWidth = doc.internal.pageSize.getWidth();
-  let y = 14;
-  if (company.logo) {
-    const logoY = await addLogoToPDF(doc, company.logo, 15, 10, 42, 24);
-    if (logoY > y) y = logoY;
-  }
-  doc.setTextColor("#111827");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
-  doc.text(company.name || " ", 15, y + 7);
-  doc.setFontSize(11);
-  doc.text(resolveDocumentTitle(data), pageWidth - 15, y + 7, {
-    align: "right",
-  });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9);
-  const details = [
-    company.email,
-    company.contacts,
-    company.poBox ? "P.O. Box: " + company.poBox : "",
-  ].filter(Boolean);
-  if (details.length) doc.text(details.join(" · "), 15, y + 13);
-  doc.setDrawColor("#d1d5db");
-  doc.line(15, y + 17, pageWidth - 15, y + 17);
-  y += 27;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
-  doc.text(recipientLabel(data), 15, y);
-  y += 6;
-  doc.setFont("helvetica", "normal");
-  if (data.customerName) {
-    doc.text(data.customerName, 15, y);
-    y += 5;
-  }
-  if (data.customerAddress) {
-    doc.text(data.customerAddress, 15, y);
-    y += 5;
-  }
-  if (data.customerPhone) {
-    doc.text(data.customerPhone, 15, y);
-    y += 5;
-  }
-  if (data.invoiceNumber)
-    doc.text(
-      numberLabel(data) + " " + data.invoiceNumber,
-      pageWidth - 15,
-      y - 11,
-      { align: "right" },
-    );
-  if (data.invoiceDate)
-    doc.text("Date: " + data.invoiceDate, pageWidth - 15, y - 5, {
-      align: "right",
-    });
-  if (data.validUntil)
-    doc.text("Valid until: " + data.validUntil, pageWidth - 15, y + 1, {
-      align: "right",
-    });
-  y = renderTable(doc, data, y + 4, [55, 65, 81]) + 10;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.text(totalLabel(data), pageWidth - 15, y, { align: "right" });
-  const taxSummary = taxBreakdownLabel(data);
-  if (taxSummary) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.text(taxSummary, pageWidth - 15, y + 5, { align: "right" });
-  }
-  y += taxSummary ? 18 : 12;
-  if (data.paymentTerms) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.text("Payment terms: " + data.paymentTerms, 15, y);
-    y += 6;
-  }
-  if (data.notes) {
-    doc.setFontSize(9);
-    doc.text(
-      doc.splitTextToSize("Notes: " + data.notes, pageWidth - 30),
-      15,
-      y,
-    );
-    y += 10;
-  }
-  const bankLines = buildBankLines(data.bankDetails, company as any);
-  if (bankLines.length) {
-    doc.setFontSize(9);
-    bankLines.forEach((line) => {
-      doc.text(line, 15, y);
-      y += 5;
-    });
-  }
-  if (data.termsConditions) {
-    doc.setFontSize(8);
-    doc.setFont("helvetica", "italic");
-    doc.text(
-      doc.splitTextToSize(data.termsConditions, pageWidth - 30),
-      15,
-      Math.min(y + 5, 275),
-    );
-  }
 }

@@ -1,3 +1,10 @@
+import { formatNumber } from "@/react-app/utils/formatUtils";
+import {
+  balanceOf,
+  dueOf,
+  stateOf,
+  type SavedInvoice,
+} from "@/react-app/lib/invoices";
 import {
   dueAt,
   isDue,
@@ -107,28 +114,22 @@ export default function NotificationCenter() {
         }
 
         // 2. Unpaid invoices (from FuelContext state)
-        const invoicesRaw = state.invoices || {};
-        const invoices: any[] = Array.isArray(invoicesRaw)
-          ? invoicesRaw
-          : Object.values(invoicesRaw);
-        for (const inv of invoices) {
-          if (inv.status === "unpaid" || (!inv.status && inv.totalAmount)) {
-            const invDate = inv.date ? new Date(inv.date).getTime() : now;
-            const daysOverdue = Math.floor(
-              (now - invDate) / (1000 * 60 * 60 * 24),
-            );
-            if (daysOverdue > 7) {
-              items.push({
-                id: `invoice-${inv.id || inv.invoiceNumber}`,
-                type: daysOverdue > 30 ? "danger" : "warning",
-                category: "invoice",
-                title: `Overdue Invoice: ${inv.invoiceNumber || inv.id}`,
-                message: `${inv.customerName || "Unknown"} — ${daysOverdue} days overdue`,
-                tabId: "invoice",
-                timestamp: invDate,
-              });
-            }
-          }
+        for (const [no, inv] of Object.entries(state.invoices || {}) as [
+          string,
+          SavedInvoice,
+        ][]) {
+          if (!inv || stateOf(inv, todayLocalISO()) !== "overdue") continue;
+          const due = new Date(`${dueOf(inv)}T00:00:00`).getTime();
+          const late = Math.floor((now - due) / 86_400_000);
+          items.push({
+            id: `invoice-${no}`,
+            type: late > 30 ? "danger" : "warning",
+            category: "invoice",
+            title: `Overdue invoice: ${no}`,
+            message: `${inv.customer?.name || inv.customerName || "No name"} owes ${formatNumber(balanceOf(inv), 2)}, ${late} ${late === 1 ? "day" : "days"} late`,
+            tabId: "invoice",
+            timestamp: due,
+          });
         }
 
         // 3. Overdue credit accounts (from cloud)

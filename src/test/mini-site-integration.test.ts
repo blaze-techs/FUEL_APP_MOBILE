@@ -74,7 +74,7 @@ describe("the link is wired into the customer-facing surfaces", () => {
   });
 
   it("is appended to an outgoing invoice", () => {
-    const src = readSrc("src/react-app/components/Invoice.tsx");
+    const src = readSrc("src/react-app/components/InvoiceEditor.tsx");
     expect(src).toContain("miniSiteShareLine");
   });
 
@@ -86,7 +86,7 @@ describe("the link is wired into the customer-facing surfaces", () => {
   it("has its own Customers sub-tab with a preview and QR", () => {
     const src = readSrc("src/react-app/components/CustomerLoyalty.tsx");
     expect(src).toContain("StationPageCard");
-    expect(src).toContain('innerView === "stationpage"');
+    expect(src).toContain('view === "stationpage"');
     expect(readSrc("src/react-app/components/StationPageCard.tsx")).toContain(
       "qrcode",
     );

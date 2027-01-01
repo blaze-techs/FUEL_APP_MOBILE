@@ -4,6 +4,7 @@
  */
 import { useCallback, useMemo } from "react";
 import { useAuth } from "@/react-app/context/AuthContext";
+import { balanceOf } from "@/react-app/lib/invoices";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
@@ -145,7 +146,7 @@ export interface CustomerDebt {
   credit: number;
   /** Owed on the Fuel Statement sheet. */
   statement: number;
-  /** Unpaid invoices. Shown, not added: they may bill the same fuel. */
+  /** What is left of unpaid invoices. Shown, not added: they may bill the same fuel. */
   invoices: number;
   owed: number;
   overdue: number;
@@ -237,7 +238,7 @@ export function useCustomerDebts() {
       const name = inv.customer?.name || inv.customerName;
       if (!name) continue;
       const d = find(name);
-      d.invoices += Number(inv.totalAmount) || 0;
+      d.invoices += balanceOf(inv);
       d.phone ||= inv.customer?.phone || "";
     }
     for (const d of list) d.owed = d.credit + d.statement;

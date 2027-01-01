@@ -11,6 +11,8 @@
  * one set of figures. Columns are chosen here, never copied from the source
  * row: station-added columns and staff names stay internal.
  */
+import { todayLocalISO } from "./dates";
+import { balanceOf, STATE_LABELS, stateOf } from "@/react-app/lib/invoices";
 import type { DeliveryData } from "@/react-app/context/FuelContext";
 import { buildStatement, type StatementTxn } from "./credit-statement";
 import { recalculateLedger } from "./delivery-ledger";
@@ -185,23 +187,27 @@ function invoices(src: CustomerRecordSources) {
     .map(([num, inv]) => [
       recordDay(inv.date),
       String(inv.number || num),
-      inv.status === "paid" ? "Paid" : "Unpaid",
+      STATE_LABELS[stateOf(inv, todayLocalISO())],
       n(inv.totalAmount),
+      balanceOf(inv),
     ])
     .sort(byFirstColumn);
   return make(
     "invoices",
     "Invoices",
-    [text("Date"), text("Invoice no."), text("Status"), money("Total")],
+    [
+      text("Date"),
+      text("Invoice no."),
+      text("Status"),
+      money("Total"),
+      money("Left to pay"),
+    ],
     rows,
     [
       { label: "Invoiced", value: sum(rows, 3), kind: "money" },
       {
         label: "Unpaid",
-        value: sum(
-          rows.filter((r) => r[2] === "Unpaid"),
-          3,
-        ),
+        value: sum(rows, 4),
         kind: "money",
       },
     ],

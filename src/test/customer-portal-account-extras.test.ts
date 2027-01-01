@@ -219,7 +219,7 @@ describe("reaching the account page from the collections surfaces", () => {
   it("offers it on each debt-reminder client row", () => {
     const src = readSrc("src/react-app/components/DebtReminder.tsx");
     // The rendered label, not merely the phrase somewhere in the file.
-    expect(src).toMatch(/>\s*Account Page\s*</);
+    expect(src).toMatch(/>\s*Account page\s*</);
     expect(src).toContain('navigateToTab("credit"');
     expect(src).toContain('subTab: "portal"');
   });
@@ -235,10 +235,10 @@ describe("reaching the account page from the collections surfaces", () => {
     // A sub-tab payload is navigation; it must not fall through into the
     // new-account prefill, which would open the add form instead.
     expect(src).toContain('p.subTab === "portal"');
-    expect(src).toContain("accountsRef.current.find");
+    expect(src).toContain("latest.current.find");
     // And it must say so when there is no matching account, instead of opening
     // an empty portal that looks broken.
-    expect(src).toContain("No credit account found");
+    expect(src).toContain("has no credit account");
   });
 
   it("reads accounts through the ref, since the effect subscribes once", () => {
@@ -246,12 +246,12 @@ describe("reaching the account page from the collections surfaces", () => {
     const start = src.indexOf('onTabPayload("credit"');
     // Bound the slice to the handler: the effect is registered with `[]`, so
     // anything past its closing `}, []);` belongs to another function.
-    const end = src.indexOf("}, []);", start);
+    const end = src.indexOf("[],\n  );", start);
     const handler = src.slice(start, end === -1 ? undefined : end);
     // Reading `accounts` directly here would capture the mount-time value,
     // which is always empty — the link would then never resolve.
     expect(handler).not.toMatch(/accounts\.find|accounts\[/);
-    expect(handler).toContain("accountsRef.current");
+    expect(handler).toContain("latest.current");
   });
 });
 

@@ -29,6 +29,7 @@ import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { sameCustomer } from "@/react-app/lib/customer-records";
 import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
 import { normalizeDocumentsConfig } from "@/react-app/lib/invoice-config";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import { buildWhatsAppWebUrl } from "@/react-app/lib/payslip-delivery";
 import {
   dueAt,
@@ -386,6 +387,20 @@ export default function DebtReminder() {
                   >
                     Letter
                   </button>
+                  {d.accountId && (
+                    <button
+                      type="button"
+                      className="btn btn-outline !py-1.5 !text-sm"
+                      onClick={() =>
+                        navigateToTab("credit", {
+                          customerName: d.name,
+                          subTab: "portal",
+                        })
+                      }
+                    >
+                      Account page
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Plan reminders for ${d.name}`}
