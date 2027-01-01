@@ -301,6 +301,9 @@ export function normalizeNotebook(raw: any): PageReading {
     ),
   }));
   const shift = asText(raw?.shift);
+  const cash = asList(raw?.cash_amounts)
+    .map(asNumber)
+    .filter((x): x is number => x !== null);
   return {
     date: /^\d{4}-\d{2}-\d{2}$/.test(raw?.date) ? raw.date : null,
     shift: shift ? (/night/i.test(shift) ? "Night" : "Day") : null,
@@ -309,7 +312,9 @@ export function normalizeNotebook(raw: any): PageReading {
     tills: asList(raw?.till_amounts)
       .map(asNumber)
       .filter((x): x is number => x !== null),
-    cash: asNumber(raw?.cash),
+    cash: asNumber(raw?.cash) ?? cash[cash.length - 1] ?? null,
+    cashBefore: cash.length > 1 ? cash[0] : null,
+    less: asNumber(raw?.less),
     expenses: asList(raw?.expenses)
       .filter((e) => asText(e?.name))
       .map((e) => ({

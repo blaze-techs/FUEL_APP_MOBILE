@@ -17448,3 +17448,5 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Photo reader backups**: `_lib/vision-fallback.ts` reads the same page with OpenRouter, Anthropic, OpenAI or Qwen when Gemini has no key or fails. Error text lists the service and HTTP status, never a key.
 - **Cut-off photos**: pages are often photographed with the left edge missing. `completeReading()` restores up to three leading digits from the nozzle's last reading, and only after the nozzle was matched. It is always shown to the operator.
 - **Manual Entry** has "Total sales on the page" and "Cash counted" (`writtenTotal`, `cashCounted` on the record), so it gives the same Combined Format as a photo.
+- **Less**: money taken out of the cash. It is stored as an expense named "Less"; `settleLess()` decides from the page's own total whether the written Cash is before or after it.
+- **First page ever** makes the nozzles (`nozzlesFromPage`). Photos of different shifts together are refused (`areDifferentShifts`). Differences after an unsaved shift are shown, never offered as a correction.

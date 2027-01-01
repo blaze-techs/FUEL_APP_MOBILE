@@ -29,6 +29,7 @@ import { readShiftNotebook } from "@/react-app/lib/gemini-vision-ocr";
 import { readPrivateFile } from "@/react-app/lib/private-files";
 import {
   addNozzle,
+  areDifferentShifts,
   closeShift,
   draftFromPages,
   draftFromRecord,
@@ -38,9 +39,11 @@ import {
   mergeRead,
   monthReport,
   nextShift,
+  nozzlesFromPage,
   setBlock,
   shiftOrder,
   shiftRecord,
+  shiftWithTops,
   shiftsBefore,
   stationNozzles,
   title,
@@ -347,10 +350,30 @@ export default function ShiftCloser({
           throw new Error(
             "Nothing could be read from the photo. Take it again in good light, with the whole page flat and in the picture.",
           );
+        if (areDifferentShifts(pages))
+          throw new Error(
+            "These photos show different shifts. Close one shift at a time: keep only the photos of this shift.",
+          );
+        // The very first page: nothing is saved to recognise its nozzles by.
+        if (!next.nozzles.length && pages[0].blocks.length) {
+          const first = nozzlesFromPage(pages, fuels[0] || "petrol");
+          next = first.nozzles.reduce(addNozzle, next);
+          pages[0] = { ...pages[0], blocks: first.blocks };
+          notes = [
+            ...notes,
+            "No earlier shift is saved, so the nozzles are numbered in the order of the page. Check each one's number and fuel. They are remembered from now on.",
+          ];
+        }
         const read = draftFromPages(tDate, tShift, next.nozzles, pages);
         const merged = mergeRead(next, read.draft);
         next = merged.draft;
         notes = [...notes, ...read.conflicts, ...merged.conflicts];
+        const same = shiftWithTops(history, read.draft);
+        if (same)
+          notes = [
+            ...notes,
+            `These readings are already saved for ${longShift(same)}. Is this the right photo for ${longShift(target)}?`,
+          ];
         const onPage = pages.find((p) => p.date && p.shift);
         if (onPage && `${onPage.date}_${onPage.shift}` !== target)
           notes = [
@@ -787,7 +810,9 @@ export default function ShiftCloser({
                         className={`flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm ${FLAG_STYLE[f.level]}`}
                       >
                         <Icon size={16} className="shrink-0" />
-                        <span className="min-w-0 flex-1">{f.text}</span>
+                        <span className="min-w-0 flex-1 basis-56">
+                          {f.text}
+                        </span>
                         {!locked && f.fix && (
                           <button
                             type="button"
@@ -834,6 +859,32 @@ export default function ShiftCloser({
                       value=""
                       onChange={(e) => {
                         const rest = draft.unplaced.filter((_, j) => j !== i);
+                        const fresh = /^new:(.+)$/.exec(e.target.value);
+                        if (fresh) {
+                          const no =
+                            draft.nozzles.reduce(
+                              (m, n) => Math.max(m, n.no),
+                              0,
+                            ) + 1;
+                          const id = `N${no}-${Date.now().toString(36)}`;
+                          const more = addNozzle(draft, {
+                            id,
+                            no,
+                            fuel: fresh[1],
+                            name: `No.${no}`,
+                            lastKsh: null,
+                            lastL: null,
+                            lastKey: null,
+                          });
+                          change({
+                            ...more,
+                            unplaced: rest,
+                            nozzles: more.nozzles.map((n) =>
+                              n.id === id ? setBlock(n, b) : n,
+                            ),
+                          });
+                          return;
+                        }
                         change({
                           ...draft,
                           unplaced: rest,
@@ -848,6 +899,11 @@ export default function ShiftCloser({
                       {draft.nozzles.map((n) => (
                         <option key={n.id} value={n.id}>
                           No.{n.no} {title(n.fuel)}
+                        </option>
+                      ))}
+                      {fuels.map((f) => (
+                        <option key={f} value={`new:${f}`}>
+                          A new {title(f)} nozzle
                         </option>
                       ))}
                     </select>
@@ -883,7 +939,26 @@ export default function ShiftCloser({
                       aria-label={`Nozzle ${n.no}`}
                     >
                       <header className="mb-2 flex flex-wrap items-center gap-2">
-                        <strong>No.{n.no}</strong>
+                        <label className="flex items-center gap-1 font-bold">
+                          No.
+                          <input
+                            type="number"
+                            min={1}
+                            max={99}
+                            aria-label={`Number of nozzle ${n.no}`}
+                            value={n.no || ""}
+                            onChange={(e) => {
+                              const no = Number(e.target.value) || 0;
+                              changeNozzle(n.id, {
+                                no,
+                                name: /^(no\.?\s*)?\d*$/i.test(n.name || "")
+                                  ? `No.${no}`
+                                  : n.name,
+                              });
+                            }}
+                            className="w-14 rounded border border-gray-300 bg-white px-2 py-1 text-sm disabled:border-transparent disabled:bg-transparent dark:border-gray-600 dark:bg-gray-900"
+                          />
+                        </label>
                         <select
                           aria-label={`Nozzle ${n.no} fuel`}
                           value={n.fuel}
