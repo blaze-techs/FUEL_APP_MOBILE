@@ -7,6 +7,7 @@ import {
   Printer,
   CreditCard,
   Smartphone,
+  UserRound,
   Banknote,
   Receipt,
   X,
@@ -43,7 +44,7 @@ import {
 import { getCountryById } from "@/react-app/config/countries";
 import QRCode from "qrcode";
 import { useLoyalty } from "@/react-app/lib/useLoyalty";
-import { LoyaltyCustomer, TIER_COLORS } from "@/react-app/lib/loyaltyProgram";
+import { TIER_COLORS } from "@/react-app/lib/loyaltyProgram";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { emit } from "@/react-app/lib/automation-engine";
 import {
@@ -64,6 +65,8 @@ import {
 import SubTabBar from "@/react-app/components/SubTabBar";
 import SuccessCelebration from "@/react-app/components/ui/SuccessCelebration";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useCreditBook } from "@/react-app/hooks/useCreditBook";
+import { posItemLitres } from "@/react-app/lib/record-fields";
 import { resolveContractPrice } from "@/react-app/lib/contract-pricing";
 import { printElement } from "@/react-app/lib/unified-print";
 import { lazy, Suspense } from "react";
@@ -77,7 +80,12 @@ import { historyWithoutSale } from "@/react-app/lib/pos-delete";
 import { archiveShopSales, removeShopSale } from "@/react-app/lib/shop-sales";
 import { recordDay } from "@/react-app/lib/record-fields";
 import { carryPumpsForward } from "@/react-app/lib/meter-delta";
-import { toastError, toastInfo, toastWarning } from "@/react-app/lib/toast";
+import {
+  toastSuccess,
+  toastError,
+  toastInfo,
+  toastWarning,
+} from "@/react-app/lib/toast";
 
 const EnhancedPOSView = lazy(() =>
   import("@/react-app/features/pos-enhanced/EnhancedPOS").then((m) => ({
@@ -217,7 +225,7 @@ export default function PointOfSale() {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as {
         items?: CartItem[];
-        paymentMethod?: "cash" | "mpesa" | "card" | "bank";
+        paymentMethod?: "cash" | "mpesa" | "card" | "bank" | "credit";
         customerName?: string;
         customerPhone?: string;
       };
@@ -229,7 +237,7 @@ export default function PointOfSale() {
   const draft = readDraft();
   const [cart, setCart] = useState<CartItem[]>(() => draft?.items ?? []);
   const [paymentMethod, setPaymentMethod] = useState<
-    "cash" | "mpesa" | "card" | "bank"
+    "cash" | "mpesa" | "card" | "bank" | "credit"
   >(draft?.paymentMethod ?? "cash");
   const [customerPhone, setCustomerPhone] = useState(
     draft?.customerPhone ?? "",
@@ -326,14 +334,25 @@ export default function PointOfSale() {
   // station and cross-device cloud data resolves correctly.
   const loyaltyStationId = stationId || "default";
   const {
-    earnPoints,
+    earnFromSale,
     reverseSalePoints,
     findCustomerByPhone,
     findCustomerByCard,
+    customers: members,
     config: loyaltyConfig,
   } = useLoyalty(loyaltyStationId);
-  const [loyaltyCustomer, setLoyaltyCustomer] =
-    useState<LoyaltyCustomer | null>(null);
+  // ─── Sales on account (Credit Management) ───
+  const credit = useCreditBook();
+  const [creditId, setCreditId] = useState("");
+  const creditAccount = credit.accounts.find((a) => a.id === creditId);
+
+  const [loyaltyId, setLoyaltyId] = useState<string | null>(null);
+  // Always the member's latest points.
+  const loyaltyCustomer = members.find((c) => c.id === loyaltyId) ?? null;
+  const setLoyaltyCustomer = useCallback(
+    (c: { id: string } | null) => setLoyaltyId(c?.id ?? null),
+    [],
+  );
   const [showLoyaltyScanner, setShowLoyaltyScanner] = useState(false);
 
   // Loyalty lookup by phone or card number
@@ -485,6 +504,8 @@ export default function PointOfSale() {
         payload: historyWithoutSale(historyRef.current, txn),
       });
       reverseSalePoints(txn.id);
+      const onAccount = credit.entries.find((t) => t.sourceId === txn.id);
+      if (onAccount) credit.remove(onAccount);
       await removeShopSale(txn, stationId);
       if (payment && !keepPayment) await deleteTransaction(txn.id, stationId);
       if (currentTransaction?.id === txn.id) {
@@ -506,29 +527,19 @@ export default function PointOfSale() {
   const awardLoyaltyPoints = (transaction: POSTransaction) => {
     if (!loyaltyCustomer || !loyaltyConfig?.isEnabled) return;
 
-    // Calculate total liters from fuel items
-    const fuelItems = transaction.items.filter((item) => item.litres);
-    const totalLiters = fuelItems.reduce(
-      (sum, item) => sum + (item.litres || 0),
-      0,
-    );
-    const fuelType = fuelItems[0]?.fuelType || "PMS";
-
-    if (totalLiters > 0) {
-      earnPoints(
-        loyaltyCustomer.id,
-        transaction.id,
-        transaction.total,
-        totalLiters,
-        fuelType,
-        transaction.cashier || "POS",
-      );
-
-      // Refresh customer data
-      setLoyaltyCustomer((prev) =>
-        prev ? findCustomerByPhone(prev.phone) || prev : null,
-      );
-    }
+    const points = earnFromSale(loyaltyCustomer.id, {
+      id: transaction.id,
+      total: transaction.total,
+      lines: transaction.items
+        .filter((i) => i.fuelType && posItemLitres(i) > 0)
+        .map((i) => ({
+          fuel: normalizeFuelType(i.fuelType!) || i.fuelType!,
+          litres: posItemLitres(i),
+        })),
+      by: transaction.cashier,
+    });
+    if (points > 0)
+      toastSuccess(`${loyaltyCustomer.name} earned ${points} points.`);
   };
 
   // KRA ETR Settings from company data
@@ -967,6 +978,21 @@ export default function PointOfSale() {
       return;
     }
     if (cart.length === 0) return;
+    if (paymentMethod === "credit") {
+      if (!creditAccount || creditAccount.status !== "active") {
+        toastWarning("Choose the customer whose account this goes on.");
+        return;
+      }
+      const after = creditAccount.balanceUsed + total;
+      if (
+        creditAccount.creditLimit > 0 &&
+        after > creditAccount.creditLimit &&
+        !window.confirm(
+          `${creditAccount.customerName} will owe ${currencySymbol} ${formatNumber(after, 2)}, over the limit of ${currencySymbol} ${formatNumber(creditAccount.creditLimit, 2)}. Sell anyway?`,
+        )
+      )
+        return;
+    }
 
     const invoiceNumber = generateInvoiceNumber();
     const cuInvoiceNo = generateCUInvoiceNo();
@@ -1128,9 +1154,17 @@ export default function PointOfSale() {
     };
     awardLoyaltyPoints(transactionForLoyalty);
 
-    // Every POS payment method (cash, M-Pesa, card, bank) settles the sale on
-    // the spot, so none of them adds to a customer's debt. Fuel sold on account
-    // is recorded in Credit Management.
+    // Cash, M-PESA, card and bank settle the sale on the spot. A sale on
+    // account goes to the customer's account in Credit Management.
+    if (paymentMethod === "credit" && creditAccount)
+      credit.record(creditAccount.id, {
+        type: "purchase",
+        amount: total,
+        description: `${cart.map((i) => i.name).join(", ")} (${invoiceNumber})`,
+        recordedBy: cashier,
+        litres: cart.reduce((n, i) => n + posItemLitres(i), 0) || undefined,
+        sourceId: transaction.id,
+      });
 
     // ─── Interlink: M-Pesa POS sale → shared unified transaction store ───
     // An M-Pesa sale completed at the POS is a real digital inflow, so mirror
@@ -1168,6 +1202,7 @@ export default function PointOfSale() {
     setShowReceipt(true);
     setShowCelebration(true);
     setCart([]);
+    setCreditId("");
     setCustomerPhone("");
     setCustomerName("");
     setCustomerPin("");
@@ -1962,7 +1997,56 @@ export default function PointOfSale() {
                       <Receipt size={20} />
                       <span className="text-sm">Bank</span>
                     </button>
+                    <button
+                      onClick={() =>
+                        !cartLocked() && setPaymentMethod("credit")
+                      }
+                      className={`col-span-2 p-3 rounded-lg border flex items-center justify-center gap-2 transition-all ${
+                        paymentMethod === "credit"
+                          ? "border-pink-500 bg-pink-50 dark:bg-pink-900/30"
+                          : "border-gray-200 dark:border-gray-700"
+                      }`}
+                    >
+                      <UserRound size={20} />
+                      <span className="text-sm">On account (pays later)</span>
+                    </button>
                   </div>
+
+                  {paymentMethod === "credit" && (
+                    <div className="space-y-1">
+                      <select
+                        aria-label="Credit account"
+                        value={creditId}
+                        onChange={(e) => {
+                          const a = credit.accounts.find(
+                            (x) => x.id === e.target.value,
+                          );
+                          setCreditId(e.target.value);
+                          if (a) {
+                            setCustomerName(a.customerName);
+                            if (a.phone) setCustomerPhone(a.phone);
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                      >
+                        <option value="">Choose the customer</option>
+                        {credit.accounts
+                          .filter((a) => a.status === "active")
+                          .map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.customerName}
+                            </option>
+                          ))}
+                      </select>
+                      <p className="text-xs text-gray-600 dark:text-gray-300">
+                        {creditAccount
+                          ? `Owes ${currencySymbol} ${formatNumber(creditAccount.balanceUsed, 2)} now, ${currencySymbol} ${formatNumber(creditAccount.balanceUsed + total, 2)} after this sale.`
+                          : credit.accounts.length
+                            ? "The sale is added to this customer's account."
+                            : "No credit accounts yet. Make one in Credit Management."}
+                      </p>
+                    </div>
+                  )}
 
                   {paymentMethod === "mpesa" && (
                     <div className="space-y-2">

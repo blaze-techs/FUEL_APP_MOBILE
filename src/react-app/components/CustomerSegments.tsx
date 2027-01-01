@@ -9,7 +9,10 @@ import {
   Cake,
   Search,
 } from "lucide-react";
-import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
+import type { Member } from "@/react-app/lib/loyalty-member";
+import { buildWhatsAppWebUrl } from "@/react-app/lib/payslip-delivery";
+import { toastSuccess } from "@/react-app/lib/toast";
+import { useLoyalty } from "@/react-app/lib/useLoyalty";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { useStations } from "@/react-app/context/StationContext";
@@ -23,19 +26,6 @@ import {
 } from "@/react-app/lib/forecourt-features";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
-interface LoyaltyCustomer {
-  id: string;
-  name: string;
-  phone?: string;
-  email?: string;
-  loyaltyPoints?: number;
-  totalSpent?: number;
-  visits?: number;
-  lastVisit?: string;
-  tier?: string;
-  notes?: string;
-}
-
 /**
  * CustomerSegments — Veira-style CRM segmentation + Codelab-style event
  * reminders. Customers are grouped into VIP / Active / At Risk / Dormant /
@@ -44,13 +34,10 @@ interface LoyaltyCustomer {
  * reminders parse an optional `birthday: DD/MM` token from the customer's
  * notes field — conventions only, no fabricated data.
  */
-export default function CustomerSegments({
-  customers,
-}: {
-  customers: LoyaltyCustomer[];
-}) {
+export default function CustomerSegments() {
   const { state } = useFuel();
   const { currentStation } = useStations();
+  const { customers } = useLoyalty(currentStation?.id);
   const currencySymbol = state.companyData?.currency
     ? resolveCurrencySymbol(
         state.companyData.currency,
@@ -94,7 +81,7 @@ export default function CustomerSegments({
     () =>
       enriched
         .map((c) => {
-          const m = /birthday\s*:\s*(\d{1,2})\/(\d{1,2})/i.exec(c.notes || "");
+          const m = /^(\d{1,2})\/(\d{1,2})$/.exec(c.birthday || "");
           if (!m) return null;
           const now = new Date();
           now.setHours(0, 0, 0, 0); // a birthday today is still today
@@ -109,7 +96,7 @@ export default function CustomerSegments({
         .filter(Boolean)
         .filter((b) => b!.inDays <= 30)
         .sort((a, b) => a!.inDays - b!.inDays) as {
-        customer: LoyaltyCustomer & {
+        customer: Member & {
           segment: CustomerSegment;
           daysAgo: number | null;
         };
@@ -142,14 +129,13 @@ export default function CustomerSegments({
     ]);
   };
 
-  const messageSegment = (seg: CustomerSegment) => {
-    const names = filtered
-      .filter((c) => c.segment === seg)
-      .map((c) => c.name)
-      .join(", ");
-    navigateToTab("communication", {
-      contactName: names || SEGMENT_LABELS[seg],
-    });
+  const write = (c: Member, text: string) =>
+    window.open(buildWhatsAppWebUrl(c.phone, text), "_blank", "noopener");
+  const station = currentStation?.name || "our station";
+  const copyNumbers = async () => {
+    const list = filtered.filter((c) => c.phone).map((c) => c.phone);
+    await navigator.clipboard.writeText(list.join(", "));
+    toastSuccess(`${list.length} phone numbers copied.`);
   };
 
   return (
@@ -175,6 +161,14 @@ export default function CustomerSegments({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-700 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-200 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" /> Export
+          </button>
+          <button
+            type="button"
+            onClick={() => void copyNumbers()}
+            disabled={!filtered.some((c) => c.phone)}
+            className="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-700 text-xs font-medium text-gray-700 dark:text-gray-200 disabled:opacity-50"
+          >
+            Copy phone numbers
           </button>
         </div>
       </div>
@@ -217,19 +211,25 @@ export default function CustomerSegments({
         <div className="rounded-xl border border-pink-200 dark:border-pink-800 bg-pink-50 dark:bg-pink-900/10 p-3 flex flex-wrap items-center gap-2">
           <Cake className="w-4 h-4 text-pink-500" />
           <span className="text-sm font-medium text-pink-800 dark:text-pink-300">
-            Upcoming birthdays:{" "}
-            {birthdays
-              .slice(0, 4)
-              .map((b) => `${b.customer.name} (in ${b.inDays}d)`)
-              .join(", ")}
-            {birthdays.length > 4 ? "…" : ""}
+            Birthdays soon:
           </span>
-          <button
-            onClick={() => navigateToTab("communication")}
-            className="ml-auto text-xs font-semibold text-pink-700 dark:text-pink-300 underline"
-          >
-            Send wishes (Communication)
-          </button>
+          {birthdays.slice(0, 8).map((b) => (
+            <button
+              key={b.customer.id}
+              type="button"
+              disabled={!b.customer.phone}
+              className="rounded-full border border-pink-300 px-2 py-1 text-sm text-pink-800 dark:text-pink-200"
+              onClick={() =>
+                write(
+                  b.customer,
+                  `Happy birthday, ${b.customer.name}! Best wishes from ${station}.`,
+                )
+              }
+            >
+              {b.customer.name},{" "}
+              {b.inDays === 0 ? "today" : `in ${b.inDays} days`}
+            </button>
+          ))}
         </div>
       )}
 
@@ -286,11 +286,19 @@ export default function CustomerSegments({
                     </td>
                     <td className="px-4 py-2 text-right">
                       <button
-                        onClick={() => messageSegment(c.segment)}
+                        disabled={!c.phone}
+                        onClick={() =>
+                          write(
+                            c,
+                            c.segment === "at-risk" || c.segment === "dormant"
+                              ? `Hello ${c.name}, we have not seen you at ${station} for a while. You still have ${c.points} points waiting for you.`
+                              : `Hello ${c.name}, thank you for fuelling at ${station}. You have ${c.points} points.`,
+                          )
+                        }
                         className="inline-flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline"
-                        title="Message this segment via Communication"
+                        title="Write on WhatsApp"
                       >
-                        <MessageSquare className="w-3.5 h-3.5" /> Message
+                        <MessageSquare className="w-3.5 h-3.5" /> WhatsApp
                       </button>
                     </td>
                   </tr>
