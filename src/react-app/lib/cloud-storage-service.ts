@@ -24,7 +24,11 @@ import {
 } from "@/react-app/lib/connectivity";
 import { clearScopedLocalForOwner } from "@/react-app/lib/scoped-local-storage";
 import { withRetry } from "@/react-app/lib/retry";
-import { mergeEdits, rulesFor, sameValue } from "@/react-app/lib/three-way-merge";
+import {
+  mergeEdits,
+  rulesFor,
+  sameValue,
+} from "@/react-app/lib/three-way-merge";
 import { joinStoredKey, parseRowId } from "./stored-key";
 
 const COLLECTION = "fuel_data";
@@ -1045,12 +1049,12 @@ class CloudStorageService {
             const value = decodeRow<T>(legacy.data);
             if (value != null) {
               inStep(
-              key,
-              stationId,
-              value,
-              (legacy.version as number) ?? 1,
-              legacy.updated_at as string | undefined,
-            );
+                key,
+                stationId,
+                value,
+                (legacy.version as number) ?? 1,
+                legacy.updated_at as string | undefined,
+              );
               this.memoryCache.set(ck, { value, ts: Date.now() });
               writeCache(key, value, ownerId, stationId);
               this.set(key, value, stationId).catch(() => {});
@@ -1222,8 +1226,7 @@ class CloudStorageService {
         }
         if (attempt >= 4) throw new Error("This record keeps changing.");
         const remote = decodeRow<T>(answer.data);
-        if (remote != null)
-          next = joinEdits(key, base, remote, value) as T;
+        if (remote != null) next = joinEdits(key, base, remote, value) as T;
         expected = Number(answer.version) || -1;
       }
       if (next !== value) {
@@ -1299,12 +1302,12 @@ class CloudStorageService {
         const value = decodeRow<T>(data.data);
         if (value != null) {
           inStep(
-              key,
-              stationId,
-              value,
-              (data.version as number) ?? 1,
-              data.updated_at as string | undefined,
-            );
+            key,
+            stationId,
+            value,
+            (data.version as number) ?? 1,
+            data.updated_at as string | undefined,
+          );
           const ck = scopedCacheKey(key, ownerId, stationId);
           this.memoryCache.set(ck, { value, ts: Date.now() });
           writeCache(key, value, ownerId, stationId);

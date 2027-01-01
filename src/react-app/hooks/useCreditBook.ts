@@ -9,6 +9,7 @@ import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import {
   addEntry,
+  BUCKETS,
   agingOf,
   removeEntry,
   type AccountAging,
@@ -149,7 +150,15 @@ export interface CustomerDebt {
   owed: number;
   overdue: number;
   oldestDays: number;
+  /** What is owed, by age. */
+  buckets: AccountAging["buckets"];
   accountId?: string;
+}
+
+function addAge(d: CustomerDebt, age: AccountAging) {
+  d.overdue += age.overdue;
+  d.oldestDays = Math.max(d.oldestDays, age.oldestDays);
+  for (const b of BUCKETS) d.buckets[b] += age.buckets[b];
 }
 
 /** Everyone who owes money, from every place where debts are kept. */
@@ -172,6 +181,7 @@ export function useCustomerDebts() {
           owed: 0,
           overdue: 0,
           oldestDays: 0,
+          buckets: { "0-30": 0, "31-60": 0, "61-90": 0, "90+": 0 },
         };
         list.push(d);
       }
@@ -188,8 +198,8 @@ export function useCustomerDebts() {
       d.phone ||= a.phone;
       d.email ||= a.email || "";
       d.accountId ??= a.id;
-      d.overdue += aging.get(a.id)?.overdue || 0;
-      d.oldestDays = Math.max(d.oldestDays, aging.get(a.id)?.oldestDays || 0);
+      const age = aging.get(a.id);
+      if (age) addAge(d, age);
     }
     for (const c of Object.values(state.clients || {}) as any[]) {
       const name = c?.name || c?.deliveredTo;
@@ -216,8 +226,7 @@ export function useCustomerDebts() {
         })),
         todayLocalISO(),
       );
-      d.overdue += sheetAging.overdue;
-      d.oldestDays = Math.max(d.oldestDays, sheetAging.oldestDays);
+      addAge(d, sheetAging);
       // Debt brought over from an older sheet was sold in an earlier period.
       for (const r of ledger.rows)
         if (recordDay(r.date) && (isDeliverySale(r) || Number(r.amount) < 0))

@@ -189,8 +189,7 @@ export default function MiniSiteManager({
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (val)
-          setConfig(normalizeMiniSiteConfig(val));
+        if (val) setConfig(normalizeMiniSiteConfig(val));
       },
     );
 

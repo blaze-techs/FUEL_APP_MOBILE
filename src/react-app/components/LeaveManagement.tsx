@@ -254,8 +254,7 @@ export default function LeaveManagement() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setRequests(normalizeRequests(val));
+        if (Array.isArray(val)) setRequests(normalizeRequests(val));
       },
     );
     const unsubT = cloudStorageService.subscribe<unknown[]>(
@@ -263,8 +262,7 @@ export default function LeaveManagement() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setTypes(normalizeTypes(val));
+        if (Array.isArray(val)) setTypes(normalizeTypes(val));
       },
     );
     return () => {

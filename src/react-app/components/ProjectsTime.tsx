@@ -284,8 +284,7 @@ export default function ProjectsTime() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setProjects(normalizeProjects(val));
+        if (Array.isArray(val)) setProjects(normalizeProjects(val));
       },
     );
     const unsubT = cloudStorageService.subscribe<unknown[]>(
@@ -293,8 +292,7 @@ export default function ProjectsTime() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setTimeEntries(normalizeTimes(val));
+        if (Array.isArray(val)) setTimeEntries(normalizeTimes(val));
       },
     );
     return () => {

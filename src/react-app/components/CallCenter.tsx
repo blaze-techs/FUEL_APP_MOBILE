@@ -349,8 +349,7 @@ export default function CallCenter() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setCalls(normalizeCalls(val));
+        if (Array.isArray(val)) setCalls(normalizeCalls(val));
       },
     );
     const unsubQ = cloudStorageService.subscribe<unknown[]>(
@@ -358,8 +357,7 @@ export default function CallCenter() {
       stationId,
       (val) => {
         if (localModifiedRef.current) return false;
-        if (Array.isArray(val))
-          setQueues(normalizeQueues(val));
+        if (Array.isArray(val)) setQueues(normalizeQueues(val));
       },
     );
     return () => {

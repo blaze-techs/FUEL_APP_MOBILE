@@ -1,41 +1,33 @@
 /**
- * Scheduled Debt Reminder Service
+ * Debt reminders that come back on a schedule.
  *
- * Cloud-backed (app_kv) scheduled reminder engine for the Credit Management
- * "Debt Payment Reminders" sub-tab. Each station can schedule reminders at a
- * specific minute/hour/day-of-month/month/year, choose the communication
- * method (WhatsApp / Email / SMS), and define the message format. A
- * background interval checks every 30s for due reminders and fires them.
- *
- * Because the app runs entirely client-side (no server cron), the scheduler
- * runs while the Credit Management tab is open. Reminders are also
- * re-evaluated on mount so a reminder that came due while the tab was closed
- * fires the next time the user opens it (within the same minute window).
+ * A browser cannot send a WhatsApp message by itself, so a reminder becomes
+ * DUE and waits on the screen until someone sends it. It used to be checked in
+ * its exact minute only, so a reminder was missed when the page was closed,
+ * and one saved without a minute came back every minute of the hour.
  */
-
-import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
-
-const SCHEDULED_REMINDERS_KEY = "scheduled_debt_reminders";
+export const SCHEDULED_REMINDERS_KEY = "scheduled_debt_reminders";
 
 export type ReminderMethod = "whatsapp" | "email" | "sms";
 
 export interface ScheduledReminder {
   id: string;
   customerName: string;
-  customerId?: string;
+  /** Used only when the customer has no account or statement. */
   amount: number;
   currency: string;
-  contact: string; // phone (whatsapp/sms) or email
+  /** Phone (WhatsApp, SMS) or email address. */
+  contact: string;
   method: ReminderMethod;
-  messageFormat: string; // template with {{name}}, {{amount}}, {{currency}}
-  // Schedule fields — all 0-based except day-of-month (1-31) and month (1-12).
-  // A field set to null means "every" (e.g. minute=null = every minute).
-  minute: number | null; // 0-59
-  hour: number | null; // 0-23
-  dayOfMonth: number | null; // 1-31
-  month: number | null; // 1-12 (null = every month)
-  // One-time vs recurring: if recurring=false, the reminder fires once and is
-  // marked as fired (deleted on next check).
+  /** May hold {{name}}, {{amount}} and {{currency}}. */
+  messageFormat: string;
+  minute: number | null;
+  hour: number | null;
+  /** 1-31; the last day in shorter months. Empty: every day. */
+  dayOfMonth: number | null;
+  /** 0 is Sunday. */
+  weekday?: number | null;
+  month: number | null;
   recurring: boolean;
   enabled: boolean;
   createdAt: number;
@@ -43,36 +35,52 @@ export interface ScheduledReminder {
   nextFireAt: number | null;
 }
 
-function isDue(reminder: ScheduledReminder, now: Date): boolean {
-  if (!reminder.enabled) return false;
-  if (reminder.minute !== null && reminder.minute !== now.getMinutes())
-    return false;
-  if (reminder.hour !== null && reminder.hour !== now.getHours()) return false;
-  if (reminder.dayOfMonth !== null && reminder.dayOfMonth !== now.getDate())
-    return false;
-  if (reminder.month !== null && reminder.month !== now.getMonth() + 1)
-    return false;
-  // Prevent re-firing within the same minute for recurring reminders.
-  if (reminder.lastFiredAt) {
-    const elapsed = Date.now() - reminder.lastFiredAt;
-    if (elapsed < 60_000) return false;
-  }
-  return true;
-}
-
-export function computeNextFireTime(r: ScheduledReminder): number | null {
-  const now = new Date();
-  // Brute-force search forward in 1-minute steps up to ~1 year.
-  for (let i = 0; i < 525600; i++) {
-    const candidate = new Date(now.getTime() + i * 60_000);
-    if (r.minute !== null && r.minute !== candidate.getMinutes()) continue;
-    if (r.hour !== null && r.hour !== candidate.getHours()) continue;
-    if (r.dayOfMonth !== null && r.dayOfMonth !== candidate.getDate()) continue;
-    if (r.month !== null && r.month !== candidate.getMonth() + 1) continue;
-    return candidate.getTime();
+/** The first time after `from` that a reminder is due. */
+export function nextTime(
+  r: Pick<
+    ScheduledReminder,
+    "minute" | "hour" | "dayOfMonth" | "weekday" | "month"
+  >,
+  from: number,
+): number | null {
+  const day = new Date(from);
+  day.setHours(0, 0, 0, 0);
+  for (let i = 0; i < 800; i++) {
+    const last = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate();
+    const at = new Date(day);
+    at.setHours(r.hour ?? 9, r.minute ?? 0, 0, 0);
+    if (
+      at.getTime() > from &&
+      (r.month == null || r.month === day.getMonth() + 1) &&
+      (r.dayOfMonth == null ||
+        Math.min(r.dayOfMonth, last) === day.getDate()) &&
+      (r.weekday == null || r.weekday === day.getDay())
+    )
+      return at.getTime();
+    day.setDate(day.getDate() + 1);
   }
   return null;
 }
+
+/** When a saved reminder is due next, also for those from older versions. */
+export const dueAt = (r: ScheduledReminder): number | null =>
+  r.enabled ? nextTime(r, r.lastFiredAt ?? r.createdAt) : null;
+
+export const isDue = (r: ScheduledReminder, now = Date.now()): boolean => {
+  const at = dueAt(r);
+  return at !== null && at <= now;
+};
+
+/** The reminder after it was sent: the next one, or off when it was for once. */
+export const sent = (
+  r: ScheduledReminder,
+  now = Date.now(),
+): ScheduledReminder => ({
+  ...r,
+  lastFiredAt: now,
+  enabled: r.recurring,
+  nextFireAt: r.recurring ? nextTime(r, now) : null,
+});
 
 export function formatReminderMessage(
   template: string,
@@ -80,106 +88,12 @@ export function formatReminderMessage(
 ): string {
   return template
     .replace(/\{\{name\}\}/g, ctx.name)
-    .replace(/\{\{amount\}\}/g, ctx.amount.toFixed(2))
+    .replace(
+      /\{\{amount\}\}/g,
+      ctx.amount.toLocaleString("en", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }),
+    )
     .replace(/\{\{currency\}\}/g, ctx.currency);
-}
-
-export async function getScheduledReminders(
-  stationId?: string,
-): Promise<ScheduledReminder[]> {
-  const data = await cloudStorageService.get<ScheduledReminder[]>(
-    SCHEDULED_REMINDERS_KEY,
-    stationId,
-  );
-  return Array.isArray(data) ? data : [];
-}
-
-export async function saveScheduledReminders(
-  reminders: ScheduledReminder[],
-  stationId?: string,
-): Promise<void> {
-  await cloudStorageService.set(SCHEDULED_REMINDERS_KEY, reminders, stationId);
-}
-
-export async function addScheduledReminder(
-  reminder: Omit<
-    ScheduledReminder,
-    "id" | "createdAt" | "lastFiredAt" | "nextFireAt"
-  >,
-  stationId?: string,
-): Promise<ScheduledReminder> {
-  const existing = await getScheduledReminders(stationId);
-  const full: ScheduledReminder = {
-    ...reminder,
-    id: `reminder_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: Date.now(),
-    lastFiredAt: null,
-    nextFireAt: computeNextFireTime({
-      ...reminder,
-      id: "",
-      createdAt: 0,
-      lastFiredAt: null,
-      nextFireAt: null,
-    }),
-  };
-  await saveScheduledReminders([...existing, full], stationId);
-  return full;
-}
-
-export async function deleteScheduledReminder(
-  id: string,
-  stationId?: string,
-): Promise<void> {
-  const existing = await getScheduledReminders(stationId);
-  await saveScheduledReminders(
-    existing.filter((r) => r.id !== id),
-    stationId,
-  );
-}
-
-export async function toggleScheduledReminder(
-  id: string,
-  stationId?: string,
-): Promise<void> {
-  const existing = await getScheduledReminders(stationId);
-  await saveScheduledReminders(
-    existing.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
-    stationId,
-  );
-}
-
-/**
- * Check all scheduled reminders for the station and fire any that are due.
- * Returns the list of reminders that were fired (for UI feedback). The actual
- * "sending" (opening WhatsApp, mailto, etc.) is done by the caller via the
- * `onFire` callback, because only the UI layer can open links/windows.
- */
-export async function checkAndFireDueReminders(
-  stationId: string | undefined,
-  onFire: (reminder: ScheduledReminder, message: string) => void,
-): Promise<ScheduledReminder[]> {
-  const reminders = await getScheduledReminders(stationId);
-  const now = new Date();
-  const fired: ScheduledReminder[] = [];
-  let changed = false;
-  for (const r of reminders) {
-    if (!isDue(r, now)) continue;
-    const message = formatReminderMessage(r.messageFormat, {
-      name: r.customerName,
-      amount: r.amount,
-      currency: r.currency,
-    });
-    onFire(r, message);
-    fired.push(r);
-    r.lastFiredAt = Date.now();
-    changed = true;
-    // For one-time reminders, disable after firing.
-    if (!r.recurring) {
-      r.enabled = false;
-    }
-  }
-  if (changed) {
-    await saveScheduledReminders(reminders, stationId);
-  }
-  return fired;
 }

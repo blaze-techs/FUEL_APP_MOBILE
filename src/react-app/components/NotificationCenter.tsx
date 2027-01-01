@@ -1,3 +1,9 @@
+import {
+  dueAt,
+  isDue,
+  SCHEDULED_REMINDERS_KEY,
+  type ScheduledReminder,
+} from "@/react-app/lib/scheduled-reminder-service";
 import { todayLocalISO } from "@/react-app/lib/dates";
 /**
  * NotificationCenter.tsx
@@ -153,6 +159,28 @@ export default function NotificationCenter() {
           }
         } catch {
           // credit accounts may not exist yet
+        }
+
+        // Planned debt reminders that are waiting to be sent
+        try {
+          const plans =
+            (await cloudStorageService.get<ScheduledReminder[]>(
+              SCHEDULED_REMINDERS_KEY,
+              stationId,
+            )) || [];
+          for (const r of plans)
+            if (isDue(r, now))
+              items.push({
+                id: `reminder-${r.id}-${r.lastFiredAt ?? 0}`,
+                type: "warning",
+                category: "credit",
+                title: `Remind ${r.customerName}`,
+                message: "A planned payment reminder is ready to send",
+                tabId: "credit",
+                timestamp: dueAt(r) ?? now,
+              });
+        } catch {
+          // none planned
         }
 
         // 4. Low stock products (from Supabase products table)

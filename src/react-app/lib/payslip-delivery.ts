@@ -226,7 +226,8 @@ export function buildWhatsAppWebUrl(
   phoneDigits: string,
   message: string,
 ): string {
-  const to = String(phoneDigits || "").replace(/\D/g, "");
+  // 0712… only works as 254712….
+  const to = normalizePhoneForSending(phoneDigits);
   const text = encodeURIComponent(message);
   return `https://wa.me/${to}?text=${text}`;
 }
