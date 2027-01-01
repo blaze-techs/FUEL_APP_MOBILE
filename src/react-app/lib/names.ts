@@ -2,7 +2,7 @@
  * One way to tell whether two names mean the same thing.
  *
  * Customers, suppliers, drivers, vehicles and categories are typed by hand, so
- * "Amref", "AMREF " and "Amref Ltd." stood in the books as three. Everything
+ * "Acme", "ACME " and "Acme Ltd." stood in the books as three. Everything
  * that compares or groups by a name asks here. Three answers are possible:
  *   the same    only capitals, spaces, points or "Ltd" differ: counts as one
  *   linked      a person said that they are the same (`name_links`)

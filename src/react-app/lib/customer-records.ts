@@ -76,6 +76,29 @@ export function isNameShared(name: string, allNames: string[]): boolean {
   return allNames.filter((n) => sameCustomer(n, name)).length > 1;
 }
 
+/**
+ * The other names to SAVE on an account: what was linked before stays, also
+ * when it counts as one already (`namesOf` leaves those out, and saving its
+ * answer would undo the link).
+ */
+export function linkedNames(
+  a: { customerName?: string; otherNames?: unknown },
+  name: string,
+  ...more: string[]
+): string[] {
+  const plain = (x: string) => x.trim().replace(/\s+/g, " ").toLowerCase();
+  const all = [
+    ...(Array.isArray(a.otherNames) ? a.otherNames : []),
+    ...more,
+  ].map((x) => String(x ?? "").trim());
+  return all.filter(
+    (x, i) =>
+      x &&
+      plain(x) !== plain(name) &&
+      all.findIndex((y) => plain(y) === plain(x)) === i,
+  );
+}
+
 /** Every spelling of one account, each once. */
 export function namesOf(a: {
   customerName?: string;

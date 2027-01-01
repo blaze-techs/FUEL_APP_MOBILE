@@ -85,12 +85,15 @@ export function useCreditBook() {
     stationId,
     [],
   );
+  // A new list when two names became one, so that all below is worked out again.
+  const spelling = useNamesVersion();
   const accounts = useMemo(
     () =>
       (Array.isArray(rawAccounts) ? rawAccounts : [])
         .filter((a) => a?.id)
         .map(fullAccount),
-    [rawAccounts],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawAccounts, spelling],
   );
   const entries = useMemo(
     () =>

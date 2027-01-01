@@ -147,7 +147,7 @@ export default function DeliveryTracker() {
     });
   };
   const keyOf = (name: string) =>
-    // Exactly this name first. "Amref" and "AMREF" can both have a sheet, and
+    // Exactly this name first. "Acme" and "ACME" can both have a sheet, and
     // the second used to open, and overwrite, the rows of the first.
     Object.keys(state.clients || {}).find(
       (k) =>

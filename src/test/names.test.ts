@@ -21,6 +21,7 @@ import {
   seenNames,
   splitSheets,
 } from "@/react-app/lib/name-places";
+import { linkedNames } from "@/react-app/lib/customer-records";
 import { kindOfField } from "@/react-app/components/NameCare";
 import { statementSheets } from "@/react-app/lib/delivery-ledger";
 
@@ -310,4 +311,21 @@ describe("which field holds a name", () => {
     expect(field("Customer", 'type="number"')).toBeNull();
     expect(field("Name", 'data-names="staff"')).toBe("staff");
   });
+});
+
+it("keeps the names linked to an account when another is added", () => {
+  takeLinks([
+    {
+      id: "1",
+      kind: "customer",
+      name: "Acme Haulers",
+      others: ["Beta Hauliers"],
+      at: "",
+    },
+  ]);
+  const a = { customerName: "Acme Haulers", otherNames: ["Beta Hauliers"] };
+  expect(
+    linkedNames(a, "Acme Haulers", "Gamma", "gamma ", "ACME HAULERS"),
+  ).toEqual(["Beta Hauliers", "Gamma"]);
+  takeLinks([]);
 });

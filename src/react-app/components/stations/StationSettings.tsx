@@ -11,8 +11,10 @@ const box =
   "rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
 
 /** Passwords and keys of services do not belong in a file that is sent on. */
-const SECRET = /config$|apikey|access_codes|session|token|secret/i;
-const FINE = /^(documents|fuel_types|mini_site|customer_portal)_config$/;
+const SECRET =
+  /config$|apikey|api_key|webhook|credential|passw|access_codes|session|token|secret/i;
+const FINE =
+  /^((documents|fuel_types|mini_site|loyalty)_config|terminal_sessions)$/;
 
 export default function StationSettings({ book }: { book: StationBook }) {
   const { lastBackendSync } = useStations();

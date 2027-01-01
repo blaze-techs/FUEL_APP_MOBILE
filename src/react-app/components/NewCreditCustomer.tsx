@@ -18,7 +18,11 @@ import {
 } from "@/react-app/hooks/useCreditBook";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { likelyAccounts } from "@/react-app/lib/customer-names";
-import { namesOf, sameCustomer } from "@/react-app/lib/customer-records";
+import {
+  linkedNames,
+  namesOf,
+  sameCustomer,
+} from "@/react-app/lib/customer-records";
 import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
 import {
   ASKED_KEY,
@@ -215,7 +219,7 @@ function Question({
     setAccounts((l) =>
       (l || []).map((x) =>
         x.id === a.id
-          ? { ...x, otherNames: [...namesOf(x).slice(1), c.name] }
+          ? { ...x, otherNames: linkedNames(x, x.customerName, c.name) }
           : x,
       ),
     );
@@ -251,8 +255,11 @@ function Question({
       creditLimit: n(f.creditLimit),
       paymentTerms: Math.round(n(f.paymentTerms)),
       // Renamed here: what was written under the first name still counts.
-      otherNames: [...namesOf(account || {}), c.name].filter(
-        (x) => !sameCustomer(x, name),
+      otherNames: linkedNames(
+        account || {},
+        name,
+        account?.customerName || "",
+        c.name,
       ),
     };
     if (account)

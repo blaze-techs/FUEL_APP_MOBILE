@@ -194,7 +194,7 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     keys: ["name_links"],
     writers: ["NamesPage.tsx"],
     readers: ["NamesPage.tsx", "NameCare.tsx", "NotificationCenter.tsx"],
-    viaModule: "hooks/useNames.ts",
+    viaModule: "names.ts",
     notes:
       "lib/names.ts compares every customer, supplier, worker, driver, " +
       "vehicle and category in the app. name_fixes keeps what each " +

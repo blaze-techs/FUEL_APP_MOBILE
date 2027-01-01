@@ -735,7 +735,17 @@ export async function getFavorites(): Promise<string[]> {
 // Activity log (cloud-backed via app_kv, cross-device)
 // ---------------------------------------------------------------------------
 
-export async function recordStationActivity(
+/** One after the other: two at once read the same list and lost an entry. */
+let writing: Promise<void> = Promise.resolve();
+export function recordStationActivity(
+  stationId: string,
+  entry: Omit<StationActivityEntry, "id" | "stationId" | "timestamp">,
+): Promise<void> {
+  writing = writing.then(() => writeActivity(stationId, entry)).catch(() => {});
+  return writing;
+}
+
+async function writeActivity(
   stationId: string,
   entry: Omit<StationActivityEntry, "id" | "stationId" | "timestamp">,
 ): Promise<void> {
@@ -751,7 +761,7 @@ export async function recordStationActivity(
     const cached = await cloudStorageService.get<unknown>(key);
     if (Array.isArray(cached)) log = cached as StationActivityEntry[];
   } catch {
-    /* */
+    return; // Writing now would replace the history with one line.
   }
   log = [full, ...log].slice(0, 200); // cap at 200 entries
   await cloudStorageService.set(key, log).catch(() => {});

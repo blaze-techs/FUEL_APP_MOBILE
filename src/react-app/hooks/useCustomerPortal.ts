@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
+import { useNamesVersion } from "@/react-app/hooks/useNames";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import type { StatementTxn } from "@/react-app/lib/credit-statement";
@@ -70,9 +71,12 @@ export function usePortalPages() {
     company?.currency,
     currentStation?.currency,
   );
+  // A new list when two names became one, so that all below is worked out again.
+  const spelling = useNamesVersion();
   const list = useMemo(
-    () => (Array.isArray(accounts.data) ? accounts.data : []),
-    [accounts.data],
+    () => (Array.isArray(accounts.data) ? [...accounts.data] : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accounts.data, spelling],
   );
   const names = useMemo(() => list.flatMap(namesOf), [list]);
   const loading =
