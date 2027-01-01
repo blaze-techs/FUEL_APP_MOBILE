@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import {
   Plus,
   Save,
@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { zipSync } from "fflate";
+import PayRun from "@/react-app/components/payroll/PayRun";
 import Commissions from "@/react-app/components/Commissions";
 import StaffAdvanceLoans from "@/react-app/components/StaffAdvanceLoans";
 import PdfCanvasPreview from "@/react-app/components/PdfCanvasPreview";
@@ -210,13 +211,23 @@ function normalizeEmployee(
   const advanceRaw = emp.advance_amount ?? emp.advance;
   const shaRaw = emp.sha_amount ?? emp.sha;
   const nssfRaw = emp.nssf_amount ?? emp.nssf;
-  const netPayRaw = emp.net_pay ?? emp.netPay;
   const basicSalary = typeof basicSalaryRaw === "number" ? basicSalaryRaw : 0;
   const advance = typeof advanceRaw === "number" ? advanceRaw : 0;
   const sha = typeof shaRaw === "number" ? shaRaw : 0;
   const nssf = typeof nssfRaw === "number" ? nssfRaw : 0;
-  const netPay =
-    typeof netPayRaw === "number" ? netPayRaw : basicSalary - advance;
+  const customDeductions = normalizeCustomDeductions(
+    emp.custom_deductions ?? emp.customDeductions,
+  );
+  const earnings = normalizeCustomEarnings(emp.custom_earnings ?? emp.earnings);
+  // Always worked out: a stored net pay can be older than the deductions.
+  const netPay = calcNetPay({
+    basicSalary,
+    advance,
+    sha,
+    nssf,
+    customDeductions,
+    earnings,
+  });
   return {
     id: typeof emp.id === "number" ? emp.id : index + 1,
     no: emp.no ?? String(index + 1),
@@ -231,10 +242,8 @@ function normalizeEmployee(
     sha,
     nssf,
     advance,
-    customDeductions: normalizeCustomDeductions(
-      emp.custom_deductions ?? emp.customDeductions,
-    ),
-    earnings: normalizeCustomEarnings(emp.custom_earnings ?? emp.earnings),
+    customDeductions,
+    earnings,
     netPay,
     paymentMethod:
       normalizePaymentMethod(emp.payment_method ?? emp.paymentMethod) === "cash"
@@ -380,6 +389,13 @@ const defaultSettings: PayrollSettings = {
   nssfAmount: isKenya ? 480 : 0,
 };
 
+/** With "noopener" the browser never says whether the tab opened. */
+function openTab(url: string): Window | null {
+  const w = window.open(url, "_blank");
+  if (w) w.opener = null;
+  return w;
+}
+
 const PAYROLL_TABS = [
   { id: "employees", label: "Employees", icon: Users },
   { id: "payslip", label: "Payslips", icon: FileText },
@@ -447,7 +463,10 @@ export default function PayrollSystem() {
 
   // UI State
   const [activeTab, setActiveTab] = useState("employees");
-  useSubTabDeepLink("payroll", setActiveTab);
+  const fromTeam = useCallback((p: { search?: unknown }) => {
+    if (typeof p.search === "string") setSearchTerm(p.search);
+  }, []);
+  useSubTabDeepLink("payroll", setActiveTab, fromTeam);
   const [showEmployeeModal, setShowEmployeeModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   // Clear-all (2FA-gated) state
@@ -2964,6 +2983,27 @@ export default function PayrollSystem() {
     }
   };
 
+  /** Keeps every payslip of the month as it is, then goes to the next one. */
+  const closeMonth = async (): Promise<boolean> => {
+    const kept = await persistPayslipRecords(
+      employees
+        .map((employee) => buildRecordFor(employee, "batch"))
+        .reduce(
+          (list, rec) => upsertPayslipRecord(list, rec),
+          payslipRecordsRef.current,
+        ),
+    );
+    if (!kept) return false;
+    const december = settings.payrollMonth === 12;
+    const next = {
+      payrollMonth: december ? 1 : settings.payrollMonth + 1,
+      payrollYear: settings.payrollYear + (december ? 1 : 0),
+    };
+    setSettings((now) => ({ ...now, ...next }));
+    await saveSettings(next);
+    return true;
+  };
+
   // ─── Payslip preview (before download/send) ────────────────────────────
 
   const closePayslipPreview = () => {
@@ -3263,7 +3303,7 @@ export default function PayrollSystem() {
           // Single send: open the web app(s) right now (user gesture, so
           // popup blockers allow it).
           for (const fb of pendingFallbacks) {
-            window.open(fb.url, "_blank", "noopener");
+            openTab(fb.url);
           }
           entry.status = "sent";
           entry.method = "web";
@@ -3290,7 +3330,7 @@ export default function PayrollSystem() {
     fallbacks: PayslipWebFallback[];
   }) => {
     for (const fb of queued.fallbacks) {
-      window.open(fb.url, "_blank", "noopener");
+      openTab(fb.url);
     }
     const sentEntry: PayslipSendLogEntry = {
       ...queued.entry,
@@ -3380,7 +3420,7 @@ export default function PayrollSystem() {
         for (const queued of queuedWeb) {
           let opened = true;
           for (const fb of queued.fallbacks) {
-            const w = window.open(fb.url, "_blank", "noopener");
+            const w = openTab(fb.url);
             if (!w) opened = false;
           }
           if (opened) {
@@ -3824,6 +3864,15 @@ export default function PayrollSystem() {
       className="p-2 md:p-6 space-y-2 md:space-y-6 fp-motion-enter"
       data-ux-surface="payroll"
     >
+      <PayRun
+        currency={stationCurrencySymbol || settings.currency}
+        isKenya={isKenya}
+        month={settings.payrollMonth}
+        year={settings.payrollYear}
+        deductionTypes={settings.deductionTypes}
+        onTypes={(types) => setTypesOf("deduction", types)}
+        onClose={closeMonth}
+      />
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-2 md:mb-6 gap-2 md:gap-4">
         <div className="w-full md:w-auto">
@@ -5654,7 +5703,12 @@ export default function PayrollSystem() {
         {activeTab === "employees" && renderEmployeesTab()}
         {activeTab === "payslip" && renderPayslipTab()}
         {activeTab === "commissions" && <Commissions />}
-        {activeTab === "advances" && <StaffAdvanceLoans />}
+        {activeTab === "advances" && (
+          <StaffAdvanceLoans
+            month={settings.payrollMonth}
+            year={settings.payrollYear}
+          />
+        )}
         {activeTab === "settings" && renderSettingsTab()}
       </div>
 
