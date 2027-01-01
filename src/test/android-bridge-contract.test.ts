@@ -105,6 +105,14 @@ describe("Android bridge contract", () => {
     // The receipt used window.open + document.write, which the Android WebView
     // blocks outright.
     expect(pos).not.toContain('window.open("", "_blank")');
-    expect(pos).toContain("printHtml(");
+    // printElement hands over to printHtml, and so to the native bridge.
+    expect(pos).toContain("printElement(");
+    expect(pos).not.toContain("window.print(");
+    const printer = read(
+      resolve(process.cwd(), "src/react-app/lib/unified-print.ts"),
+    );
+    expect(printer).toMatch(
+      /export function printElement[\s\S]*?return printHtml\(clone\.outerHTML/,
+    );
   });
 });
