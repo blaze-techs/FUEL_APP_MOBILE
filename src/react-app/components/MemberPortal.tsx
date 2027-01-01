@@ -47,7 +47,6 @@ import { Empty, Stat } from "@/react-app/components/ui/Bits";
 import { SectionNav } from "@/react-app/components/ui/SectionNav";
 import { getFuelLabel, normalizeFuelType } from "@/react-app/config/pricing";
 import {
-  accessModeLabel,
   resolveAccessMode,
   resolveCapabilities,
 } from "@/react-app/lib/access-mode";
@@ -770,10 +769,7 @@ export default function MemberPortal({
             </h1>
             <p className="break-words text-sm text-gray-700 dark:text-gray-300">
               {session.memberName || "Visitor"}
-              {session.memberRole && `, ${session.memberRole}`}.{" "}
-              {mode === "read"
-                ? "You can look."
-                : "You can look and ask for changes."}
+              {session.memberRole && `, ${session.memberRole}`}
             </p>
           </div>
           <div className="flex gap-2">
@@ -838,7 +834,9 @@ export default function MemberPortal({
                   : `${Math.round(left / 1440)} more days`}
             </span>
           )}
-          <span>{accessModeLabel(mode)}</span>
+          <span>
+            {mayAsk ? "You can look and ask for changes" : "You can look"}
+          </span>
         </p>
       </header>
 

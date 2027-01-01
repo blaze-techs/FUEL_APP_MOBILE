@@ -31,9 +31,7 @@ export function timeLeft(until: string, now = Date.now()): string {
   const s = Math.max(0, Math.ceil((Date.parse(until) - now) / 1000));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return h
-    ? `${h} h ${m} min`
-    : `${m}:${String(s % 60).padStart(2, "0")}`;
+  return h ? `${h} h ${m} min` : `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 export function useClock(on: boolean): number {
   const [now, setNow] = useState(Date.now);

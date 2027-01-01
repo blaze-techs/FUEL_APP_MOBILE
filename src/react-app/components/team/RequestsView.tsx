@@ -50,8 +50,8 @@ export default function RequestsView() {
     <div className="space-y-4">
       <section className={`${box} space-y-3 text-sm`}>
         <p>
-          People in Station Access and partners on their own page see what is
-          in this app, and can ask for a change. The records here always come
+          People in Station Access and partners on their own page see what is in
+          this app, and can ask for a change. The records here always come
           first: nothing is written before you approve it.
         </p>
         <Field
