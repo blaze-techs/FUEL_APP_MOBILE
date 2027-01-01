@@ -8,15 +8,17 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
 
-const FOLDERS: Record<string, RegExp> = {
-  "fuelpro-logos": /^logos\/[\w-]+\/[\w.-]+$/,
-  "fuelpro-files": /^(logos|station-logos)\/[\w-]+\/[\w.-]+$/,
-};
+const FOLDERS = new Map<string, RegExp>([
+  ["fuelpro-logos", /^logos\/[\w-]+\/[\w.-]+$/],
+  ["fuelpro-files", /^(logos|station-logos)\/[\w-]+\/[\w.-]+$/],
+]);
 const PICTURE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
 
 export function mayShow(bucket: string, path: string): boolean {
   return (
-    !!FOLDERS[bucket]?.test(path) && PICTURE.test(path) && !path.includes("..")
+    !!FOLDERS.get(bucket)?.test(path) &&
+    PICTURE.test(path) &&
+    !path.includes("..")
   );
 }
 

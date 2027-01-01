@@ -61,6 +61,7 @@ import {
 import {
   capacities,
   CLOUD_KEYS,
+  type PriceSchedule,
   type TankCalibration,
 } from "@/react-app/lib/forecourt-features";
 import { useAuth } from "@/react-app/context/AuthContext";
@@ -79,7 +80,14 @@ interface NotificationItem {
   id: string;
   type: "warning" | "danger" | "info";
   category:
-    "stock" | "credit" | "shift" | "tank" | "invoice" | "access" | "compliance";
+    | "stock"
+    | "credit"
+    | "shift"
+    | "tank"
+    | "invoice"
+    | "access"
+    | "compliance"
+    | "price";
   title: string;
   message: string;
   tabId?: string;
@@ -233,6 +241,38 @@ export default function NotificationCenter() {
                 subTab: "reminders",
                 timestamp: dueAt(r) ?? now,
               });
+        } catch {
+          // none planned
+        }
+
+        // Planned fuel prices: missed ones, and those of the next 24 hours
+        try {
+          const plans =
+            (await cloudStorageService.get<PriceSchedule[]>(
+              CLOUD_KEYS.priceSchedules,
+              stationId,
+            )) || [];
+          for (const s of Array.isArray(plans) ? plans : []) {
+            const at = Date.parse(s.effectiveOn);
+            const missed = s.status === "missed" && now - at < 7 * 86_400_000;
+            const near =
+              s.status === "pending" && at > now && at - now < 86_400_000;
+            if (!missed && !near) continue;
+            items.push({
+              id: `price-${s.id}-${s.status}`,
+              type: missed ? "danger" : "info",
+              category: "price",
+              title: missed
+                ? `Price not changed: ${s.label}`
+                : `Price change soon: ${s.label}`,
+              message: missed
+                ? `${s.missedReason || "It was not applied"}. Open the Price Scheduler to use it now.`
+                : `${formatNumber(Number(s.price), 2)} from ${new Date(at).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`,
+              tabId: "fueltypes",
+              subTab: "scheduler",
+              timestamp: at,
+            });
+          }
         } catch {
           // none planned
         }
@@ -502,6 +542,8 @@ export default function NotificationCenter() {
         return <FileText size={16} className="text-red-500" />;
       case "access":
         return <Users size={16} className="text-indigo-500" />;
+      case "price":
+        return <Clock size={16} className="text-amber-600" />;
       case "compliance":
         return <FileText size={16} className="text-amber-600" />;
     }

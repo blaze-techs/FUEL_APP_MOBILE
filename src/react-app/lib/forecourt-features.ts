@@ -140,9 +140,14 @@ export function ullage(
 
 export interface PriceSchedule {
   id: string;
+  /** The exact fuel: V-Power and Super are both "petrol" by name. */
+  fuelId?: string;
   fuelType: string;
   label: string;
   price: number;
+  /** Set on the way back from a temporary price: the change it undoes. */
+  undoes?: string;
+  note?: string;
   /** ISO date when the change should activate */
   effectiveOn: string;
   status: "pending" | "applied" | "cancelled" | "unverified" | "missed";
@@ -154,6 +159,8 @@ export interface PriceSchedule {
   /** Why a due change was not applied. */
   missedReason?: string;
   appliedFromPrice?: number;
+  /** Who had set that earlier price, so that going back also restores it. */
+  appliedFromSource?: "user" | "scheduled" | "auto";
   appliedToPrice?: number;
   /** Explicit user confirmation captured when the schedule was authorized. */
   verificationConfirmedAt?: string;

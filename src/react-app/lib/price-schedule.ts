@@ -34,6 +34,111 @@ export function isValidFutureSchedule(
   );
 }
 
+/** The fuel a change is for; older changes only have its name. */
+export function scheduledFuel(
+  list: CustomFuelType[],
+  s: Pick<PriceSchedule, "fuelId" | "fuelType" | "label">,
+): CustomFuelType | undefined {
+  return s.fuelId
+    ? list.find((f) => f.id === s.fuelId)
+    : findInFuelList(list, s.fuelType || s.label);
+}
+
+/** The price to set. The way back uses what was really charged before. */
+const priceOf = (s: PriceSchedule, first?: PriceSchedule) =>
+  first?.status === "applied" && Number(first.appliedFromPrice) > 0
+    ? Number(first.appliedFromPrice)
+    : Number(s.price);
+
+export interface PlannedPrice {
+  fuel: Pick<CustomFuelType, "id" | "name" | "price">;
+  price: number;
+}
+
+/**
+ * The list with new changes in it. A waiting change of the same fuel at the
+ * same minute is replaced, and so is the one being edited. With `until`, every
+ * fuel also gets a change back to the price it has now.
+ */
+export function withPlanned(
+  schedules: PriceSchedule[],
+  planned: PlannedPrice[],
+  at: string,
+  opts: {
+    until?: string;
+    note?: string;
+    replaces?: string;
+    now?: Date;
+    newId?: () => string;
+  } = {},
+): PriceSchedule[] {
+  const made = (opts.now ?? new Date()).toISOString();
+  const newId = opts.newId ?? (() => `ps_${crypto.randomUUID()}`);
+  const minute = (iso: string) => Math.floor(Date.parse(iso) / 60_000);
+  const rows = planned.flatMap(({ fuel, price }) => {
+    const row: PriceSchedule = {
+      id: newId(),
+      fuelId: fuel.id,
+      fuelType: fuel.name,
+      label: fuel.name,
+      price,
+      effectiveOn: at,
+      status: "pending",
+      createdAt: made,
+      verificationConfirmedAt: made,
+      ...(opts.note && { note: opts.note }),
+    };
+    if (!opts.until) return [row];
+    return [
+      row,
+      {
+        ...row,
+        id: newId(),
+        price: fuel.price,
+        effectiveOn: opts.until,
+        undoes: row.id,
+      },
+    ];
+  });
+  const same = (a: PriceSchedule) =>
+    a.status === "pending" &&
+    rows.some(
+      (r) =>
+        minute(r.effectiveOn) === minute(a.effectiveOn) &&
+        (a.fuelId ? a.fuelId === r.fuelId : a.fuelType === r.fuelType),
+    );
+  const gone = new Set(
+    schedules.filter((s) => s.id === opts.replaces || same(s)).map((s) => s.id),
+  );
+  return [
+    ...schedules.filter(
+      (s) =>
+        !gone.has(s.id) &&
+        !(s.undoes && gone.has(s.undoes) && s.status === "pending"),
+    ),
+    ...rows,
+  ];
+}
+
+/** Cancel a change, and with a temporary price also the way back. */
+export function withCancelled(
+  schedules: PriceSchedule[],
+  id: string,
+  now = new Date(),
+): PriceSchedule[] {
+  return schedules.map((s) =>
+    s.status === "pending" && (s.id === id || s.undoes === id)
+      ? { ...s, status: "cancelled", cancelledAt: now.toISOString() }
+      : s,
+  );
+}
+
+/** Midnight at the start of the next 15th: when EPRA's prices change. */
+export function nextRegulatorDay(now = new Date()): Date {
+  const d = new Date(now.getFullYear(), now.getMonth(), 15);
+  return d > now ? d : new Date(now.getFullYear(), now.getMonth() + 1, 15);
+}
+
 export interface ScheduleOutcome {
   list: CustomFuelType[];
   schedules: PriceSchedule[];
@@ -59,15 +164,39 @@ export function applyDueSchedules(
   const missed: PriceSchedule[] = [];
   let next = list;
   for (const s of due) {
-    const fuel = findInFuelList(next, s.fuelType || s.label);
+    const fuel = scheduledFuel(next, s);
+    // The way back from a temporary price that was never used: nothing to undo.
+    const first = s.undoes
+      ? (done.get(s.undoes) ?? schedules.find((x) => x.id === s.undoes))
+      : undefined;
+    const other =
+      first && first.status !== "pending" && first.status !== "applied"
+        ? "The temporary price was not used"
+        : first?.status === "applied" &&
+            fuel &&
+            fuel.price !== first.appliedToPrice
+          ? "Somebody set another price in between"
+          : "";
+    if (other) {
+      done.set(s.id, {
+        ...s,
+        status: "cancelled",
+        cancelledAt: now.toISOString(),
+        missedReason: other,
+      });
+      continue;
+    }
+    const price = priceOf(s, first);
     const late = now.getTime() - Date.parse(s.effectiveOn) > MAX_LATE_MS;
-    if (!fuel || late || !(Number(s.price) > 0)) {
+    if (!fuel || late || !(price > 0)) {
       const row: PriceSchedule = {
         ...s,
         status: "missed",
         missedReason: !fuel
           ? "This fuel is no longer in your fuel list"
-          : "FuelPro was not open within a day of this time",
+          : !(price > 0)
+            ? "It has no price"
+            : "FuelPro was not open within a day of this time",
       };
       done.set(s.id, row);
       missed.push(row);
@@ -78,9 +207,20 @@ export function applyDueSchedules(
       status: "applied",
       appliedAt: now.toISOString(),
       appliedFromPrice: fuel.price,
-      appliedToPrice: Number(s.price),
+      appliedFromSource: fuel.source,
+      appliedToPrice: price,
     };
-    next = withPrice(next, s.fuelType || s.label, Number(s.price), "scheduled");
+    next = s.fuelId
+      ? next.map((f) =>
+          f.id === fuel.id
+            ? {
+                ...f,
+                price,
+                source: first?.appliedFromSource ?? ("scheduled" as const),
+              }
+            : f,
+        )
+      : withPrice(next, s.fuelType || s.label, price, "scheduled");
     done.set(s.id, row);
     applied.push(row);
   }
