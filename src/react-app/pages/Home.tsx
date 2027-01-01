@@ -1,3 +1,4 @@
+import { usePageInStep } from "@/react-app/hooks/useStationPage";
 import { useStationRules } from "@/react-app/hooks/useStationRules";
 import { returnedReference } from "@/react-app/lib/subscription-service";
 import { useIdleSignOut } from "@/react-app/hooks/useIdleSignOut";
@@ -915,6 +916,7 @@ function HomeContent() {
           onShowCombined={() => setShowCombined(true)}
         />
 
+        <PageInStep />
         <AppShellMarker />
         <div
           onScroll={handleShellScroll}
@@ -1055,6 +1057,12 @@ function AppShellMarker() {
     root.classList.add("fp-app-shell");
     return () => root.classList.remove("fp-app-shell");
   }, []);
+  return null;
+}
+
+/** Apart from the screen, so that its work draws nothing again. */
+function PageInStep() {
+  usePageInStep();
   return null;
 }
 

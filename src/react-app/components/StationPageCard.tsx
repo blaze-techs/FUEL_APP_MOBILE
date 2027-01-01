@@ -135,7 +135,7 @@ export default function StationPageCard() {
   const [until, setUntil] = useState("");
   const [hours, setHours] = useState<MiniSiteHours[] | null>(null);
   const qr = useRef<HTMLImageElement>(null);
-  const url = online ? miniSiteUrl(config.slug) : "";
+  const url = online ? miniSiteUrl(page.liveSlug) : "";
 
   useEffect(() => {
     setNotice(config.notice || "");
@@ -213,7 +213,7 @@ export default function StationPageCard() {
       </div>
     );
 
-  const open = computeOpenStatus(online.hours);
+  const open = computeOpenStatus(online.hours, new Date(), online.timezone);
   const today = new Date().getDay();
   const shownHours = hours ?? config.hours;
   return (
@@ -293,7 +293,7 @@ export default function StationPageCard() {
         />
         <Stat
           label="Now"
-          value={open.open ? "Open" : "Closed"}
+          value={!open.label ? "No hours set" : open.open ? "Open" : "Closed"}
           note={open.label}
           tone={open.open ? "good" : "plain"}
         />
@@ -467,7 +467,12 @@ export default function StationPageCard() {
                 onClick={async () => {
                   if (hours.some((h) => !h.closed && (!h.open || !h.close)))
                     return toastError("Enter both times, or tick closed.");
-                  if (await put({ hours }, "The new hours are online."))
+                  if (
+                    await put(
+                      { hours, hoursSet: true },
+                      "The new hours are online.",
+                    )
+                  )
                     setHours(null);
                 }}
               >

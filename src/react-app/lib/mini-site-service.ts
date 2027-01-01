@@ -38,6 +38,8 @@
  * just hiding it behind a flag an anonymous client could ignore.
  */
 
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { playerOf } from "@/react-app/lib/promo-video";
 import { readSharedJson } from "@/react-app/lib/private-files";
 import { getSupabaseClient } from "@/supabase/client";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
@@ -58,6 +60,8 @@ export const MINI_SITE_SECTION_KEYS = [
   "testimonials",
   "faqs",
   "gallery",
+  "videos",
+  "offers",
   "blog",
   "careers",
   "contact",
@@ -79,6 +83,16 @@ export const MINI_SITE_SECTIONS: MiniSiteSectionToggle[] = [
     key: "prices",
     label: "Today's fuel prices",
     description: "Your published pump prices, pulled from Fuel Type Manager",
+  },
+  {
+    key: "offers",
+    label: "Offers",
+    description: "Running promotions from Customers and Web Studio → Offers",
+  },
+  {
+    key: "videos",
+    label: "Videos",
+    description: "From Web Studio → Videos",
   },
   {
     key: "about",
@@ -139,6 +153,8 @@ export const MINI_SITE_SECTIONS: MiniSiteSectionToggle[] = [
 
 export const DEFAULT_MINI_SITE_SECTIONS: MiniSiteSectionKey[] = [
   "prices",
+  "offers",
+  "videos",
   "about",
   "services",
   "hours",
@@ -197,6 +213,8 @@ export interface MiniSiteAnalytics {
 export interface MiniSiteConfig {
   /** URL slug, e.g. "publican-energy". Resolved uniquely per publish. */
   slug: string;
+  /** The address that is online, while another one is being chosen. */
+  liveSlug: string;
   /** Whether the public site is currently reachable. */
   published: boolean;
   /** Marketing headline (defaults to the station name). */
@@ -232,9 +250,32 @@ export interface MiniSiteConfig {
   notice: string;
   /** Last day that the notice shows, YYYY-MM-DD; empty shows it always. */
   noticeUntil: string;
+  /**
+   * Details written for this page only. Everything else comes from the station
+   * (Settings, Business) each time the page is put online.
+   */
+  own: OwnDetail[];
+  /** The hours were set by the owner. Nobody's hours are guessed. */
+  hoursSet: boolean;
+  /** Prices, name, contacts and logo follow the station by themselves. */
+  inStep: boolean;
   analytics: MiniSiteAnalytics;
   updatedAt: number;
   createdAt: number;
+}
+
+export const OWN_DETAILS = ["headline", "phone", "email", "address"] as const;
+export type OwnDetail = (typeof OWN_DETAILS)[number];
+
+/** What the station says about itself on the main site. */
+export interface StationFacts {
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  logo: string;
+  country?: string;
+  timezone?: string;
 }
 
 export const DEFAULT_HOURS: MiniSiteHours[] = [
@@ -279,6 +320,7 @@ export const MINI_SITE_PRESETS: Array<{
 
 export const DEFAULT_MINI_SITE_CONFIG: MiniSiteConfig = {
   slug: "",
+  liveSlug: "",
   published: false,
   headline: "",
   tagline: "",
@@ -306,6 +348,9 @@ export const DEFAULT_MINI_SITE_CONFIG: MiniSiteConfig = {
   footerNote: "",
   notice: "",
   noticeUntil: "",
+  own: [],
+  hoursSet: false,
+  inStep: true,
   analytics: {
     views: 0,
     countries: [],
@@ -420,6 +465,24 @@ export interface PublishedMiniSitePrice {
   unit?: string;
 }
 
+export interface PublishedVideo {
+  title: string;
+  url: string;
+  text?: string;
+  posterUrl?: string;
+  until?: string;
+  /** Shown right under the name of the station. */
+  top?: boolean;
+}
+export interface PublishedOffer {
+  title: string;
+  text?: string;
+  price?: string;
+  imageUrl?: string;
+  from?: string;
+  until?: string;
+}
+
 export interface PublishedMiniSite {
   slug: string;
   siteName: string;
@@ -473,6 +536,14 @@ export interface PublishedMiniSite {
     type?: string;
     description?: string;
   }>;
+  videos?: PublishedVideo[];
+  offers?: PublishedOffer[];
+  /** When the prices were last checked against the station's own. */
+  pricesAt?: number;
+  /** The clock of the station, for "open now". */
+  timezone?: string;
+  /** The page has another address now. */
+  movedTo?: string;
   /** Schema.org type used for the JSON-LD block. */
   schemaType: string;
   publishedAt: number;
@@ -514,8 +585,12 @@ export function normalizeMiniSiteConfig(
           description: str((s as MiniSiteService).description),
           icon: str((s as MiniSiteService).icon) || undefined,
         }))
-        .filter((s) => s.title)
     : [];
+  const sameHours = (h: MiniSiteHours[]) =>
+    h.every((x) => {
+      const def = DEFAULT_HOURS.find((y) => y.day === x.day)!;
+      return x.open === def.open && x.close === def.close && !x.closed;
+    });
   const hours =
     Array.isArray(d.hours) && d.hours.length
       ? // Merge the saved entries onto a full week. A partial array (e.g. only
@@ -536,6 +611,7 @@ export function normalizeMiniSiteConfig(
       : [...DEFAULT_HOURS];
   return {
     slug: slugify(str(d.slug)),
+    liveSlug: d.published ? slugify(str(d.liveSlug) || str(d.slug)) : "",
     published: !!d.published,
     headline: str(d.headline),
     tagline: str(d.tagline),
@@ -571,6 +647,12 @@ export function normalizeMiniSiteConfig(
     footerNote: str(d.footerNote),
     notice: str(d.notice).slice(0, 200),
     noticeUntil: str(d.noticeUntil),
+    own: Array.isArray(d.own)
+      ? OWN_DETAILS.filter((k) => d.own!.includes(k))
+      : [],
+    // Pages from before this was kept: hours that were changed were set.
+    hoursSet: typeof d.hoursSet === "boolean" ? d.hoursSet : !sameHours(hours),
+    inStep: d.inStep !== false,
     analytics: {
       views: Math.max(0, Math.round(num(anaRaw.views))),
       countries: Array.isArray(anaRaw.countries)
@@ -664,35 +746,81 @@ export interface MiniSiteSeed {
   country?: string;
 }
 
-/**
- * Pre-fill the config from the station record so the owner does not retype
- * anything (the motifiti "under 5 minutes" promise). Only EMPTY fields are
- * seeded on first creation.
- */
+/** A first address for the page. The details themselves are not copied. */
 export function seedMiniSiteConfig(
   seed: MiniSiteSeed,
   existing?: MiniSiteConfig | null,
 ): MiniSiteConfig {
-  const base = existing
-    ? normalizeMiniSiteConfig(existing)
-    : { ...DEFAULT_MINI_SITE_CONFIG };
-  const firstRun = !base.slug;
+  const base = normalizeMiniSiteConfig(existing);
   return normalizeMiniSiteConfig({
     ...base,
     slug: base.slug || slugFromStationName(seed.name || "", seed.code),
-    headline: base.headline || seed.name || "",
-    tagline: base.tagline || seed.description || "",
-    about: base.about || seed.description || "",
-    address: base.address || seed.location || "",
-    phone: base.phone || seed.phone || "",
-    email: base.email || seed.email || "",
-    heroImageUrl: base.heroImageUrl || seed.logo || "",
-    logoUrl: base.logoUrl || seed.logo || "",
     createdAt: base.createdAt || Date.now(),
-    analytics: base.analytics,
     // A first-ever config starts UNPUBLISHED — publishing is a deliberate act.
-    published: firstRun ? false : base.published,
+    published: base.slug ? base.published : false,
   });
+}
+
+/** What the station's own records say, wherever they were filled in. */
+export function stationFacts(
+  station:
+    | {
+        name?: string;
+        phone?: string;
+        email?: string;
+        location?: string;
+        logo?: string;
+        country?: string;
+        timezone?: string;
+      }
+    | null
+    | undefined,
+  company:
+    | {
+        name?: string;
+        contacts?: string;
+        email?: string;
+        physicalAddress?: string;
+        town?: string;
+        county?: string;
+        logo?: string;
+      }
+    | null
+    | undefined,
+): StationFacts {
+  const where = [company?.physicalAddress, company?.town, company?.county]
+    .map((x) => x?.trim())
+    .filter((x, i, all) => x && all.indexOf(x) === i)
+    .join(", ");
+  const spot = station?.location?.trim() || "";
+  return {
+    name: station?.name?.trim() || company?.name?.trim() || "",
+    phone: company?.contacts?.trim() || station?.phone?.trim() || "",
+    email: company?.email?.trim() || station?.email?.trim() || "",
+    address: where || (/^auto-detected$/i.test(spot) ? "" : spot),
+    logo: company?.logo?.trim() || station?.logo?.trim() || "",
+    country: station?.country,
+    timezone: station?.timezone,
+  };
+}
+
+/** One detail as visitors see it: the page's own, or the station's. */
+export function detailOf(
+  config: MiniSiteConfig,
+  facts: StationFacts,
+  key: OwnDetail,
+): string {
+  const saved = config[key].trim();
+  if (config.own.includes(key) && saved) return saved;
+  if (key === "headline") {
+    // Older pages copied the name into it. Anything else was written by hand.
+    const copied =
+      !saved ||
+      slugify(saved) === slugify(facts.name) ||
+      slugify(saved) === config.slug;
+    return copied ? facts.name || saved : saved;
+  }
+  return facts[key] || saved;
 }
 
 // ── public document build + publish ──────────────────────────────────────
@@ -706,14 +834,15 @@ export interface MiniSiteContentSource {
     faqs?: Array<Record<string, unknown>>;
     portfolio?: Array<Record<string, unknown>>;
     jobs?: Array<Record<string, unknown>>;
+    videos?: Array<Record<string, unknown>>;
+    offers?: Array<Record<string, unknown>>;
   };
+  /** Running promotions of the loyalty programme. */
+  promotions?: PublishedOffer[];
   /** Configured fuel types with their live prices. */
   fuelPrices?: PublishedMiniSitePrice[];
   currencySymbol?: string;
-  logoUrl?: string;
-  country?: string;
-  siteName?: string;
-  stationId?: string;
+  facts: StationFacts;
 }
 
 /**
@@ -809,6 +938,38 @@ export function buildPublishedMiniSite(
         .slice(0, 20)
     : [];
 
+  const today = todayLocalISO();
+  const videos = on.has("videos")
+    ? (ws.videos || [])
+        .filter((v) => str(v.status, "published") !== "draft")
+        .map((v) => ({
+          title: str(v.title),
+          url: str(v.url).trim(),
+          text: str(v.text) || undefined,
+          posterUrl: str(v.posterUrl) || undefined,
+          until: str(v.until) || undefined,
+          top: v.top === "yes" || undefined,
+        }))
+        .filter((v) => playerOf(v.url) && (!v.until || v.until >= today))
+        .slice(0, 12)
+    : [];
+
+  const offers = on.has("offers")
+    ? [
+        ...(ws.offers || []).map((o) => ({
+          title: str(o.title),
+          text: str(o.text) || undefined,
+          price: str(o.price) || undefined,
+          imageUrl: str(o.imageUrl) || undefined,
+          from: str(o.from) || undefined,
+          until: str(o.until) || undefined,
+        })),
+        ...(source.promotions || []),
+      ]
+        .filter((o) => o.title && (!o.until || o.until >= today))
+        .slice(0, 12)
+    : [];
+
   const prices = on.has("prices")
     ? (source.fuelPrices || [])
         .filter((p) => p && p.label && Number.isFinite(p.price) && p.price > 0)
@@ -821,30 +982,41 @@ export function buildPublishedMiniSite(
         .slice(0, 12)
     : [];
 
+  const { facts } = source;
+  const detail = (k: OwnDetail) => detailOf(cfg, facts, k);
+  const logo = facts.logo;
   return {
     slug: cfg.slug,
     // NOTE: the published document deliberately carries NO station or owner
     // identifier. Readers are anonymous and the object is public, so an id
     // here would hand out an internal reference for no product benefit — the
     // slug is the public identity.
-    siteName: source.siteName || cfg.headline || "",
-    headline: cfg.headline || source.siteName || "",
+    siteName: facts.name || detail("headline"),
+    headline: detail("headline"),
     tagline: cfg.tagline,
-    about: on.has("about") ? cfg.about : "",
-    heroImageUrl: cfg.heroImageUrl || undefined,
-    heroVideoUrl: cfg.heroVideoUrl || undefined,
-    logoUrl: source.logoUrl || undefined,
-    currencySymbol: source.currencySymbol || "$",
-    country: source.country,
-    address: on.has("location") || on.has("contact") ? cfg.address : undefined,
-    phone: on.has("contact") ? cfg.phone : undefined,
+    // The same sentence twice says nothing more.
+    about: on.has("about") && cfg.about !== cfg.tagline ? cfg.about : "",
+    // A logo blown up behind the text is not a picture of the station.
+    heroImageUrl:
+      cfg.heroImageUrl &&
+      cfg.heroImageUrl !== logo &&
+      cfg.heroImageUrl !== cfg.logoUrl
+        ? cfg.heroImageUrl
+        : undefined,
+    logoUrl: logo || undefined,
+    currencySymbol: source.currencySymbol || "",
+    country: facts.country,
+    timezone: facts.timezone,
+    address:
+      on.has("location") || on.has("contact") ? detail("address") : undefined,
+    phone: on.has("contact") ? detail("phone") : undefined,
     whatsapp: on.has("contact") ? cfg.whatsapp : undefined,
-    email: on.has("contact") ? cfg.email : undefined,
+    email: on.has("contact") ? detail("email") : undefined,
     mapUrl: on.has("location") ? cfg.mapUrl : undefined,
     theme: cfg.theme,
     sections: cfg.sections,
-    services: on.has("services") ? cfg.services : [],
-    hours: on.has("hours") ? cfg.hours : [],
+    services: on.has("services") ? cfg.services.filter((x) => x.title) : [],
+    hours: on.has("hours") && cfg.hoursSet ? cfg.hours : [],
     socials: cfg.socials,
     showPricesInHero: cfg.showPricesInHero,
     allowIndexing: cfg.allowIndexing,
@@ -858,6 +1030,9 @@ export function buildPublishedMiniSite(
     gallery,
     blog,
     careers,
+    videos,
+    offers,
+    pricesAt: prices.length ? Date.now() : undefined,
     schemaType: "GasStation",
     publishedAt: Date.now(),
     // Stamped from the config, not from the clock, so the manager can tell
@@ -865,6 +1040,67 @@ export function buildPublishedMiniSite(
     // made every publish look "newer than the config" and pinned the
     // "Unpublished changes" badge on permanently.
     updatedAt: cfg.updatedAt || Date.now(),
+  };
+}
+
+/** The page without its time stamps, to see whether anything differs. */
+export const pageText = (d: PublishedMiniSite | null): string =>
+  JSON.stringify(
+    d && {
+      ...d,
+      publishedAt: 0,
+      updatedAt: 0,
+      pricesAt: 0,
+      // Pages from before these parts existed.
+      videos: d.videos || [],
+      offers: d.offers || [],
+    },
+    // Two pages are the same whatever the order of their fields.
+    d ? [...fieldNames(d)].sort() : undefined,
+  );
+function fieldNames(v: unknown, into = new Set<string>()): Set<string> {
+  if (Array.isArray(v)) v.forEach((x) => fieldNames(x, into));
+  else if (v && typeof v === "object")
+    for (const [k, x] of Object.entries(v)) {
+      into.add(k);
+      fieldNames(x, into);
+    }
+  ["videos", "offers"].forEach((k) => into.add(k));
+  return into;
+}
+
+/**
+ * The page that is online with today's facts of the station in it: name,
+ * contacts, logo, prices, promotions and hours. Texts and pictures that the
+ * owner is still working on are left for when they put them online.
+ */
+export function withFacts(
+  online: PublishedMiniSite,
+  fresh: PublishedMiniSite,
+): PublishedMiniSite {
+  return {
+    ...online,
+    // What is not known at this moment does not wipe what is there.
+    siteName: fresh.siteName || online.siteName,
+    headline: fresh.headline || online.headline,
+    logoUrl: fresh.logoUrl || online.logoUrl,
+    heroImageUrl:
+      online.heroImageUrl &&
+      [online.logoUrl, fresh.logoUrl].includes(online.heroImageUrl)
+        ? undefined
+        : online.heroImageUrl,
+    currencySymbol: fresh.currencySymbol || online.currencySymbol,
+    country: fresh.country || online.country,
+    timezone: fresh.timezone || online.timezone,
+    phone: fresh.phone || online.phone,
+    email: fresh.email || online.email,
+    address: fresh.address || online.address,
+    prices: fresh.prices.length ? fresh.prices : online.prices,
+    pricesAt: fresh.prices.length ? fresh.pricesAt : online.pricesAt,
+    hours: fresh.hours,
+    offers: fresh.offers,
+    publishedAt: Date.now(),
+    updatedAt: Date.now(),
   };
 }
 
@@ -1117,23 +1353,52 @@ export interface OpenStatus {
 export function computeOpenStatus(
   hours: MiniSiteHours[],
   now: Date = new Date(),
+  timezone?: string,
 ): OpenStatus {
   if (!Array.isArray(hours) || !hours.length)
     return { open: false, label: null };
-  const day = now.getDay();
-  const mins = now.getHours() * 60 + now.getMinutes();
+  let day = now.getDay();
+  let mins = now.getHours() * 60 + now.getMinutes();
+  if (timezone)
+    try {
+      // The clock at the station, not that of the visitor.
+      const p = Object.fromEntries(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: timezone,
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        })
+          .formatToParts(now)
+          .map((x) => [x.type, x.value]),
+      );
+      day = DAY_LABELS.findIndex((d) => d.startsWith(p.weekday));
+      mins = Number(p.hour) * 60 + Number(p.minute);
+    } catch {
+      /* an unknown zone: the visitor's own clock */
+    }
   const today = hours.find((h) => h.day === day);
+  // Last night's hours that run past midnight.
+  const before = hours.find((h) => h.day === (day + 6) % 7);
+  if (before && !before.closed) {
+    const from = toMinutes(before.open);
+    const to = toMinutes(before.close);
+    if (to < from && mins < to)
+      return { open: true, label: `Open until ${before.close}` };
+  }
   if (today && !today.closed) {
     const open = toMinutes(today.open);
     const close = toMinutes(today.close);
     if (Number.isFinite(open) && Number.isFinite(close)) {
       // Handle overnight trading (close < open, e.g. 22:00 → 05:00).
       const spansMidnight = close <= open;
-      const isOpen = spansMidnight
-        ? mins >= open || mins < close
-        : mins >= open && mins < close;
+      const isOpen = mins >= open && (spansMidnight || mins < close);
       if (isOpen) {
-        return { open: true, label: `Open until ${today.close}` };
+        return {
+          open: true,
+          label: open === close ? "Open all day" : `Open until ${today.close}`,
+        };
       }
     }
   }
@@ -1145,10 +1410,13 @@ export function computeOpenStatus(
     const open = toMinutes(h.open);
     if (!Number.isFinite(open)) continue;
     if (step === 0 && mins < open) {
-      return { open: false, label: `Closed · opens today ${h.open}` };
+      return { open: false, label: `Closed, opens today at ${h.open}` };
     }
     if (step > 0) {
-      return { open: false, label: `Closed · opens ${dayLabel(d)} ${h.open}` };
+      return {
+        open: false,
+        label: `Closed, opens ${dayLabel(d)} at ${h.open}`,
+      };
     }
   }
   return { open: false, label: "Closed" };
@@ -1191,5 +1459,5 @@ export function miniSiteShareLine(
 ): string {
   const config = getCachedMiniSiteConfig(stationId);
   if (!config?.published || !config.slug) return "";
-  return `${intro} ${miniSiteUrl(config.slug)}`;
+  return `${intro} ${miniSiteUrl(config.liveSlug)}`;
 }
