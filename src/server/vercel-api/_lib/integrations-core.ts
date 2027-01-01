@@ -30,6 +30,7 @@ import {
 } from "../../../react-app/lib/access-mode.js";
 import { mpesaTimestamp, normalizeKenyanPhone } from "./mpesa.js";
 import type { PaymentOutcome } from "./payment-ledger.js";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 export interface IntegrationResult {
   success: boolean;
@@ -1844,64 +1845,251 @@ async function miniSiteStats(
  * default set, so the published copy carries every section the owner can see.
  * Only the specific station rows are returned — no credentials, no RLS secret.
  */
-async function stationSnapshotBuild(
+/** Writes or removes one of the files that visitors may read. */
+async function putSharedFile(
+  url: string,
+  key: string,
+  path: string,
+  text: string | null,
+): Promise<void> {
+  const res = await fetch(`${url}/storage/v1/object/fuelpro-files/${path}`, {
+    method: text === null ? "DELETE" : "POST",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      ...(text !== null && {
+        "Content-Type": "application/json",
+        "x-upsert": "true",
+        "cache-control": "max-age=60",
+      }),
+    },
+    ...(text !== null && { body: text }),
+  });
+  // Removing what is not there is what was asked for.
+  if (!res.ok && !(text === null && [400, 404].includes(res.status)))
+    throw new Error(`storage answered ${res.status}`);
+}
+
+/**
+ * Puts the station's public page online, or takes it offline.
+ *
+ * The storage rules let an owner add a page, but not replace or remove it, so
+ * the browser could neither change a page that was online nor take it off.
+ * Here the same is checked as in those rules: the caller owns the station, and
+ * the address belongs to them or to nobody.
+ */
+export async function miniSitePut(
   body: Record<string, unknown>,
 ): Promise<IntegrationResult> {
-  const stationId = String(body.stationId ?? body.station_id ?? "").trim();
-  if (!stationId) return err("A station is required.", { code: 400 });
-
-  const SUPABASE_URL =
-    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
-  const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-  if (!SUPABASE_URL || !SERVICE_KEY)
-    return err("Snapshot service unavailable", { code: 503 });
-
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !key)
+    return err("The page service is not set up.", { code: 503 });
+  const slug = String(body.slug ?? "");
+  const caller = String(body.authenticatedUserId ?? "").trim();
+  const stationId = String(body.stationId ?? "").trim();
+  if (!/^[a-z0-9]([a-z0-9-]{1,58}[a-z0-9])?$/.test(slug))
+    return err("That address is not allowed.", { code: 400 });
+  const doc = body.remove === true ? null : body.doc;
+  if (doc !== null && (typeof doc !== "object" || Array.isArray(doc)))
+    return err("The page is missing.", { code: 400 });
+  const text = doc === null ? null : JSON.stringify({ ...doc, slug });
+  if (text && text.length > 400_000)
+    return err("The page is too big.", { code: 413 });
+  const headers = { apikey: key, Authorization: `Bearer ${key}` };
+  const read = async (path: string) => {
+    const res = await fetch(`${url}/rest/v1/${path}`, { headers });
+    if (!res.ok) throw new Error(`database answered ${res.status}`);
+    return (await res.json()) as Array<{ owner_id?: string }>;
+  };
   try {
-    const stationUrl = new URL("/rest/v1/stations", SUPABASE_URL);
-    stationUrl.searchParams.set("select", "owner_id");
-    stationUrl.searchParams.set("id", `eq.${stationId}`);
-    stationUrl.searchParams.set("limit", "1");
-    const stationResp = await fetch(stationUrl, {
-      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
-    });
-    if (!stationResp.ok)
-      return err("Could not read the station", { code: 503 });
-    const stations = (await stationResp.json()) as { owner_id?: unknown }[];
-    const ownerId = String(stations[0]?.owner_id ?? "").trim();
-    if (!ownerId) return err("Station not found.", { code: 404 });
-
-    // Owner-only. The published copy is the full, ungranted snapshot, so a
-    // delegated member with access to the station must NOT be able to mint one
-    // (that would hand them the payroll/credit/expense sections their grant
-    // deliberately withholds).
-    const caller = String(body.authenticatedUserId ?? "").trim();
-    if (!caller || caller !== ownerId)
-      return err("Only the station owner can publish the shared snapshot.", {
+    const [station] = await read(
+      `stations?select=owner_id&id=eq.${encodeURIComponent(stationId)}&limit=1`,
+    );
+    if (!caller || station?.owner_id !== caller)
+      return err("Only the owner of the station can change its page.", {
         code: 403,
       });
+    let [claim] = await read(
+      `minisite_slug_claims?select=owner_id&slug=eq.${slug}&limit=1`,
+    );
+    if (!claim && text) {
+      await fetch(`${url}/rest/v1/minisite_slug_claims`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+          Prefer: "resolution=ignore-duplicates",
+        },
+        body: JSON.stringify({ slug, owner_id: caller }),
+      });
+      // Read again: somebody else can have been first.
+      [claim] = await read(
+        `minisite_slug_claims?select=owner_id&slug=eq.${slug}&limit=1`,
+      );
+    }
+    if (claim?.owner_id !== caller)
+      return err("That address belongs to another station.", { code: 409 });
+    await putSharedFile(url, key, `mini-site/${slug}/site.json`, text);
+    return { success: true };
+  } catch (e) {
+    console.error("[mini-site-put] failed:", e);
+    return err("The page could not be changed.", { code: 502 });
+  }
+}
 
+/** A member's pass: who it is for and until when, signed by the server. */
+function memberPass(codeId: string, stationId: string, key: string): string {
+  const body = Buffer.from(
+    JSON.stringify({ c: codeId, s: stationId, e: Date.now() + 12 * 3_600_000 }),
+  ).toString("base64url");
+  return `${body}.${signPass(body, key)}`;
+}
+const signPass = (body: string, key: string) =>
+  createHmac("sha256", `fuelpro-member-pass:${key}`)
+    .update(body)
+    .digest("base64url");
+function readPass(
+  pass: string,
+  key: string,
+): { codeId: string; stationId: string } | null {
+  const [body, mark = ""] = pass.split(".");
+  const right = Buffer.from(signPass(body || "", key));
+  const given = Buffer.from(mark);
+  if (right.length !== given.length || !timingSafeEqual(right, given))
+    return null;
+  try {
+    const d = JSON.parse(Buffer.from(body, "base64url").toString());
+    return Number(d.e) > Date.now()
+      ? { codeId: String(d.c), stationId: String(d.s) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The figures of a station for somebody who signs in with a name and password.
+ *
+ * They used to read a copy in a file that anyone could open who knew the
+ * station's id, with pay and customer debts in it. Now the name and password
+ * are checked here first, and every time after that a pass that runs out. A
+ * sign-in that was switched off stops at once.
+ */
+export async function memberData(
+  body: Record<string, unknown>,
+): Promise<IntegrationResult> {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !key) return err("The service is not set up.", { code: 503 });
+  const headers = { apikey: key, Authorization: `Bearer ${key}` };
+  const no = err("Sign in again.", { code: 401, reason: "signed_out" });
+  try {
+    let codeId = "";
+    let stationId = String(body.stationId ?? "").trim();
+    if (body.pass) {
+      const ok = readPass(String(body.pass), key);
+      if (!ok) return no;
+      ({ codeId, stationId } = ok);
+    } else {
+      const res = await fetch(`${url}/rest/v1/rpc/verify_access_code`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          p_station_id: stationId,
+          p_username: String(body.username ?? ""),
+          p_password: String(body.password ?? ""),
+        }),
+      });
+      const found = res.ok
+        ? ((await res.json()) as { accessCodeId?: string } | null)
+        : null;
+      if (!found?.accessCodeId) return no;
+      codeId = found.accessCodeId;
+    }
+    const res = await fetch(
+      `${url}/rest/v1/station_access_codes?select=*&id=eq.${encodeURIComponent(codeId)}&station_id=eq.${encodeURIComponent(stationId)}&enabled=eq.true&limit=1`,
+      { headers },
+    );
+    if (!res.ok) throw new Error(`database answered ${res.status}`);
+    const [code] = (await res.json()) as Array<Record<string, unknown>>;
+    if (!code) return no;
     const { buildStationSnapshotForGrant } =
       await import("./station-snapshot-for-grant.js");
+    const mode = ["read", "edit", "full"].includes(String(code.access_mode))
+      ? (code.access_mode as "read" | "edit" | "full")
+      : "read";
+    const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+    const allowed = list(code.allowed_tabs);
+    const scope = list(code.scope_tabs);
+    // No tabs named means all of them, so "nothing in common" must not end up
+    // as an empty list.
+    const both = allowed.filter((t) => scope.includes(t));
+    const tabs = !scope.length
+      ? allowed
+      : !allowed.length
+        ? scope
+        : both.length
+          ? both
+          : ["dashboard"];
     const snapshot = await buildStationSnapshotForGrant(
       {
-        grantId: "owner",
+        grantId: codeId,
         stationId,
-        ownerId,
-        memberName: "Owner",
-        memberRole: "Owner",
-        readOnly: false,
-        accessMode: "full",
-        allowedTabs: [],
+        ownerId: String(code.owner_id ?? ""),
+        memberName: String(code.member_name ?? ""),
+        memberRole: String(code.member_role ?? ""),
+        readOnly: mode === "read",
+        accessMode: mode,
+        allowedTabs: tabs,
         expiresAt: null,
         source: "table",
       },
-      SUPABASE_URL,
-      SERVICE_KEY,
+      url,
+      key,
     );
-    return { success: true, snapshot };
+    return {
+      success: true,
+      snapshot,
+      pass: memberPass(codeId, stationId, key),
+    };
   } catch (e) {
-    console.error("[station-snapshot-build] failed:", e);
-    return err("Could not build the station snapshot", { code: 500 });
+    console.error("[member-data] failed:", e);
+    return err("The figures could not be loaded.", { code: 502 });
+  }
+}
+
+/** Takes away the open copy that older versions of the app made. */
+export async function removeOpenCopy(
+  body: Record<string, unknown>,
+): Promise<IntegrationResult> {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  const stationId = String(body.stationId ?? "").trim();
+  const caller = String(body.authenticatedUserId ?? "").trim();
+  if (!url || !key) return err("The service is not set up.", { code: 503 });
+  if (!/^[0-9a-f-]{36}$/i.test(stationId))
+    return err("A station is required.", { code: 400 });
+  try {
+    const res = await fetch(
+      `${url}/rest/v1/stations?select=owner_id&id=eq.${stationId}&limit=1`,
+      { headers: { apikey: key, Authorization: `Bearer ${key}` } },
+    );
+    const [station] = res.ok
+      ? ((await res.json()) as Array<{ owner_id?: string }>)
+      : [];
+    if (!caller || station?.owner_id !== caller)
+      return err("Only the owner of the station can do this.", { code: 403 });
+    await putSharedFile(
+      url,
+      key,
+      `station-snapshots/${stationId}/snapshot.json`,
+      null,
+    );
+    return { success: true };
+  } catch (e) {
+    console.error("[open-copy-remove] failed:", e);
+    return err("The copy could not be removed.", { code: 502 });
   }
 }
 
@@ -1936,8 +2124,12 @@ export async function dispatchIntegration(
       return companyGrantRedeem(body);
     case "company-grant-data":
       return companyGrantData(body);
-    case "station-snapshot-build":
-      return stationSnapshotBuild(body);
+    case "member-data":
+      return memberData(body);
+    case "open-copy-remove":
+      return removeOpenCopy(body);
+    case "mini-site-put":
+      return miniSitePut(body);
     case "mini-site-view":
       return miniSiteView(body);
     case "mini-site-stats":

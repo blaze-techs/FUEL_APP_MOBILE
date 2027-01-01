@@ -38,6 +38,7 @@
  * just hiding it behind a flag an anonymous client could ignore.
  */
 
+import { readSharedJson } from "@/react-app/lib/private-files";
 import { getSupabaseClient } from "@/supabase/client";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import { grantApiBase } from "@/react-app/lib/company-grant-service";
@@ -408,18 +409,6 @@ export function miniSiteHashRoute(slug: string): string {
 /** Human-friendly short share link (same page, easier to read aloud). */
 export function miniSiteShortLabel(slug: string): string {
   return miniSitePath(slug);
-}
-
-/**
- * The public Storage URL for a published mini-site. Cache-busted so a fresh
- * publish is visible immediately (the CDN otherwise serves the old copy).
- */
-export function miniSiteObjectUrl(slug: string, bust = true): string {
-  const url =
-    (import.meta as unknown as { env?: Record<string, string> })?.env
-      ?.VITE_SUPABASE_URL || "https://ojjscjwatikixlpshmub.supabase.co";
-  const base = `${url}/storage/v1/object/public/${BUCKET}/${MINI_SITE_PATH(slug)}`;
-  return bust ? `${base}?t=${Date.now()}` : base;
 }
 
 // ── published document shape ──────────────────────────────────────────────
@@ -903,6 +892,20 @@ export async function claimMiniSiteSlug(slug: string): Promise<boolean> {
   }
 }
 
+/** Lets the server do it when the storage rules do not let the browser. */
+async function putOnServer(
+  slug: string,
+  doc: PublishedMiniSite | null,
+): Promise<boolean> {
+  const { callIntegration } =
+    await import("@/react-app/lib/integrations-client");
+  const r = await callIntegration(
+    "mini-site-put",
+    doc ? { slug, doc } : { slug, remove: true },
+  ).catch(() => null);
+  return r?.success === true;
+}
+
 export async function publishMiniSite(
   slug: string,
   doc: PublishedMiniSite,
@@ -925,39 +928,25 @@ export async function publishMiniSite(
         upsert: true,
         contentType: "application/json",
       });
-    if (error) {
-      console.error("[mini-site] publish failed:", error.message);
-      return false;
-    }
-    return true;
+    return !error || (await putOnServer(slug, doc));
   } catch (err) {
     console.error("[mini-site] publish threw:", err);
-    return false;
+    return putOnServer(slug, doc);
   }
 }
 
 /**
- * Remove the published document. Used by "Unpublish" so the public URL
- * genuinely 404s instead of serving a stale copy.
+ * Takes the page offline. Storage answers "done" also when its rules did not
+ * let the browser remove anything, so the page is looked for afterwards.
  */
 export async function unpublishMiniSite(slug: string): Promise<boolean> {
   if (!isValidMiniSiteSlug(slug)) return false;
-  try {
-    const supabase = getSupabaseClient();
-    const { error } = await supabase.storage
-      .from(BUCKET)
-      .remove([MINI_SITE_PATH(slug)]);
-    if (error) {
-      // A missing object is not an error for our purposes.
-      if (!/not found/i.test(error.message)) {
-        console.warn("[mini-site] unpublish:", error.message);
-      }
-    }
-    return true;
-  } catch (err) {
-    console.warn("[mini-site] unpublish threw:", err);
-    return false;
-  }
+  await getSupabaseClient()
+    .storage.from(BUCKET)
+    .remove([MINI_SITE_PATH(slug)])
+    .catch(() => null);
+  if (!(await fetchPublishedMiniSite(slug))) return true;
+  return putOnServer(slug, null);
 }
 
 /** Fetch the published document (public, anonymous — no Authorization). */
@@ -965,16 +954,12 @@ export async function fetchPublishedMiniSite(
   slug: string,
 ): Promise<PublishedMiniSite | null> {
   if (!isValidMiniSiteSlug(slug)) return null;
-  try {
-    const res = await fetch(miniSiteObjectUrl(slug, false));
-    if (!res.ok) return null;
-    const data = (await res.json()) as Partial<PublishedMiniSite>;
-    if (!data || typeof data !== "object" || !data.slug) return null;
-    return data as PublishedMiniSite;
-  } catch (err) {
-    console.warn("[mini-site] fetch failed:", err);
-    return null;
-  }
+  const data = await readSharedJson<Partial<PublishedMiniSite>>(
+    MINI_SITE_PATH(slug),
+  );
+  return data && typeof data === "object" && data.slug
+    ? (data as PublishedMiniSite)
+    : null;
 }
 
 /**

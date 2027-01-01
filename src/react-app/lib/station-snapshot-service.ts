@@ -1,29 +1,12 @@
 /**
- * Station Snapshot Service
+ * The station's figures for somebody without an account of their own.
  *
- * Lets a station OWNER publish a compact, read-only snapshot of the station's
- * operational data to a PUBLIC Supabase Storage object. A team member who
- * logged in via an Access Code (and therefore has NO Supabase session — RLS
- * would block them from app_kv) can fetch this snapshot via its public URL
- * and view the approved sections read-only.
- *
- * The snapshot is stored at:
- *   fuelpro-files/station-snapshots/<stationId>/snapshot.json
- * The `fuelpro-files` bucket is PUBLIC (fuelpro_files_public_read policy),
- * so the object is fetchable with a plain GET (no Authorization header).
- *
- * SECURITY: the snapshot contains ONLY operational station data (prices,
- * pump readings, recent sales, credit accounts by name, expenses by
- * category). It NEVER contains secrets, passwords, or PII beyond what the
- * owner explicitly chooses to share. It is read-only by design.
+ * People with a sign-in name from the owner get them from the server, which
+ * checks who asks. Older versions put a copy in an open file; `removeOpenCopy`
+ * takes that away.
  */
 
-import { getSupabaseClient } from "@/supabase/client";
 import { grantApiBase } from "@/react-app/lib/company-grant-service";
-
-const BUCKET = "fuelpro-files";
-const SNAPSHOT_PATH = (stationId: string) =>
-  `station-snapshots/${stationId}/snapshot.json`;
 
 export interface StationSnapshot {
   stationId: string;
@@ -177,133 +160,53 @@ const EMPTY_SNAPSHOT: StationSnapshot = {
   reportKpis: {},
 };
 
-/**
- * The deterministic PUBLIC URL for a station snapshot. Anyone can GET this
- * (no Authorization header) because the bucket is public.
- */
-export function getStationSnapshotUrl(stationId: string): string {
-  const url =
-    (import.meta as any).env?.VITE_SUPABASE_URL ||
-    "https://ojjscjwatikixlpshmub.supabase.co";
-  return `${url}/storage/v1/object/public/${BUCKET}/${SNAPSHOT_PATH(
-    stationId,
-  )}?t=${Date.now()}`; // cache-bust
-}
+/** What came back for a member with a sign-in name. */
+export type MemberDataOutcome =
+  | { state: "ok"; snapshot: StationSnapshot; pass: string }
+  | { state: "signed-out" }
+  | { state: "unavailable" };
 
 /**
- * Fetch the public snapshot (no auth required). Used by the StationAccess
- * viewer for members logged in via access code.
+ * The station's figures for a member. The server checks the name and password,
+ * or the pass it gave for them; see `memberData` there.
  */
-export async function getStationSnapshot(
-  stationId: string,
-): Promise<StationSnapshot | null> {
+export async function fetchMemberData(
+  proof:
+    | { pass: string }
+    | { stationId: string; username: string; password: string },
+): Promise<MemberDataOutcome> {
   try {
-    const res = await fetch(getStationSnapshotUrl(stationId), {
-      // public object — no Authorization header
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data || !data.stationId) return null;
-    return { ...EMPTY_SNAPSHOT, ...data } as StationSnapshot;
-  } catch (err) {
-    console.error("Failed to fetch station snapshot:", err);
-    return null;
-  }
-}
-
-/**
- * Publish the station's read-only snapshot for members who have no Supabase
- * session (access-code / QR-grant members, offline).
- *
- * The payload is built SERVER-side from the same authoritative rows the live
- * member path reads, then uploaded with the owner's authenticated session. The
- * previous browser-built copy read `state.pmsPrice` as its fuel-price fallback,
- * so it could disagree with the station's live configured prices — which is how
- * the grant link showed a different price from the main site.
- *
- * Returns false when the snapshot could not be refreshed; the caller keeps the
- * previously published copy rather than publishing a partial one.
- */
-export async function refreshStationSnapshot(
-  stationId: string,
-): Promise<boolean> {
-  if (!stationId) return false;
-  const base = grantApiBase();
-  if (!base) return false;
-
-  const supabase = getSupabaseClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) return false;
-
-  const res = await fetch(
-    `${base}/api/integrations?action=station-snapshot-build`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.access_token}`,
+    const res = await fetch(
+      `${grantApiBase()}/api/integrations?action=member-data`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(proof),
       },
-      body: JSON.stringify({ stationId }),
-    },
-  );
-  if (!res.ok) return false;
-  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (json.success !== true) return false;
-  const snapshot = json.snapshot as Record<string, unknown> | undefined;
-  if (!snapshot || typeof snapshot !== "object") return false;
-
-  const blob = new Blob([JSON.stringify(snapshot)], {
-    type: "application/json",
-  });
-  const { error } = await supabase.storage
-    .from("fuelpro-files")
-    .upload(`station-snapshots/${stationId}/snapshot.json`, blob, {
-      cacheControl: "60",
-      upsert: true,
-      contentType: "application/json",
-    });
-  if (error) {
-    console.warn("[station-snapshot] publish failed:", error.message);
-    return false;
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      snapshot?: Partial<StationSnapshot>;
+      pass?: string;
+      reason?: string;
+    };
+    if (json.success && json.snapshot)
+      return {
+        state: "ok",
+        snapshot: { ...EMPTY_SNAPSHOT, ...json.snapshot } as StationSnapshot,
+        pass: json.pass || "",
+      };
+    return json.reason === "signed_out"
+      ? { state: "signed-out" }
+      : { state: "unavailable" };
+  } catch {
+    return { state: "unavailable" };
   }
-  return true;
 }
 
-/**
- * Publish (or refresh) the station snapshot. Must be called while the OWNER
- * is logged in (uses the authenticated Supabase client to upload). The
- * uploaded object is then publicly readable.
- */
-export async function publishStationSnapshot(
-  stationId: string,
-  snapshot: Omit<StationSnapshot, "updatedAt">,
-): Promise<boolean> {
-  try {
-    const supabase = getSupabaseClient();
-    const full: StationSnapshot = {
-      ...snapshot,
-      stationId,
-      updatedAt: Date.now(),
-    };
-    const blob = new Blob([JSON.stringify(full)], {
-      type: "application/json",
-    });
-    const { error } = await supabase.storage
-      .from(BUCKET)
-      .upload(SNAPSHOT_PATH(stationId), blob, {
-        cacheControl: "60",
-        upsert: true, // overwrite the previous snapshot
-        contentType: "application/json",
-      });
-    if (error) {
-      console.error("Failed to publish station snapshot:", error);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error("Failed to publish station snapshot:", err);
-    return false;
-  }
+/** Takes away the open copy of the figures that older versions made. */
+export async function removeOpenCopy(stationId: string): Promise<void> {
+  const { callIntegration } =
+    await import("@/react-app/lib/integrations-client");
+  await callIntegration("open-copy-remove", { stationId }).catch(() => null);
 }

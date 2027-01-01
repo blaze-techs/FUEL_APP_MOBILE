@@ -42,7 +42,7 @@ import {
   getStationMembers,
   type StationMember,
 } from "@/react-app/lib/station-share-service";
-import { refreshStationSnapshot } from "@/react-app/lib/station-snapshot-service";
+import { removeOpenCopy } from "@/react-app/lib/station-snapshot-service";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
 const MODE_NOTE: Record<AccessMode, string> = {
@@ -125,14 +125,10 @@ export default function AccessView({
     if (!stationId) return;
     return subscribeToMembers(stationId, () => void load());
   }, [load, stationId]);
-  // People with a code read a copy of the station's figures: kept fresh.
-  const refresh = useCallback(async () => {
-    if (!stationId) return false;
-    return refreshStationSnapshot(stationId).catch(() => false);
-  }, [stationId]);
+  // Older versions put a copy of the figures where anybody could read it.
   useEffect(() => {
-    if (codes.length) void refresh();
-  }, [codes.length, refresh]);
+    if (stationId && codes.length) void removeOpenCopy(stationId);
+  }, [codes.length, stationId]);
 
   const signIn = `${window.location.origin}/#/station-access?owner=${user?.authId || ""}&station=${stationId}`;
   const real = members.filter(
@@ -214,11 +210,7 @@ export default function AccessView({
           className="btn btn-outline"
           aria-label="Refresh"
           disabled={loading}
-          onClick={async () => {
-            await load();
-            if (codes.length && !(await refresh()))
-              toastError("The copy for sign-in names was not refreshed.");
-          }}
+          onClick={() => void load()}
         >
           <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
         </button>

@@ -14,12 +14,14 @@
  *                         FuelPro's own URL)
  * Either way the client renders, showing the site or its "not found" state.
  *
- * The published document is read through the bucket's public URL, which is
- * readable anonymously by policy — no key is needed here.
+ * The published document is read as a visitor: the bucket is private, and its
+ * rules let anyone with the app's public key read the `mini-site/` files.
  */
 
 const PROJECT_ID = "ojjscjwatikixlpshmub";
 const BUCKET = "fuelpro-files";
+/** Public by design: the same key is in every copy of the app. */
+const PUBLIC_KEY = "sb_publishable_-uUkeBG1KzESv3O4v90rcw_jY9NxTc4";
 const UPSTREAM = "https://fuel-app-mobile.vercel.app";
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
@@ -37,9 +39,11 @@ function slugFromPath(pathname: string): string | null {
 }
 
 async function isPublished(slug: string): Promise<boolean> {
-  const url = `https://${PROJECT_ID}.supabase.co/storage/v1/object/public/${BUCKET}/mini-site/${slug}/site.json`;
+  const url = `https://${PROJECT_ID}.supabase.co/storage/v1/object/${BUCKET}/mini-site/${slug}/site.json`;
   try {
-    const res = await fetch(url, { headers: { accept: "application/json" } });
+    const res = await fetch(url, {
+      headers: { accept: "application/json", apikey: PUBLIC_KEY },
+    });
     if (!res.ok) return false;
     // A valid published doc always carries the slug it was published under.
     const doc = (await res.json()) as { slug?: string } | null;
