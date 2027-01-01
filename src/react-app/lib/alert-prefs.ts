@@ -7,6 +7,7 @@ export const ALERT_KINDS = [
   ["invoice", "Invoices past their date"],
   ["shift", "Shifts that were not closed"],
   ["compliance", "Permits and deadlines"],
+  ["papers", "Papers that customers send from their page"],
   ["price", "Planned fuel prices"],
   ["access", "Access that runs out"],
 ] as const;

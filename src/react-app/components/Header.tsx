@@ -197,7 +197,7 @@ export default function Header({
       // NOT a base64 blob — so the logo survives refresh and syncs to every
       // device signed into the same account.
       const { url } = await uploadStationLogo(
-        await smallPicture(file, 1000),
+        file.type === "image/svg+xml" ? file : await smallPicture(file, 1000),
         user.id,
       );
       setLogoPreview(url);

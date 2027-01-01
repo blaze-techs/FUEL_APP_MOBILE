@@ -9,8 +9,8 @@ import type { IncomingMessage, ServerResponse } from "http";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
 
 const FOLDERS = new Map<string, RegExp>([
-  ["fuelpro-logos", /^logos\/[\w-]+\/[\w.-]+$/],
-  ["fuelpro-files", /^(logos|station-logos)\/[\w-]+\/[\w.-]+$/],
+  ["fuelpro-logos", /^logos\/[\w-]+\/[^/\\]+$/],
+  ["fuelpro-files", /^(logos|station-logos)\/[\w-]+\/[^/\\]+$/],
 ]);
 const PICTURE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
 

@@ -54,6 +54,9 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 
 // All tab content lazy-loaded to reduce main bundle
+const CustomerPapers = lazy(
+  () => import("@/react-app/components/CustomerPapers"),
+);
 const Dashboard = lazy(() => import("@/react-app/components/Dashboard"));
 const DeliveryTracker = lazy(
   () => import("@/react-app/components/DeliveryTracker"),
@@ -918,6 +921,9 @@ function HomeContent() {
         />
 
         <PageInStep />
+        <Suspense fallback={null}>
+          <CustomerPapers />
+        </Suspense>
         <AppShellMarker />
         <div
           onScroll={handleShellScroll}

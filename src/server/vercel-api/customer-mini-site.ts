@@ -48,7 +48,7 @@ const CATEGORY_VALUES = new Set([
 ]);
 const hits = new Map<string, { count: number; resetAt: number }>();
 
-interface ApiResponse extends ServerResponse {
+export interface ApiResponse extends ServerResponse {
   status(code: number): ApiResponse;
 }
 interface SiteRow {
@@ -85,7 +85,7 @@ interface FileMeta {
   source: "customer" | "station";
 }
 
-function json(res: ApiResponse, status: number, body: unknown) {
+export function json(res: ApiResponse, status: number, body: unknown) {
   res.status(status);
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
@@ -105,7 +105,7 @@ function rateOk(ip: string) {
   return old.count <= RATE_LIMIT;
 }
 
-function decode(raw: unknown): unknown {
+export function decode(raw: unknown): unknown {
   let data = raw;
   if (
     data &&
@@ -129,7 +129,7 @@ function decode(raw: unknown): unknown {
   return data;
 }
 
-async function bodyJson(
+export async function bodyJson(
   req: IncomingMessage,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -243,7 +243,7 @@ async function ensureBucket() {
   if (error && !/already exists|duplicate/i.test(error.message)) throw error;
 }
 
-function safeName(name: string) {
+export function safeName(name: string) {
   const out = String(name || "document")
     .normalize("NFKC")
     .replace(/[^a-zA-Z0-9._ -]/g, "_")

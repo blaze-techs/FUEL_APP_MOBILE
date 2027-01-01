@@ -15,7 +15,7 @@ import { todayLocalISO } from "./dates";
 import { balanceOf, STATE_LABELS, stateOf } from "@/react-app/lib/invoices";
 import type { DeliveryData } from "@/react-app/context/FuelContext";
 import { buildStatement, type StatementTxn } from "./credit-statement";
-import { recalculateLedger } from "./delivery-ledger";
+import { recalculateLedger, statementSheets } from "./delivery-ledger";
 import {
   posItemLitres,
   posPaymentMethod,
@@ -46,6 +46,8 @@ export const RECORD_ROW_LIMIT = 300;
 export interface CustomerRecordSources {
   accountId: string;
   accountName: string;
+  /** Other spellings of this customer, which the owner linked to the account. */
+  otherNames?: string[];
   /** Every credit account's name, to detect two customers sharing one. */
   allAccountNames: string[];
   creditTransactions?: StatementTxn[];
@@ -77,6 +79,27 @@ export function sameCustomer(a: unknown, b: unknown): boolean {
 export function isNameShared(name: string, allNames: string[]): boolean {
   return allNames.filter((n) => sameCustomer(n, name)).length > 1;
 }
+
+/** Every spelling of one account, each once. */
+export function namesOf(a: {
+  customerName?: string;
+  name?: string;
+  otherNames?: unknown;
+}): string[] {
+  const all = [
+    a.customerName || a.name || "",
+    ...(Array.isArray(a.otherNames) ? a.otherNames : []),
+  ].map((x) => String(x ?? "").trim());
+  return all.filter(
+    (x, i) => x && all.findIndex((y) => sameCustomer(x, y)) === i,
+  );
+}
+
+/** Is this record, by the name typed on it, this customer's? */
+const isMine = (src: CustomerRecordSources, name: unknown) =>
+  [src.accountName, ...(src.otherNames || [])].some((m) =>
+    sameCustomer(name, m),
+  );
 
 const n = (v: unknown): number => {
   const parsed = Number(v);
@@ -128,18 +151,16 @@ function accountStatement(src: CustomerRecordSources) {
 }
 
 function fuelStatement(src: CustomerRecordSources) {
-  const saved = Object.entries(src.clients || {}).find(([key, sheet]) =>
-    sameCustomer(sheet?.deliveredTo || key, src.accountName),
-  )?.[1];
-  // The open sheet is this customer's latest version when it is addressed to them.
-  const open = sameCustomer(src.currentSheet?.deliveredTo, src.accountName)
-    ? src.currentSheet?.data
-    : undefined;
-  const sheet = open?.rows?.length ? open : saved;
-  if (!Array.isArray(sheet?.rows)) return null;
+  // The open sheet is the latest version of the saved one with the same name.
+  const sheets = statementSheets({
+    clients: src.clients as Record<string, any>,
+    deliveredTo: src.currentSheet?.deliveredTo,
+    deliveryData: src.currentSheet?.data,
+  }).filter((s) => isMine(src, s.name));
+  if (!sheets.length) return null;
   const ledger = recalculateLedger({
     columns: [],
-    rows: sheet.rows,
+    rows: sheets.flatMap((s) => s.sheet.rows),
     totals: { totalSupplied: 0, totalPayments: 0, balanceDue: 0 },
   });
   const rows = ledger.rows
@@ -182,7 +203,7 @@ function invoices(src: CustomerRecordSources) {
       ([, inv]) =>
         inv &&
         inv.status !== "void" &&
-        sameCustomer(inv.customer?.name || inv.customerName, src.accountName),
+        isMine(src, inv.customer?.name || inv.customerName),
     )
     .map(([num, inv]) => [
       recordDay(inv.date),
@@ -216,7 +237,7 @@ function invoices(src: CustomerRecordSources) {
 
 function purchases(src: CustomerRecordSources) {
   const rows = (src.posTransactions || [])
-    .filter((t) => sameCustomer(t?.customerName, src.accountName))
+    .filter((t) => isMine(src, t?.customerName))
     .map((t) => {
       const items: any[] = Array.isArray(t.items) ? t.items : [];
       return [
@@ -255,10 +276,7 @@ function quotations(src: CustomerRecordSources) {
   const rows = (src.quotations || [])
     .filter(
       // A draft is the station's working copy, not something it has offered.
-      (q) =>
-        q &&
-        q.status !== "draft" &&
-        sameCustomer(q.customerName, src.accountName),
+      (q) => q && q.status !== "draft" && isMine(src, q.customerName),
     )
     .map((q) => [
       recordDay(q.date),
@@ -285,7 +303,7 @@ function quotations(src: CustomerRecordSources) {
 
 function receipts(src: CustomerRecordSources) {
   const rows = (src.receipts || [])
-    .filter((r) => sameCustomer(r?.customerName, src.accountName))
+    .filter((r) => isMine(src, r?.customerName))
     .map((r) => {
       const lines: any[] = Array.isArray(r.items) ? r.items : [];
       const subtotal = lines.reduce((s, i) => s + n(i.quantity) * n(i.rate), 0);
@@ -319,7 +337,9 @@ function receipts(src: CustomerRecordSources) {
 export function buildCustomerRecords(
   src: CustomerRecordSources,
 ): CustomerRecord[] {
-  const nameLinked = isNameShared(src.accountName, src.allAccountNames)
+  const nameLinked = [src.accountName, ...(src.otherNames || [])].some((x) =>
+    isNameShared(x, src.allAccountNames),
+  )
     ? []
     : [fuelStatement, invoices, purchases, receipts, quotations];
   return [accountStatement, ...nameLinked]

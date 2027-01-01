@@ -6,7 +6,7 @@ import { outputPdf, type BuiltPdf } from "@/react-app/lib/invoice-pdf";
 import { toastError } from "@/react-app/lib/toast";
 
 /** Draw the pages of a PDF into a box. */
-function Pages({ pdf }: { pdf: BuiltPdf | null }) {
+export function Pages({ pdf }: { pdf: BuiltPdf | null }) {
   const box = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {

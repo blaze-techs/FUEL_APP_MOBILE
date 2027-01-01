@@ -3,7 +3,17 @@
  * owe, whether they have a page and opened it, and sending it to them.
  */
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Copy, Link2, MessageCircle, Search } from "lucide-react";
+import { ArrowLeft, Copy, Link2, MessageCircle, Search, X } from "lucide-react";
+import CustomerBill from "@/react-app/components/CustomerBill";
+import { CustomerPaperList } from "@/react-app/components/CustomerPapers";
+import { useCustomerInbox } from "@/react-app/hooks/useCustomerInbox";
+import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
+import { nameLikeness } from "@/react-app/lib/customer-names";
+import {
+  buildPaymentMethods,
+  type CreditAccountInput,
+} from "@/react-app/lib/customer-portal-service";
+import { namesOf, sameCustomer } from "@/react-app/lib/customer-records";
 import CustomerAccountLinkPanel from "@/react-app/components/CustomerAccountLinkPanel";
 import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
 import {
@@ -52,7 +62,9 @@ export default function CreditCustomerPortal({
     loading: linksLoading,
     reload,
   } = usePortalLinks(pages.stationId);
-  const { accounts, entries, currency } = pages;
+  const { accounts, entries, currency, nameShared } = pages;
+  const { customers } = useCustomerDebts();
+  const papers = useCustomerInbox(pages.stationId).list;
   const [chosen, setChosen] = useState(initialAccountId);
   const [find, setFind] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -70,14 +82,29 @@ export default function CreditCustomerPortal({
       if (!l.expired && !l.revoked && !live.has(l.accountId))
         live.set(l.accountId, l);
     return accounts
-      .map((a) => ({
-        account: a,
-        name: String(a.customerName || a.name || "No name"),
-        link: live.get(a.id),
-        ...agingOf(a, entries, today),
-      }))
+      .map((a) => {
+        const name = String(a.customerName || a.name || "No name");
+        // With the fuel statement, as Credit Management counts it. Two
+        // accounts with one name cannot be told apart there.
+        const debt = nameShared(a)
+          ? undefined
+          : customers.find((c) => sameCustomer(c.name, name));
+        const own = agingOf(a, entries, today);
+        return {
+          account: a,
+          name,
+          link: live.get(a.id),
+          balance: debt ? debt.owed : own.balance,
+          overdue: debt ? debt.overdue : own.overdue,
+          oldestDays: debt ? debt.oldestDays : own.oldestDays,
+          onStatement: debt?.statement || 0,
+          waiting: papers.filter(
+            (u) => u.accountId === a.id && u.status === "new",
+          ).length,
+        };
+      })
       .sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
-  }, [accounts, entries, links]);
+  }, [accounts, entries, links, customers, nameShared, papers]);
   const word = find.trim().toLowerCase();
   const shown = rows.filter(
     (r) =>
@@ -171,6 +198,11 @@ export default function CreditCustomerPortal({
           <Stat
             label={row.balance < 0 ? "Paid ahead" : "Owes you"}
             value={money(Math.abs(row.balance))}
+            note={
+              row.onStatement
+                ? `${money(row.onStatement)} of it on the fuel statement`
+                : undefined
+            }
             tone={row.balance > 0 ? "warn" : "good"}
           />
           <Stat
@@ -239,6 +271,29 @@ export default function CreditCustomerPortal({
             show them.
           </p>
         )}
+        <SameCustomer pages={pages} account={account} name={row.name} />
+        <section aria-label="Papers" className={`${box} p-4`}>
+          <h4 className="mb-2 font-semibold text-gray-900 dark:text-white">
+            Sent by this customer
+          </h4>
+          <CustomerPaperList accountId={account.id} currency={currency} />
+        </section>
+        <CustomerBill
+          records={records}
+          party={{
+            stationName: pages.facts.name,
+            stationPhone: pages.facts.phone,
+            stationEmail: pages.facts.email,
+            country: pages.facts.country,
+            customerName: row.name,
+            currencySymbol: currency,
+            asAt: openedAt,
+            logo: pages.facts.logo,
+            paymentMethods:
+              row.link?.document?.paymentMethods ||
+              buildPaymentMethods({ bank: pages.company }),
+          }}
+        />
         {records.length > 0 ? (
           <CustomerRecordsList
             records={records}
@@ -377,6 +432,12 @@ export default function CreditCustomerPortal({
                           ? `${money(-r.balance)} paid ahead`
                           : money(r.balance)}
                       </span>
+                      {r.waiting > 0 && (
+                        <span className="block font-medium text-amber-800 dark:text-amber-300">
+                          {r.waiting} {r.waiting === 1 ? "paper" : "papers"} to
+                          look at
+                        </span>
+                      )}
                       {r.overdue > 0 && (
                         <span className="block text-red-700 dark:text-red-300">
                           {money(r.overdue)} late
@@ -388,6 +449,13 @@ export default function CreditCustomerPortal({
               ))}
             </ul>
           )}
+
+          <section aria-label="Papers" className={`${box} p-4`}>
+            <h4 className="mb-2 font-semibold text-gray-900 dark:text-white">
+              Sent by customers
+            </h4>
+            <CustomerPaperList currency={currency} />
+          </section>
 
           <section className={`${box} space-y-3 p-4`} aria-label="Settings">
             <h4 className="font-semibold text-gray-900 dark:text-white">
@@ -448,5 +516,95 @@ export default function CreditCustomerPortal({
         </Ask>
       )}
     </div>
+  );
+}
+
+/** Statements and invoices under another spelling of the same customer. */
+function SameCustomer({
+  pages,
+  account,
+  name,
+}: {
+  pages: ReturnType<typeof usePortalPages>;
+  account: CreditAccountInput;
+  name: string;
+}) {
+  const other = namesOf(account).slice(1);
+  const like = pages.strangers
+    .map((x) => ({ x, n: nameLikeness(name, x) }))
+    .filter((s) => s.n >= 0.6)
+    .sort((a, b) => b.n - a.n)
+    .map((s) => s.x);
+  const rest = pages.strangers.filter((x) => !like.includes(x));
+  if (!other.length && !pages.strangers.length) return null;
+  const link = (x: string) => {
+    pages.setOtherNames(account.id, [...other, x]);
+    toastSuccess(`What is written for "${x}" now belongs to ${name}.`);
+  };
+  return (
+    <section
+      aria-label="Other spellings"
+      className={`${box} space-y-3 p-4 text-sm text-gray-800 dark:text-gray-200`}
+    >
+      <h4 className="font-semibold text-gray-900 dark:text-white">
+        Written under another name?
+      </h4>
+      <p>
+        Statements, invoices and receipts find this page by the customer&apos;s
+        name. Link other spellings, so that they come here by themselves.
+      </p>
+      {other.length > 0 && (
+        <ul className="flex flex-wrap gap-2">
+          {other.map((x) => (
+            <li
+              key={x}
+              className="flex items-center gap-1 rounded-full bg-gray-100 pl-3 dark:bg-gray-700"
+            >
+              {x}
+              <button
+                type="button"
+                aria-label={`Take off ${x}`}
+                className="flex h-10 w-10 items-center justify-center"
+                onClick={() =>
+                  pages.setOtherNames(
+                    account.id,
+                    other.filter((y) => y !== x),
+                  )
+                }
+              >
+                <X size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {like.map((x) => (
+        <p key={x} className="flex flex-wrap items-center gap-2">
+          <span>
+            Is <b>{x}</b> the same customer?
+          </span>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => link(x)}
+          >
+            Yes, link it
+          </button>
+        </p>
+      ))}
+      {rest.length > 0 && (
+        <select
+          className={`${inputClass} max-w-xs`}
+          aria-label="Link another name"
+          value=""
+          onChange={(e) => e.target.value && link(e.target.value)}
+        >
+          <option value="">Choose another name to link</option>
+          {rest.map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </select>
+      )}
+    </section>
   );
 }
