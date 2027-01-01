@@ -1,4 +1,9 @@
 import jsPDF from "jspdf";
+import {
+  buildReminderPdf,
+  letterText,
+  payDetails,
+} from "@/react-app/lib/reminder-letter";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
@@ -482,123 +487,46 @@ export async function exportDeliveryTXT(state: any) {
   saveAs(blob, `Delivery_Report_${state.deliveredTo || "Client"}.txt`);
 }
 
+/** The reminder letter of a saved state, in the words of the letter itself. */
+const debtLetter = (state: any) => {
+  const d = state.debtData || {};
+  const c = state.companyData || {};
+  return {
+    name: d.name || "Customer",
+    amount: `${getCurrencySymbol(c.currency)} ${d.amount ?? ""}`.trim(),
+    pay: payDetails(d, []),
+    station: c.name || c.companyName || "Fuel Station",
+    contacts: c.contacts,
+    poBox: c.poBox,
+    email: c.email,
+    logo: c.logo,
+  };
+};
+
 export async function exportDebtPDF(state: any) {
-  const data = state.debtData;
-  const doc = new jsPDF();
-
-  // WORLDWIDE: derive the currency symbol from the company/station currency.
-  const currencySymbol = getCurrencySymbol(state.companyData?.currency);
-
-  let y = 20;
-  if (state.companyData?.logo) {
-    y = await addLogoToPDF(doc, state.companyData.logo, 75, 10, 60, 22);
-  }
-
-  doc.setFontSize(16);
-  doc.setTextColor("#d4af37");
-  doc.setFont("helvetica", "bold");
-  doc.text(
-    state.companyData?.name || state.companyData?.companyName || "Fuel Station",
-    105,
-    y,
-    {
-      align: "center",
-    },
-  );
-  doc.setTextColor("#1a3a5f");
-
-  y += 10;
-  doc.setFontSize(14);
-  doc.setFont("helvetica", "bold");
-  doc.text("Fuel Debt Payment Reminder", 105, y, { align: "center" });
-  y += 15;
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(12);
-  const lines = [
-    `Dear ${data.name},`,
-    ``,
-    `This is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.`,
-    ``,
-    `Kindly settle the amount via Till:`,
-    `Buy Goods: ${data.till}`,
-    ``,
-    `For bank transfer:`,
-    `Bank: ${data.bank}`,
-    `A/C Name: ${data.acName}`,
-    `A/C No.: ${data.acNo}`,
-    ``,
-    `After payment, share the confirmation with us via ${data.method}: ${data.contact}`,
-    ``,
-    `Thank you.`,
-    ``,
-    `Best regards,`,
-    `${data.manager}`,
-    `Manager`,
-    `${state.companyData?.name || state.companyData?.companyName || "Fuel Station"}`,
-    ``,
-    `P.O. Box: ${state.companyData.poBox || "N/A"}`,
-    `CONTACTS: ${state.companyData.contacts || "N/A"}`,
-    `EMAIL: ${state.companyData.email || "N/A"}`,
-  ];
-  doc.text(lines, 15, y, { maxWidth: 180 });
-
-  doc.save(`Debt_Reminder_${data.name}.pdf`);
+  const pdf = await buildReminderPdf(debtLetter(state));
+  saveAs(pdf.blob, pdf.filename);
 }
 
 export function exportDebtExcel(state: any) {
-  const data = state.debtData;
+  const letter = debtLetter(state);
   const wb = XLSX.utils.book_new();
-  // WORLDWIDE: derive the currency symbol from the company/station currency.
-  const currencySymbol = getCurrencySymbol(state.companyData?.currency);
-  const ws_data = [
-    ["Fuel Debt Payment Reminder"],
-    [],
-    [`Dear ${data.name},`],
-    [],
-    [
-      `This is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.`,
-    ],
-    [],
-    ["Kindly settle the amount via Till:"],
-    [`Buy Goods: ${data.till}`],
-    [],
-    ["For bank transfer:"],
-    [`Bank: ${data.bank}`],
-    [`A/C Name: ${data.acName}`],
-    [`A/C No.: ${data.acNo}`],
-    [],
-    [
-      `After payment, share the confirmation with us via ${data.method}: ${data.contact}`,
-    ],
-    [],
-    ["Thank you."],
-    [],
-    ["Best regards,"],
-    [`${data.manager}`],
-    ["Manager"],
-    [
-      `${state.companyData?.name || state.companyData?.companyName || "Fuel Station"}`,
-    ],
-    [],
-    [`P.O. Box: ${state.companyData.poBox || "N/A"}`],
-    [`CONTACTS: ${state.companyData.contacts || "N/A"}`],
-    [`EMAIL: ${state.companyData.email || "N/A"}`],
-  ];
-  const ws = XLSX.utils.aoa_to_sheet(ws_data);
-  XLSX.utils.book_append_sheet(wb, ws, "Debt Reminder");
-  XLSX.writeFile(wb, `Debt_Reminder_${data.name}.xlsx`);
+  const ws = XLSX.utils.aoa_to_sheet(
+    letterText(letter)
+      .split("\n")
+      .map((line) => [line]),
+  );
+  ws["!cols"] = [{ wch: 90 }];
+  XLSX.utils.book_append_sheet(wb, ws, "Payment reminder");
+  XLSX.writeFile(wb, `Payment_reminder_${letter.name}.xlsx`);
 }
 
 export function exportDebtTXT(state: any) {
-  const data = state.debtData;
-  const companyName =
-    state.companyData?.name || state.companyData?.companyName || "Fuel Station";
-  // WORLDWIDE: derive the currency symbol from the company/station currency.
-  const currencySymbol = getCurrencySymbol(state.companyData?.currency);
-  const txt = `=== ${companyName} ===\nFuel Debt Payment Reminder\n\nDear ${data.name},\n\nThis is a gentle reminder that ${currencySymbol} ${data.amount} for fuel supplied remains unpaid.\n\nKindly settle the amount via Till:\nBuy Goods: ${data.till}\n\nFor bank transfer:\nBank: ${data.bank}\nA/C Name: ${data.acName}\nA/C No.: ${data.acNo}\n\nAfter payment, share the confirmation with us via ${data.method}: ${data.contact}\n\nThank you.\n\nBest regards,\n${data.manager}\nManager\n${companyName}\n\nP.O. Box: ${state.companyData.poBox || "N/A"}\nCONTACTS: ${state.companyData.contacts || "N/A"}\nEMAIL: ${state.companyData.email || "N/A"}`;
-  const blob = new Blob([txt], { type: "text/plain" });
-  saveAs(blob, `Fuel_Debt_Reminder_${data.name}.txt`);
+  const letter = debtLetter(state);
+  saveAs(
+    new Blob([letterText(letter)], { type: "text/plain" }),
+    `Payment_reminder_${letter.name}.txt`,
+  );
 }
 
 export async function exportSalesPDF(state: any) {

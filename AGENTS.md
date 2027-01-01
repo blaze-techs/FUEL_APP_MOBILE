@@ -17616,3 +17616,26 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   the page. Nothing loads before a visitor taps.
 - **Customer account pages** are made by `hooks/useCustomerPortal.ts`; `usePortalInStep`
   writes them again after the books change, at most every two minutes.
+
+## 2027-01-01 (4): Pictures, gallery, customer papers, new credit, planned prices
+
+- **Uploaded pictures** that do not open are asked for once more by
+  `lib/stored-picture.ts` (`repairPictures`, started in `main.tsx`): logos and page pictures
+  through `/api/picture`, other files with the person's login. `/api/picture` gives out
+  only `logos/` and `station-logos/`. Do not widen it: the bucket also holds private files.
+- **Look at a picture** with `components/PictureViewer.tsx` (zoom, drag, swipe, keys).
+- **Customer pages** count the fuel statement in what is owed, like Credit Management.
+  A customer's other spellings are in `otherNames` of the credit account; match names with
+  `namesOf`, and never when two accounts share one.
+- **Statement and invoice for a period** are in `lib/customer-bill.ts`, from the records on
+  the page, so customer and owner get the same figures. They are not eTIMS invoices.
+- **Papers from customers**: `api/customer-upload` (token, limits, real size and type
+  checked after the upload) puts the file in `customer-uploads/<owner>/` and one row for
+  each. `useCustomerInboxWatch` reads them; only the owner's answer in `CustomerPapers`
+  writes anything in the books.
+- **New credit customers**: `NewCreditCustomer` asks when a name owes money and has no
+  account, number or reminder. It waits until nobody types and no window is open.
+- **Reminder letters** are `lib/reminder-letter.ts` for the message, preview and files.
+- **Planned prices** name the fuel by `fuelId`. A temporary price is two rows, the second
+  with `undoes`; it goes back to what was really charged, and not when somebody set
+  another price in between. Change the list with `withPlanned` and `withCancelled` only.

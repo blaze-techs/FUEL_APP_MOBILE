@@ -900,8 +900,8 @@ export function buildPublishedMiniSite(
           category: str(p.category) || undefined,
           imageUrl: str(p.imageUrl) || undefined,
         }))
-        .filter((p) => p.projectName || p.imageUrl)
-        .slice(0, 24)
+        .filter((p) => p.imageUrl)
+        .slice(0, 60)
     : [];
 
   const blog = on.has("blog")

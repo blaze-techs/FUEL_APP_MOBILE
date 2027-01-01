@@ -4,6 +4,7 @@ import {
   Bell,
   Clock,
   Download,
+  Eye,
   Mail,
   MessageCircle,
   Pause,
@@ -35,12 +36,28 @@ import {
   dueAt,
   formatReminderMessage,
   isDue,
-  nextTime,
+  planReminder,
+  REMINDER_TEXT,
   SCHEDULED_REMINDERS_KEY,
   sent,
   type ReminderMethod,
   type ScheduledReminder,
 } from "@/react-app/lib/scheduled-reminder-service";
+import { askAboutCustomer } from "@/react-app/components/NewCreditCustomer";
+import { withoutDetails } from "@/react-app/lib/new-credit";
+import { PdfDialog } from "@/react-app/components/PdfPreview";
+import { usePortalLinks } from "@/react-app/hooks/useCustomerPortal";
+import { customerPortalUrl } from "@/react-app/lib/customer-portal-service";
+import {
+  buildReminderPdf,
+  canBePaid,
+  letterText,
+  PAY_KEY,
+  payDetails,
+  payLines,
+  type LetterFacts,
+  type PayDetails,
+} from "@/react-app/lib/reminder-letter";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 import {
   exportDebtExcel,
@@ -49,8 +66,6 @@ import {
 } from "@/react-app/utils/exportUtils";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 
-const TEMPLATE =
-  "Dear {{name}}, this is a reminder that {{currency}} {{amount}} for fuel supplied remains unpaid. Kindly settle the amount. Thank you.";
 const DAYS = [
   "Sunday",
   "Monday",
@@ -65,20 +80,15 @@ const num = (v: unknown) => Number(String(v ?? "").replace(/,/g, "")) || 0;
 interface Letter {
   name: string;
   amount: string;
-  till: string;
-  bank: string;
-  acName: string;
-  acNo: string;
   contact: string;
   email: string;
-  manager: string;
 }
 const NO_PLAN = {
   name: "",
   contact: "",
   amount: "",
   method: "whatsapp" as ReminderMethod,
-  message: TEMPLATE,
+  message: REMINDER_TEXT,
   every: "month" as "day" | "week" | "month" | "once",
   time: "09:00",
   day: "1",
@@ -105,6 +115,10 @@ export default function DebtReminder() {
     stationId,
     [],
   );
+  const missing = useMemo(
+    () => withoutDetails(customers, plans || []),
+    [customers, plans],
+  );
   const history = useMemo(
     () =>
       Object.entries(state.debtHistory || {}).sort(([a], [b]) =>
@@ -113,25 +127,45 @@ export default function DebtReminder() {
     [state.debtHistory],
   );
 
-  // Payment details are the same in every letter: take the last ones used.
-  const details = useMemo(() => {
-    const last = (history[0]?.[1] || {}) as any;
+  // How to pay is the same in every letter until somebody changes it.
+  const {
+    data: savedPay,
+    setData: setPay,
+    loading: payLoading,
+  } = useCloudKV<Partial<PayDetails> | null>(PAY_KEY, stationId, null);
+  const { data: mpesa } = useCloudKV<Record<string, any> | null>(
+    "mpesa_config",
+    stationId,
+    null,
+  );
+  const pay = useMemo(() => {
     const bank = normalizeDocumentsConfig(documents).bankDetails;
-    return {
-      till: last.till || "",
-      bank: last.bank || bank.bankName,
-      acName: last.acName || bank.accountName,
-      acNo: last.acNo || bank.accountNumber,
-      manager: last.manager || "",
-    };
-  }, [history, documents]);
+    const own = state.companyData as Record<string, any> | undefined;
+    const number = mpesa?.enabled ? String(mpesa.shortcode || "") : "";
+    return payDetails(savedPay, [
+      {
+        bank: [own?.bankName, own?.branchName].filter(Boolean).join(", "),
+        acName: own?.accountHolder,
+        acNo: own?.accountNumber,
+        ...(mpesa?.type === "buy_goods"
+          ? { till: number }
+          : { paybill: number, payAccount: mpesa?.accountReference }),
+      },
+      {
+        bank: bank.bankName,
+        acName: bank.accountName,
+        acNo: bank.accountNumber,
+      },
+      ...history.map(([, h]) => h as Partial<PayDetails>),
+    ]);
+  }, [savedPay, documents, state.companyData, mpesa, history]);
+  const [payForm, setPayForm] = useState<PayDetails | null>(null);
   const [draft, setDraft] = useState<Partial<Letter>>({});
   const letter: Letter = {
     name: "",
     amount: "",
     contact: "",
     email: "",
-    ...details,
     ...draft,
   };
   const set = (key: keyof Letter) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -157,31 +191,26 @@ export default function DebtReminder() {
   };
 
   const company = state.companyData;
-  /** Only the lines that have something to say. */
-  const text = (l: Letter) =>
-    [
-      `Dear ${l.name},`,
-      "",
-      `This is a gentle reminder that ${currency} ${formatNumber(num(l.amount), 2)} for fuel supplied remains unpaid.`,
-      ...(l.till
-        ? ["", `Kindly settle the amount via Till:`, `Buy Goods: ${l.till}`]
-        : []),
-      ...(l.bank || l.acNo
-        ? [
-            "",
-            "For bank transfer:",
-            ...(l.bank ? [`Bank: ${l.bank}`] : []),
-            ...(l.acName ? [`A/C Name: ${l.acName}`] : []),
-            ...(l.acNo ? [`A/C No.: ${l.acNo}`] : []),
-          ]
-        : []),
-      "",
-      "Please send us the confirmation after you pay. Thank you.",
-      "",
-      ...(l.manager ? [l.manager] : []),
-      company?.name || currentStation?.name || "Fuel station",
-      ...(company?.contacts ? [company.contacts] : []),
-    ].join("\n");
+  const { links } = usePortalLinks(stationId);
+  const facts = (l: Letter): LetterFacts => {
+    const account = owes(l.name)?.accountId;
+    const page = links.find(
+      (x) => x.accountId === account && !x.expired && !x.revoked,
+    );
+    return {
+      name: l.name.trim(),
+      amount: `${currency} ${formatNumber(num(l.amount), 2)}`,
+      pay,
+      station: company?.name || currentStation?.name || "Fuel station",
+      contacts: company?.contacts,
+      poBox: company?.poBox,
+      email: company?.email,
+      logo: company?.logo,
+      page: account && page ? customerPortalUrl(page.token) : undefined,
+    };
+  };
+  const text = (l: Letter) => letterText(facts(l));
+  const [looking, setLooking] = useState(false);
 
   const send = (
     method: ReminderMethod,
@@ -219,8 +248,8 @@ export default function DebtReminder() {
     ...state,
     debtData: {
       ...letter,
+      ...pay,
       amount: formatNumber(num(letter.amount), 2),
-      method: "WhatsApp",
     },
   });
   const guarded = (run: () => unknown) => async () => {
@@ -232,37 +261,22 @@ export default function DebtReminder() {
     if (!plan.name.trim()) return toastError("Choose the customer.");
     if (!plan.contact.trim())
       return toastError("Enter a phone number or email address.");
-    const [hour, minute] = plan.time.split(":").map(Number);
-    const once = plan.every === "once" ? plan.date.split("-").map(Number) : [];
-    if (plan.every === "once" && once.length !== 3)
+    if (plan.every === "once" && !plan.date)
       return toastError("Choose the date.");
-    const at = {
-      hour,
-      minute,
-      weekday: plan.every === "week" ? Number(plan.weekday) : null,
-      dayOfMonth:
-        plan.every === "month"
-          ? Math.min(31, Math.max(1, Number(plan.day) || 1))
-          : (once[2] ?? null),
-      month: once[1] ?? null,
-    };
-    const now = Date.now();
     setPlans((list) => [
-      {
-        ...at,
-        id: `reminder_${now}_${Math.random().toString(36).slice(2, 8)}`,
-        customerName: plan.name.trim(),
-        amount: num(plan.amount),
-        currency,
-        contact: plan.contact.trim(),
+      planReminder({
+        name: plan.name,
+        contact: plan.contact,
         method: plan.method,
-        messageFormat: plan.message,
-        recurring: plan.every !== "once",
-        enabled: true,
-        createdAt: now,
-        lastFiredAt: null,
-        nextFireAt: nextTime(at, now),
-      },
+        currency,
+        amount: num(plan.amount),
+        message: plan.message,
+        every: plan.every,
+        time: plan.time,
+        dayOfMonth: Number(plan.day),
+        weekday: Number(plan.weekday),
+        date: plan.date,
+      }),
       ...(list || []),
     ]);
     toastSuccess("Reminder planned.");
@@ -341,6 +355,36 @@ export default function DebtReminder() {
                   onClick={() => fire(r)}
                 >
                   {live(r) > 0 ? "Send" : "Skip"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {missing.length > 0 && (
+        <section className="card space-y-2">
+          <h3 className="font-bold">
+            {missing.length === 1
+              ? "One customer who owes is not complete"
+              : `${missing.length} customers who owe are not complete`}
+          </h3>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            They have no credit account, no phone number or no planned reminder.
+          </p>
+          <ul className="max-h-60 divide-y divide-gray-200 overflow-y-auto dark:divide-gray-700">
+            {missing.map((c) => (
+              <li
+                key={c.name}
+                className="flex flex-wrap items-center gap-3 py-2"
+              >
+                <span className="min-w-0 flex-1 break-words">{c.name}</span>
+                <button
+                  type="button"
+                  className="btn btn-outline !py-1.5"
+                  onClick={() => askAboutCustomer(c.name)}
+                >
+                  Complete
                 </button>
               </li>
             ))}
@@ -463,41 +507,80 @@ export default function DebtReminder() {
               onChange={set("email")}
             />
           </Field>
-          <Field label="Buy Goods till">
-            <input
-              className={inputClass}
-              value={letter.till}
-              onChange={set("till")}
-            />
-          </Field>
-          <Field label="Bank">
-            <input
-              className={inputClass}
-              value={letter.bank}
-              onChange={set("bank")}
-            />
-          </Field>
-          <Field label="Account name">
-            <input
-              className={inputClass}
-              value={letter.acName}
-              onChange={set("acName")}
-            />
-          </Field>
-          <Field label="Account number">
-            <input
-              className={inputClass}
-              value={letter.acNo}
-              onChange={set("acNo")}
-            />
-          </Field>
-          <Field label="Signed by">
-            <input
-              className={inputClass}
-              value={letter.manager}
-              onChange={set("manager")}
-            />
-          </Field>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-semibold">
+              How to pay, the same in every letter
+            </h4>
+            {!payForm && (
+              <button
+                type="button"
+                className="btn btn-outline !py-1.5"
+                disabled={payLoading}
+                onClick={() => setPayForm(pay)}
+              >
+                {canBePaid(pay) ? "Change" : "Add"}
+              </button>
+            )}
+          </div>
+          {!payForm ? (
+            <pre className="mt-1 whitespace-pre-wrap font-sans text-sm text-gray-700 dark:text-gray-200">
+              {[
+                ...(canBePaid(pay)
+                  ? payLines(pay)
+                  : ["Nothing yet. Customers cannot see where to pay."]),
+                ...(pay.manager ? ["", `Signed by: ${pay.manager}`] : []),
+              ].join("\n")}
+            </pre>
+          ) : (
+            <form
+              className="mt-2 space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setPay(payDetails(payForm, []));
+                setPayForm(null);
+                toastSuccess("Saved. Every letter uses this from now on.");
+              }}
+            >
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {(
+                  [
+                    ["till", "Buy Goods till"],
+                    ["paybill", "Paybill number"],
+                    ["payAccount", "Paybill account"],
+                    ["bank", "Bank"],
+                    ["acName", "Account name"],
+                    ["acNo", "Account number"],
+                    ["manager", "Signed by"],
+                  ] as Array<[keyof PayDetails, string]>
+                ).map(([key, label]) => (
+                  <Field key={key} label={label}>
+                    <input
+                      className={inputClass}
+                      value={payForm[key]}
+                      onChange={(e) =>
+                        setPayForm({ ...payForm, [key]: e.target.value })
+                      }
+                    />
+                  </Field>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <button type="submit" className="btn btn-primary">
+                  Save for all letters
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setPayForm(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
         </div>
         {letter.name && (
           <div>
@@ -508,6 +591,13 @@ export default function DebtReminder() {
           </div>
         )}
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => check() && setLooking(true)}
+          >
+            <Eye size={16} /> Preview
+          </button>
           <button
             type="button"
             className="btn btn-secondary"
@@ -540,7 +630,7 @@ export default function DebtReminder() {
           />
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-outline"
             onClick={() => {
               if (!check()) return;
               const key = `${todayLocalISO()}_${letter.name.trim().replace(/\s+/g, "_")}`;
@@ -548,7 +638,7 @@ export default function DebtReminder() {
                 type: "SET_DEBT_HISTORY",
                 payload: {
                   ...state.debtHistory,
-                  [key]: { ...letter, amount: num(letter.amount) },
+                  [key]: { ...letter, ...pay, amount: num(letter.amount) },
                 },
               });
               toastSuccess(`Reminder for ${letter.name.trim()} saved.`);
@@ -796,13 +886,8 @@ export default function DebtReminder() {
                     setDraft({
                       name: h.name || "",
                       amount: String(num(h.amount) || ""),
-                      till: h.till || "",
-                      bank: h.bank || "",
-                      acName: h.acName || "",
-                      acNo: h.acNo || "",
                       contact: h.contact || "",
                       email: h.email || "",
-                      manager: h.manager || "",
                     })
                   }
                 >
@@ -820,6 +905,13 @@ export default function DebtReminder() {
             ))}
           </ul>
         </section>
+      )}
+      {looking && (
+        <PdfDialog
+          title={`Letter to ${letter.name}`}
+          build={() => buildReminderPdf(facts(letter))}
+          onClose={() => setLooking(false)}
+        />
       )}
       {deleting && (
         <Ask

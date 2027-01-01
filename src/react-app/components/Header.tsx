@@ -32,6 +32,7 @@ import HeaderMenu, {
   MenuLine,
   menuRow,
 } from "@/react-app/components/header/HeaderMenu";
+import { smallPicture } from "@/react-app/lib/public-picture";
 import { useDocumentLogo } from "@/react-app/hooks/useDocumentLogo";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import {
@@ -195,7 +196,10 @@ export default function Header({
       // Upload to Supabase Storage (cross-device) and store the public URL —
       // NOT a base64 blob — so the logo survives refresh and syncs to every
       // device signed into the same account.
-      const { url } = await uploadStationLogo(file, user.id);
+      const { url } = await uploadStationLogo(
+        file.type === "image/svg+xml" ? file : await smallPicture(file, 1000),
+        user.id,
+      );
       setLogoPreview(url);
       dispatch({
         type: "SET_COMPANY_DATA",

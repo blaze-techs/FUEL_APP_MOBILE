@@ -4,6 +4,7 @@
  * takes it from here, so it looks the same on all of them.
  */
 import type { jsPDF } from "jspdf";
+import { secondAddress } from "@/react-app/lib/stored-picture";
 
 export interface DocumentLogo {
   url: string;
@@ -198,7 +199,11 @@ async function prepare(src: string): Promise<DocumentLogo | null> {
   }
   if (!ctx)
     return src.startsWith("data:") ? { url: src, width: 0, height: 0 } : null;
-  const img = await load(src);
+  const second = async () => {
+    const at = await secondAddress(src);
+    return at ? load(at) : null;
+  };
+  const img = (await load(src)) ?? (await second());
   if (!img) return null;
   const size = fitInside(
     img.naturalWidth || 300,

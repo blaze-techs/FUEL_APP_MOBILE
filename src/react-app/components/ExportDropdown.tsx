@@ -131,7 +131,7 @@ export default function ExportDropdown({
         } ${
           open
             ? "opacity-100 scale-100 translate-y-0 pointer-events-auto"
-            : "opacity-0 scale-95 -translate-y-1 pointer-events-none"
+            : "invisible opacity-0 scale-95 -translate-y-1 pointer-events-none"
         }`}
         role="listbox"
       >

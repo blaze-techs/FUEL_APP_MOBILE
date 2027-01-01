@@ -2,7 +2,7 @@
  * Web Studio: the station's public page. One tab designs the page and puts it
  * online; the others are the lists it shows.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -24,6 +24,9 @@ import MiniSiteManager from "@/react-app/components/MiniSiteManager";
 import SubTabBar from "@/react-app/components/SubTabBar";
 import VideoField from "@/react-app/components/ui/VideoField";
 import { playerOf, removeStoredVideo } from "@/react-app/lib/promo-video";
+import PictureViewer from "@/react-app/components/PictureViewer";
+import { useAuth } from "@/react-app/context/AuthContext";
+import { uploadPublicPicture } from "@/react-app/lib/public-picture";
 import PictureField from "@/react-app/components/ui/PictureField";
 import { Ask, Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
@@ -129,6 +132,7 @@ function ListEditor({ def }: { def: ListDef }) {
   const [form, setForm] = useState<Record<string, unknown> | null>(null);
   const [gone, setGone] = useState<Row | null>(null);
   const [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
   useEffect(() => {
     setForm(null);
     setGone(null);
@@ -261,8 +265,27 @@ function ListEditor({ def }: { def: ListDef }) {
             disabled={loading}
             onClick={() => open()}
           >
-            <Plus size={16} /> Add a {def.one}
+            <Plus size={16} /> Add {/^[aeiou]/.test(def.one) ? "an" : "a"}{" "}
+            {def.one}
           </button>
+          {def.key === "portfolio" && (
+            <SeveralPictures
+              onDone={(urls) => {
+                put([
+                  ...rows,
+                  ...urls.map((imageUrl) => ({
+                    id: crypto.randomUUID(),
+                    createdAt: new Date().toISOString(),
+                    imageUrl,
+                    projectName: "",
+                  })),
+                ]);
+                toastSuccess(
+                  `${urls.length} ${urls.length === 1 ? "picture" : "pictures"} added. Put them online when you are ready.`,
+                );
+              }}
+            />
+          )}
           {addable.length > 0 && (
             <select
               className={`${inputClass} w-auto`}
@@ -380,25 +403,26 @@ function ListEditor({ def }: { def: ListDef }) {
       {!loading && !rows.length && !form && <Empty>Nothing here yet.</Empty>}
       <ul className="space-y-2">
         {rows.map((r, i) => {
-          const pic = String(
-            r.imageUrl ||
-              r.photoUrl ||
-              r.posterUrl ||
-              playerOf(String(r.url || ""))?.poster ||
-              "",
-          );
+          const pic = pictureOf(r);
           return (
             <li
               key={r.id}
               className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-800"
             >
               {pic && (
-                <img
-                  src={pic}
-                  alt=""
-                  loading="lazy"
-                  className="h-12 w-12 rounded-lg object-cover"
-                />
+                <button
+                  type="button"
+                  aria-label={`Look at ${def.name(r)}`}
+                  className="cursor-zoom-in"
+                  onClick={() => setViewing(i)}
+                >
+                  <img
+                    src={pic}
+                    alt=""
+                    loading="lazy"
+                    className={`rounded-lg object-cover ${def.key === "portfolio" ? "h-20 w-28" : "h-12 w-12"}`}
+                  />
+                </button>
               )}
               <div className="min-w-0 flex-1">
                 <p className="break-words font-medium text-gray-900 dark:text-white">
@@ -437,6 +461,17 @@ function ListEditor({ def }: { def: ListDef }) {
           );
         })}
       </ul>
+      {viewing !== null && rows[viewing] && (
+        <PictureViewer
+          pictures={rows
+            .filter((r) => pictureOf(r))
+            .map((r) => ({ url: pictureOf(r), caption: def.name(r) }))}
+          start={rows
+            .filter((r) => pictureOf(r))
+            .findIndex((r) => r.id === rows[viewing].id)}
+          onClose={() => setViewing(null)}
+        />
+      )}
       {gone && (
         <Ask
           title={`Delete this ${def.one}?`}
@@ -454,6 +489,63 @@ function ListEditor({ def }: { def: ListDef }) {
         </Ask>
       )}
     </div>
+  );
+}
+
+const pictureOf = (r: Row) =>
+  String(
+    r.imageUrl ||
+      r.photoUrl ||
+      r.posterUrl ||
+      playerOf(String(r.url || ""))?.poster ||
+      "",
+  );
+
+/** Many pictures from the phone in one go. */
+function SeveralPictures({ onDone }: { onDone: (urls: string[]) => void }) {
+  const { user } = useAuth();
+  const file = useRef<HTMLInputElement>(null);
+  const [step, setStep] = useState("");
+  const add = async (files: File[]) => {
+    if (!files.length) return;
+    if (!user?.id) return toastError("Sign in to add pictures.");
+    const urls: string[] = [];
+    let failed = "";
+    for (const [i, f] of files.entries()) {
+      setStep(`${i + 1} of ${files.length}`);
+      try {
+        urls.push(await uploadPublicPicture(f, user.id));
+      } catch (e) {
+        failed = `${f.name}: ${e instanceof Error ? e.message : "not uploaded"}`;
+      }
+    }
+    setStep("");
+    if (file.current) file.current.value = "";
+    if (urls.length) onDone(urls);
+    if (failed) toastError(failed);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn-outline"
+        disabled={!!step}
+        onClick={() => file.current?.click()}
+      >
+        <ImageIcon size={16} />
+        {step ? `Uploading ${step}` : "Add several pictures"}
+      </button>
+      <input
+        ref={file}
+        type="file"
+        accept="image/*"
+        multiple
+        data-intake="off"
+        aria-label="Several pictures"
+        className="hidden"
+        onChange={(e) => void add([...(e.target.files || [])])}
+      />
+    </>
   );
 }
 

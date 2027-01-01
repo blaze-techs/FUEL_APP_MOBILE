@@ -41,6 +41,8 @@ export const KINDS: Record<string, Kind> = {
   expense_budget: k("Expenses", "expenses", "monthly budget"),
   credit_accounts: k("Credit", "credit", "credit account"),
   credit_transactions: k("Credit", "credit", "credit entry"),
+  scheduled_debt_reminders: k("Credit", "credit", "planned reminder"),
+  payment_details: k("Credit", "credit", "way to pay"),
   fleet_cards: k("Credit", "credit", "fleet card"),
   customer_price_lists: k("Credit", "credit", "agreed price"),
   loyalty_customers: k("Customers", "customers", "member"),

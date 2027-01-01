@@ -602,7 +602,9 @@ export default function FuelTypesManager() {
   useEffect(() => {
     return onTabPayload("fueltypes", (raw) => {
       const p = (raw || {}) as FuelPricePrefill;
-      if (Object.keys(p).length === 0) return;
+      // Only a part to open: useSubTabDeepLink has done that. This used to go
+      // back to Fuel Types, so no link could open the Price Scheduler.
+      if (!p.view && !p.fuelType && !(Number(p.price) > 0)) return;
       const validViews = ["fueltypes", "priceboard", "quality"] as const;
       const target =
         p.view && (validViews as readonly string[]).includes(p.view)
@@ -630,7 +632,7 @@ export default function FuelTypesManager() {
         }
       }
       if (typeof p.price === "number" && p.price > 0) setFormPrice(p.price);
-      setShowAddForm(true);
+      if (p.fuelType || Number(p.price) > 0) setShowAddForm(true);
     });
   }, []);
 

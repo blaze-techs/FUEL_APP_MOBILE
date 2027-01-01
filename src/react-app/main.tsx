@@ -12,6 +12,7 @@ import { initAdBlocker } from "@/react-app/lib/ad-blocker";
 import { startConnectivity } from "@/react-app/lib/connectivity";
 import { prefetchMoviesInBackground } from "@/react-app/services/MovieService";
 import { prefetchGameCatalogInBackground } from "@/react-app/services/GameCatalogService";
+import { repairPictures } from "@/react-app/lib/stored-picture";
 import { installFullscreenState } from "@/react-app/lib/fullscreen";
 import { installNativeDownloadInterceptor } from "@/react-app/lib/file-save";
 
@@ -160,6 +161,8 @@ window.addEventListener("error", (event) => {
     .then((Sentry) => Sentry.captureException(event.error || message))
     .catch(() => {});
 });
+
+repairPictures();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -20,7 +20,10 @@ import {
 import {
   buildCustomerRecords,
   isNameShared,
+  namesOf,
+  sameCustomer,
 } from "@/react-app/lib/customer-records";
+import { statementSheets } from "@/react-app/lib/delivery-ledger";
 import { stationFacts } from "@/react-app/lib/mini-site-service";
 import { creditBalance } from "@/react-app/lib/record-fields";
 import { isWindowVisible } from "@/react-app/lib/visibility";
@@ -71,10 +74,7 @@ export function usePortalPages() {
     () => (Array.isArray(accounts.data) ? accounts.data : []),
     [accounts.data],
   );
-  const names = useMemo(
-    () => list.map((a) => String(a.customerName || a.name || "")),
-    [list],
-  );
+  const names = useMemo(() => list.flatMap(namesOf), [list]);
   const loading =
     accounts.loading ||
     entries.loading ||
@@ -88,6 +88,7 @@ export function usePortalPages() {
       buildCustomerRecords({
         accountId: a.id,
         accountName: String(a.customerName || a.name || ""),
+        otherNames: namesOf(a).slice(1),
         allAccountNames: names,
         creditTransactions: entries.data || [],
         clients: state.clients,
@@ -113,13 +114,33 @@ export function usePortalPages() {
     ],
   );
 
+  // Read only when asked for, not at every letter typed in a statement.
+  const books = useRef(state);
+  books.current = state;
+  /** Names on statements and invoices that belong to no account. */
+  const strangersOf = useCallback(() => {
+    const seen: string[] = [];
+    const add = (v: unknown) => {
+      const name = String(v ?? "").trim();
+      if (
+        name &&
+        !names.some((x) => sameCustomer(x, name)) &&
+        !seen.some((x) => sameCustomer(x, name))
+      )
+        seen.push(name);
+    };
+    for (const s of statementSheets(books.current)) add(s.name);
+    for (const inv of Object.values(books.current.invoices || {}) as Row[])
+      add(inv?.customer?.name || inv?.customerName);
+    for (const list of [sales.data, quotes.data, receipts.data])
+      for (const r of Array.isArray(list) ? list : []) add(r?.customerName);
+    return seen.sort((a, b) => a.localeCompare(b));
+  }, [names, sales.data, quotes.data, receipts.data]);
+
   /** Makes the page of a customer, or puts today's figures on the old one. */
   const put = useCallback(
     (a: CreditAccountInput, link?: PortalLink, expiresAt?: string) => {
-      const shared = isNameShared(
-        String(a.customerName || a.name || ""),
-        names,
-      );
+      const shared = namesOf(a).some((x) => isNameShared(x, names));
       return createCustomerPortalLink({
         account: { ...a, balance: creditBalance(a) },
         transactions: (entries.data ||
@@ -173,8 +194,15 @@ export function usePortalPages() {
     facts,
     currency,
     recordsOf,
+    strangersOf,
+    /** Link another spelling to an account, or take it off again. */
+    setOtherNames: (id: string, otherNames: string[]) =>
+      accounts.setData((l) =>
+        (l || []).map((a) => (a.id === id ? { ...a, otherNames } : a)),
+      ),
+    company,
     nameShared: (a: CreditAccountInput) =>
-      isNameShared(String(a.customerName || a.name || ""), names),
+      namesOf(a).some((x) => isNameShared(x, names)),
     put,
   };
 }

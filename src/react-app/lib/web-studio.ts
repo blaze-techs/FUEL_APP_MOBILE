@@ -248,11 +248,16 @@ export const LISTS: ListDef[] = [
     fields: [
       { key: "imageUrl", label: "Picture", kind: "picture", need: true },
       { key: "projectName", label: "Caption" },
+      {
+        key: "category",
+        label: "Album",
+        hint: "Such as Forecourt, Shop or Car wash. Visitors can choose one.",
+      },
     ],
     name: (r) => t(r.projectName) || "Picture",
-    line: () => "",
+    line: (r) => t(r.category),
     shown: (r) => !!t(r.imageUrl),
-    limit: 24,
+    limit: 60,
   },
   {
     key: "jobs",

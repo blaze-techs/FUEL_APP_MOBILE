@@ -33,7 +33,8 @@ import { getMpesaConfig, getKopokopoConfig } from "./mpesa-integration-service";
 import { randomBase62, isCapabilityCode } from "./random-code";
 import { agingOf } from "./customer-ledger";
 import type { StatementTxn } from "./credit-statement";
-import type { CustomerRecord } from "./customer-records";
+import { namesOf, type CustomerRecord } from "./customer-records";
+import { recordDay } from "./record-fields";
 import { localDateISO } from "./dates";
 import {
   balanceOf,
@@ -42,6 +43,12 @@ import {
   stateOf,
   type SavedInvoice,
 } from "./invoices";
+import {
+  PAY_KEY,
+  payDetails,
+  payMethods,
+  type PayDetails,
+} from "./reminder-letter";
 import { joinStoredKey, parseBackupKey } from "./stored-key";
 
 /**
@@ -167,6 +174,8 @@ export interface CustomerPortalDocument {
   paymentMethods: PortalPaymentMethod[];
   /** Totals over the transactions shown, or null when there are none. */
   statement: PortalStatement | null;
+  /** The part of the balance that is on the fuel statement. */
+  onStatement?: number;
   /** Older than the agreed days to pay. */
   overdue?: number;
   /** How old the oldest unpaid part is. */
@@ -267,6 +276,8 @@ export interface CreditAccountInput {
   id: string;
   customerName?: string;
   name?: string;
+  /** Other spellings of the same customer, on statements and invoices. */
+  otherNames?: string[];
   balance?: number;
   creditLimit?: number;
   status?: string;
@@ -367,9 +378,15 @@ export function buildCustomerPortalDoc(
   const now = input.now ?? Date.now();
   const today = localDateISO(new Date(now));
   const account = input.account;
-  const balance = Number.isFinite(Number(account.balance))
+  const onAccount = Number.isFinite(Number(account.balance))
     ? Number(account.balance)
     : 0;
+  // What is owed on the fuel statement counts as well, as everywhere else in
+  // the app. Without it, a customer with only a statement saw an empty page.
+  const sheet = (input.records || []).find((r) => r.id === "fuel-statement");
+  const onStatement =
+    Number(sheet?.summary.find((s) => s.label === "Balance due")?.value) || 0;
+  const balance = Math.round((onAccount + onStatement) * 100) / 100;
   const limit = Number.isFinite(Number(account.creditLimit))
     ? Number(account.creditLimit)
     : 0;
@@ -390,8 +407,24 @@ export function buildCustomerPortalDoc(
         description: t.description ? String(t.description) : undefined,
       };
     })
+    .concat(
+      (sheet?.rows || []).map<PortalTransaction>((r) => {
+        const amount = Number(r[4]) || 0;
+        return {
+          date: recordDay(String(r[0])),
+          type: amount < 0 ? "payment" : "purchase",
+          amount: Math.abs(amount),
+          description: [r[1], r[2], Number(r[3]) > 0 ? `${r[3]} L` : ""]
+            .filter(Boolean)
+            .join(", "),
+        };
+      }),
+    )
     // Newest first, then capped: a link should not carry years of history.
-    .sort((a, b) => Date.parse(b.date || "") - Date.parse(a.date || ""))
+    .sort(
+      (a, b) =>
+        (Date.parse(b.date || "") || 0) - (Date.parse(a.date || "") || 0),
+    )
     .slice(0, PORTAL_TX_LIMIT);
 
   const station = input.station || {};
@@ -404,14 +437,17 @@ export function buildCustomerPortalDoc(
   // Match invoices against the account's REAL name. Using `accountName` here
   // would match every invoice literally billed to "Customer", which is a name
   // people do type — so the fallback stays for display only.
-  const matchName = String(account.customerName || account.name || "");
+  const matchNames = namesOf(account);
 
   // This customer's invoices, newest first. The match is by name because that
   // is the only join the invoice record offers (see `invoiceBelongsTo`).
   const invoices = (input.invoices || [])
     // A voided invoice is not owed; it used to be listed as "Unpaid".
     .filter(
-      (inv) => inv && inv.status !== "void" && invoiceBelongsTo(inv, matchName),
+      (inv) =>
+        inv &&
+        inv.status !== "void" &&
+        matchNames.some((name) => invoiceBelongsTo(inv, name)),
     )
     .map<PortalInvoice>((inv) => {
       const saved = inv as SavedInvoice;
@@ -473,9 +509,24 @@ export function buildCustomerPortalDoc(
     {
       ...account,
       // Here the balance is a figure already worked out.
-      balanceUsed: balance,
+      balanceUsed: onAccount,
     },
     (input.transactions || []) as unknown as StatementTxn[],
+    today,
+  );
+  const sheetAging = agingOf(
+    {
+      id: "sheet",
+      paymentTerms: Number(account.paymentTerms) || 30,
+      balanceUsed: onStatement,
+    },
+    (sheet?.rows || []).map((r, i) => ({
+      id: String(i),
+      accountId: "sheet",
+      type: Number(r[4]) < 0 ? "payment" : "purchase",
+      amount: Math.abs(Number(r[4]) || 0),
+      date: String(r[0]),
+    })),
     today,
   );
   return {
@@ -499,8 +550,9 @@ export function buildCustomerPortalDoc(
     invoices,
     paymentMethods,
     statement,
-    overdue: aging.overdue,
-    oldestDays: aging.oldestDays,
+    onStatement: onStatement || undefined,
+    overdue: Math.round((aging.overdue + sheetAging.overdue) * 100) / 100,
+    oldestDays: Math.max(aging.oldestDays, sheetAging.oldestDays),
     terms: Number(account.paymentTerms) || 0,
     logoUrl: station.logo || undefined,
     country: station.country || undefined,
@@ -619,6 +671,23 @@ export async function createCustomerPortalLink(opts: {
         kopokopo,
         bank: opts.bank,
       });
+      // Without one in Settings: what the reminder letters say.
+      const own = payMethods(
+        payDetails(
+          await cloudStorageService.get<Partial<PayDetails>>(
+            PAY_KEY,
+            opts.stationId,
+          ),
+          [],
+        ),
+      );
+      const has = (kinds: string[]) =>
+        paymentMethods!.some((m) => kinds.includes(m.kind));
+      const noMpesa = !has(["till", "paybill"]);
+      const noBank = !has(["bank"]);
+      paymentMethods.push(
+        ...own.filter((m) => (m.kind === "bank" ? noBank : noMpesa)),
+      );
     } catch {
       // A config read failure must not block issuing a link; the customer
       // simply gets the page without a payment section.

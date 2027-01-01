@@ -9,6 +9,12 @@ import {
   withoutMark,
 } from "@/react-app/lib/alert-prefs";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { paperLine } from "@/react-app/lib/customer-uploads";
+import {
+  openCustomerPaper,
+  useCustomerInbox,
+} from "@/react-app/hooks/useCustomerInbox";
+import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { setOpenAlerts } from "@/react-app/lib/open-alerts";
 import {
   AGREEMENTS_KEY,
@@ -54,6 +60,7 @@ import {
   TrendingDown,
   Clock,
   FileText,
+  Paperclip,
   Undo2,
   Users,
   X,
@@ -61,6 +68,7 @@ import {
 import {
   capacities,
   CLOUD_KEYS,
+  type PriceSchedule,
   type TankCalibration,
 } from "@/react-app/lib/forecourt-features";
 import { useAuth } from "@/react-app/context/AuthContext";
@@ -79,11 +87,21 @@ interface NotificationItem {
   id: string;
   type: "warning" | "danger" | "info";
   category:
-    "stock" | "credit" | "shift" | "tank" | "invoice" | "access" | "compliance";
+    | "stock"
+    | "credit"
+    | "shift"
+    | "tank"
+    | "invoice"
+    | "access"
+    | "compliance"
+    | "price"
+    | "papers";
   title: string;
   message: string;
   tabId?: string;
   subTab?: string;
+  /** A customer's paper, opened where you are. */
+  paper?: string;
   timestamp: number;
 }
 
@@ -111,7 +129,11 @@ export default function NotificationCenter() {
   const marks = allMarks?.[me];
   const { data: alertPrefs } = useCloudKV<AlertPrefs>(ALERT_KEY, stationId, {});
   const off = (alertPrefs?.off || []).join();
-  useEffect(() => setOpenAlerts(notifications), [notifications]);
+  const papers = useCustomerInbox(stationId).list;
+  const currency = resolveCurrencySymbol(
+    state.companyData?.currency,
+    currentStation?.currency,
+  );
   const loadedFor = useRef("");
 
   useEffect(() => {
@@ -233,6 +255,38 @@ export default function NotificationCenter() {
                 subTab: "reminders",
                 timestamp: dueAt(r) ?? now,
               });
+        } catch {
+          // none planned
+        }
+
+        // Planned fuel prices: missed ones, and those of the next 24 hours
+        try {
+          const plans =
+            (await cloudStorageService.get<PriceSchedule[]>(
+              CLOUD_KEYS.priceSchedules,
+              stationId,
+            )) || [];
+          for (const s of Array.isArray(plans) ? plans : []) {
+            const at = Date.parse(s.effectiveOn);
+            const missed = s.status === "missed" && now - at < 7 * 86_400_000;
+            const near =
+              s.status === "pending" && at > now && at - now < 86_400_000;
+            if (!missed && !near) continue;
+            items.push({
+              id: `price-${s.id}-${s.status}`,
+              type: missed ? "danger" : "info",
+              category: "price",
+              title: missed
+                ? `Price not changed: ${s.label}`
+                : `Price change soon: ${s.label}`,
+              message: missed
+                ? `${s.missedReason || "It was not applied"}. Open the Price Scheduler to use it now.`
+                : `${formatNumber(Number(s.price), 2)} from ${new Date(at).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`,
+              tabId: "fueltypes",
+              subTab: "scheduler",
+              timestamp: at,
+            });
+          }
         } catch {
           // none planned
         }
@@ -470,10 +524,29 @@ export default function NotificationCenter() {
   }, [open]);
 
   const [showHidden, setShowHidden] = useState(false);
-  const { shown, hidden, unread } = useMemo(
-    () => sortAlerts(notifications, marks),
-    [notifications, marks],
+  const all = useMemo(
+    () => [
+      // What a customer sent comes first: somebody waits for an answer.
+      ...(wantsAlert({ off: off.split(",") }, "papers") ? papers : [])
+        .filter((u) => u.status === "new")
+        .map<NotificationItem>((u) => ({
+          id: `paper-${u.id}`,
+          type: "warning",
+          category: "papers",
+          title: `${u.customerName} sent a paper`,
+          message: `${paperLine(u, currency)}. Look at it and decide.`,
+          paper: u.id,
+          timestamp: Date.parse(u.at),
+        })),
+      ...notifications,
+    ],
+    [notifications, papers, off, currency],
   );
+  const { shown, hidden, unread } = useMemo(
+    () => sortAlerts(all, marks),
+    [all, marks],
+  );
+  useEffect(() => setOpenAlerts(all), [all]);
   const dangerCount = unread.filter((n) => n.type === "danger").length;
   const mark = (kind: "read" | "hidden", list: NotificationItem[]) =>
     setMarks((all) => ({
@@ -482,7 +555,8 @@ export default function NotificationCenter() {
     }));
   const open1 = (n: NotificationItem) => {
     mark("read", [n]);
-    if (n.tabId)
+    if (n.paper) openCustomerPaper(n.paper);
+    else if (n.tabId)
       if (n.subTab) navigateToTab(n.tabId, { subTab: n.subTab });
       else switchToTab(n.tabId);
     setOpen(false);
@@ -502,6 +576,10 @@ export default function NotificationCenter() {
         return <FileText size={16} className="text-red-500" />;
       case "access":
         return <Users size={16} className="text-indigo-500" />;
+      case "papers":
+        return <Paperclip size={16} className="text-emerald-600" />;
+      case "price":
+        return <Clock size={16} className="text-amber-600" />;
       case "compliance":
         return <FileText size={16} className="text-amber-600" />;
     }
@@ -603,7 +681,7 @@ export default function NotificationCenter() {
             </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {loading && !notifications.length ? (
+            {loading && !all.length ? (
               <p className="p-8 text-center text-sm text-gray-600 dark:text-gray-300">
                 Looking…
               </p>

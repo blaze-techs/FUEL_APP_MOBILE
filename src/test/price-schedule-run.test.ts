@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyDueSchedules,
   getDuePriceSchedules,
+  nextRegulatorDay,
+  withCancelled,
+  withPlanned,
 } from "@/react-app/lib/price-schedule";
 import { changeFuelList, withPrice } from "@/react-app/lib/station-fuel-list";
 import { onFuelListChange } from "@/react-app/lib/fuel-interlink-bus";
@@ -104,6 +107,72 @@ describe("scheduled prices", () => {
     const rows = [{ id: "s", status: "pending" }];
     expect(Array.isArray(compressJson(rows))).toBe(true);
     expect(Array.isArray(compressJson(rows, true))).toBe(false);
+  });
+});
+
+describe("planned prices", () => {
+  const list = [
+    fuel("sup", "Super Petrol", 220, { source: "auto" }),
+    fuel("vp", "V-Power Petrol", 240),
+    fuel("x1", "House blend", 100),
+  ];
+  const at = "2027-01-05T06:00:00Z";
+  let n = 0;
+  const opts = {
+    now: new Date("2027-01-04T00:00:00Z"),
+    newId: () => `n${n++}`,
+  };
+
+  it("changes only the fuel that was chosen, also when both are petrol", () => {
+    const rows = withPlanned([], [{ fuel: list[1], price: 250 }], at, opts);
+    const r = applyDueSchedules(rows, list, NOW);
+    expect(r.list.map((f) => f.price)).toEqual([220, 250, 100]);
+  });
+
+  it("does not take two fuels without a known kind for the same one", () => {
+    const other = fuel("x2", "Farm blend", 90);
+    const one = withPlanned([], [{ fuel: list[2], price: 101 }], at, opts);
+    const two = withPlanned(one, [{ fuel: other, price: 91 }], at, opts);
+    expect(two).toHaveLength(2);
+    // The same fuel at the same time is replaced, not refused.
+    const three = withPlanned(two, [{ fuel: other, price: 92 }], at, opts);
+    expect(three.map((s) => s.price)).toEqual([101, 92]);
+  });
+
+  it("goes back after a temporary price, to the price that was charged", () => {
+    const rows = withPlanned([], [{ fuel: list[0], price: 210 }], at, {
+      ...opts,
+      until: "2027-01-06T06:00:00Z",
+    });
+    const day1 = applyDueSchedules(rows, [{ ...list[0], price: 222 }], NOW);
+    expect(day1.list[0]).toMatchObject({ price: 210, source: "scheduled" });
+    const later = new Date("2027-01-06T06:00:10Z");
+    const day2 = applyDueSchedules(day1.schedules, day1.list, later);
+    expect(day2.list[0]).toMatchObject({ price: 222, source: "auto" });
+    // A price somebody set in between stays.
+    const own = applyDueSchedules(
+      day1.schedules,
+      [{ ...day1.list[0], price: 215 }],
+      later,
+    );
+    expect(own.list[0].price).toBe(215);
+    expect(own.schedules[1].status).toBe("cancelled");
+  });
+
+  it("cancels the way back together with a temporary price", () => {
+    const rows = withPlanned([], [{ fuel: list[0], price: 210 }], at, {
+      ...opts,
+      until: "2027-01-06T06:00:00Z",
+    });
+    expect(withCancelled(rows, rows[0].id).map((s) => s.status)).toEqual([
+      "cancelled",
+      "cancelled",
+    ]);
+  });
+
+  it("knows when EPRA changes its prices next", () => {
+    expect(nextRegulatorDay(new Date(2027, 0, 14)).getDate()).toBe(15);
+    expect(nextRegulatorDay(new Date(2027, 11, 15, 1)).getMonth()).toBe(0);
   });
 });
 

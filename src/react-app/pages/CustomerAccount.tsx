@@ -39,7 +39,8 @@ import {
   type CustomerPortalDocument,
 } from "@/react-app/lib/customer-portal-service";
 import { intlPhone } from "@/react-app/lib/intl-phone";
-import { whatsappLink } from "@/react-app/lib/mini-site-service";
+import CustomerBill from "@/react-app/components/CustomerBill";
+import SendToStation from "@/react-app/components/SendToStation";
 import CustomerRecordsList from "@/react-app/components/CustomerRecordsList";
 
 type LoadState = "loading" | "missing" | "ready";
@@ -255,6 +256,13 @@ export default function CustomerAccount() {
             </p>
           )}
 
+          {(doc.onStatement || 0) > 0 &&
+            Math.abs((doc.onStatement || 0) - doc.balance) > 0.5 && (
+              <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">
+                {money(doc.currencySymbol, doc.onStatement || 0)} of it is on
+                the fuel statement.
+              </p>
+            )}
           {hasLimit ? (
             <div className="mt-4">
               <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-400">
@@ -340,9 +348,6 @@ export default function CustomerAccount() {
                 ))}
               </ul>
             )}
-            {doc.stationPhone && doc.balance > 0 && (
-              <PaidNote doc={doc} phone={doc.stationPhone} />
-            )}
             <div className="flex flex-wrap gap-2">
               {doc.stationPhone && (
                 <a
@@ -383,56 +388,22 @@ export default function CustomerAccount() {
           </section>
         )}
 
-        {/* Statement summary — totals over exactly the rows listed below, so
-            the figures and the list can never disagree. */}
-        {doc.statement && (
-          <section className="rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 p-5">
-            <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
-              <FileText className="w-4 h-4" />
-              <span className="text-sm">Statement summary</span>
-            </div>
-            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Purchases
-                </p>
-                <p className="text-sm font-semibold text-gray-900 dark:text-white tabular-nums">
-                  {money(doc.currencySymbol, doc.statement.purchases)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Payments
-                </p>
-                <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {money(doc.currencySymbol, doc.statement.payments)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Entries
-                </p>
-                <p className="text-sm font-semibold text-gray-900 dark:text-white tabular-nums">
-                  {doc.statement.count}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Net movement
-                </p>
-                <p className="text-sm font-semibold text-gray-900 dark:text-white tabular-nums">
-                  {money(doc.currencySymbol, doc.statement.net)}
-                </p>
-              </div>
-            </div>
-            {doc.statement.from && (
-              <p className="mt-3 text-xs text-gray-500 dark:text-gray-500">
-                Covering {shortDate(doc.statement.from)} –{" "}
-                {shortDate(doc.statement.to)}
-              </p>
-            )}
-          </section>
-        )}
+        <SendToStation doc={doc} />
+
+        <CustomerBill
+          records={doc.records || []}
+          party={{
+            stationName: doc.stationName || "Station",
+            stationPhone: doc.stationPhone,
+            stationEmail: doc.stationEmail,
+            country: doc.country,
+            customerName: doc.customerName,
+            currencySymbol: doc.currencySymbol,
+            asAt: doc.asAt,
+            logo: doc.logoUrl,
+            paymentMethods: doc.paymentMethods,
+          }}
+        />
 
         {(doc.records || []).length > 0 && (
           <CustomerRecordsList
@@ -519,7 +490,8 @@ export default function CustomerAccount() {
           </div>
           {doc.transactions.length === 0 ? (
             <p className="px-5 py-6 text-sm text-gray-500 dark:text-gray-400">
-              No activity recorded on this account yet.
+              The station has not written anything in this account yet. Your
+              purchases and payments show here as soon as it does.
             </p>
           ) : (
             <ul className="divide-y divide-gray-100 dark:divide-white/10">
@@ -576,64 +548,5 @@ export default function CustomerAccount() {
         </footer>
       </div>
     </div>
-  );
-}
-
-/** Tells the station about a payment, with what it needs to find it. */
-function PaidNote({
-  doc,
-  phone,
-}: {
-  doc: CustomerPortalDocument;
-  phone: string;
-}) {
-  const [amount, setAmount] = useState("");
-  const [code, setCode] = useState("");
-  const text = `Hello ${doc.stationName}, I paid ${doc.currencySymbol} ${amount} for the account of ${doc.customerName}.${code ? ` The payment code is ${code.toUpperCase()}.` : ""} Please write it in my account.`;
-  const field =
-    "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-base text-gray-900 dark:border-white/20 dark:bg-white/5 dark:text-white";
-  const ok = Number(amount) > 0;
-  return (
-    <details className="rounded-lg border border-gray-200 p-3 dark:border-white/10">
-      <summary className="min-h-8 cursor-pointer text-sm font-medium text-gray-900 dark:text-white">
-        I have paid, tell the station
-      </summary>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <label className="text-sm text-gray-800 dark:text-gray-200">
-          Amount
-          <input
-            className={field}
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))}
-          />
-        </label>
-        <label className="text-sm text-gray-800 dark:text-gray-200">
-          M-PESA or bank code
-          <input
-            className={`${field} uppercase`}
-            autoCapitalize="characters"
-            value={code}
-            onChange={(e) =>
-              setCode(e.target.value.replace(/[^\w-]/g, "").slice(0, 30))
-            }
-          />
-        </label>
-      </div>
-      <a
-        aria-disabled={!ok}
-        className={`btn btn-primary mt-3 ${ok ? "" : "pointer-events-none opacity-50"}`}
-        href={
-          ok ? whatsappLink(intlPhone(phone, doc.country), text) : undefined
-        }
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        <MessageCircle className="h-4 w-4" /> Send on WhatsApp
-      </a>
-      <p className="mt-2 text-xs text-gray-600 dark:text-gray-400">
-        Your balance changes after the station has checked the payment.
-      </p>
-    </details>
   );
 }

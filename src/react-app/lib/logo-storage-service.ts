@@ -30,7 +30,20 @@ export async function uploadStationLogo(
     upsert: false,
     contentType: file.type || "image/png",
   });
-  if (error) throw new Error(`Logo upload failed: ${error.message}`);
+  if (error) {
+    // Without the public store the picture goes where logos were before; the
+    // server shows it from there.
+    const older = await client.storage.from(LEGACY_BUCKET).upload(path, file, {
+      cacheControl: "3600",
+      contentType: file.type || "image/png",
+    });
+    if (older.error)
+      throw new Error(`The picture was not uploaded: ${error.message}`);
+    return {
+      url: client.storage.from(LEGACY_BUCKET).getPublicUrl(path).data.publicUrl,
+      path,
+    };
+  }
 
   const { data } = client.storage.from(BUCKET).getPublicUrl(path);
   if (!data?.publicUrl) {

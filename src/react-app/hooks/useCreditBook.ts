@@ -18,7 +18,7 @@ import {
   type NewEntry,
 } from "@/react-app/lib/customer-ledger";
 import type { StatementTxn } from "@/react-app/lib/credit-statement";
-import { sameCustomer } from "@/react-app/lib/customer-records";
+import { namesOf, sameCustomer } from "@/react-app/lib/customer-records";
 import {
   isDeliverySale,
   statementSheets,
@@ -29,6 +29,7 @@ import type { CreditMove } from "@/react-app/lib/fuel-sales";
 
 export interface CreditAccount extends LedgerAccount {
   customerName: string;
+  otherNames?: string[];
   phone: string;
   email?: string;
   vehicleReg: string;
@@ -169,7 +170,12 @@ export function useCustomerDebts() {
 
   return useMemo(() => {
     const list: CustomerDebt[] = [];
-    const find = (name: string) => {
+    // A statement or invoice under another spelling is the same customer.
+    const spelled = accounts.filter((a) => a.otherNames?.length);
+    const find = (written: string) => {
+      const name =
+        spelled.find((a) => namesOf(a).some((x) => sameCustomer(x, written)))
+          ?.customerName || written;
       let d = list.find((x) => sameCustomer(x.name, name));
       if (!d) {
         d = {
@@ -215,7 +221,8 @@ export function useCustomerDebts() {
       const sheetAging = agingOf(
         {
           id: "sheet",
-          paymentTerms: 30,
+          paymentTerms:
+            accounts.find((a) => a.id === d.accountId)?.paymentTerms || 30,
           balanceUsed: ledger.totals.balanceDue,
         },
         ledger.rows.map((r, i) => ({
