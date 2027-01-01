@@ -34,10 +34,16 @@ let activeStationCountry = "";
 // Fuel interlink bus — in-device pub/sub for instant price/type propagation
 import {
   emitFuelPriceChange,
+  emitFuelListChange,
+  onFuelListChange,
   onFuelPriceChange,
 } from "@/react-app/lib/fuel-interlink-bus";
 import { recordPriceChange } from "@/react-app/lib/price-history";
-import type { PriceSchedule } from "@/react-app/lib/forecourt-features";
+import {
+  changeFuelList,
+  findInFuelList,
+  withPrice,
+} from "@/react-app/lib/station-fuel-list";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { lastReadShift } from "@/react-app/lib/shift-close";
@@ -1862,69 +1868,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
     }
   }, [stationId]);
 
-  // PRICE SCHEDULER — apply due scheduled price changes APP-WIDE on login.
-  // Previously the scheduler only fired when the Fuel Type Manager tab was
-  // open (a mount effect inside PriceScheduler), so a queued price change
-  // never applied unless the owner happened to open that tab. FuelContext
-  // mounts with the app shell, so due schedules now apply on any login.
-  // Application flows through syncPriceToFuelTypes → fuel_types_config +
-  // the shared price-history trail (Rate History) records it automatically.
-  const schedulesAppliedRef = useRef<string>("");
-  useEffect(() => {
-    if (!user || !stationId) return;
-    const scopeKey = `${user.id}:${stationId}`;
-    if (schedulesAppliedRef.current === scopeKey) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const schedules =
-          (await cloudStorageService.get<PriceSchedule[]>(
-            "price_schedules",
-            stationId,
-          )) || [];
-        const now = new Date();
-        const due = schedules.filter(
-          (s) =>
-            s &&
-            s.status === "pending" &&
-            !!s.mfaVerifiedAt &&
-            Number.isFinite(s.price) &&
-            s.price > 0 &&
-            new Date(s.effectiveOn) <= now,
-        );
-        if (due.length === 0 || cancelled) {
-          schedulesAppliedRef.current = scopeKey;
-          return;
-        }
-        for (const s of due) {
-          // Declared later in this component body; effects run after render,
-          // so the binding is initialized by the time this closure executes.
-          syncPriceToFuelTypes(
-            s.label || s.fuelType,
-            s.price,
-            "Price Scheduler (authorized)",
-            "scheduled",
-          );
-        }
-        const appliedIds = new Set(due.map((d) => d.id));
-        await cloudStorageService.set(
-          "price_schedules",
-          schedules.map((s) =>
-            appliedIds.has(s.id) ? { ...s, status: "applied" as const } : s,
-          ),
-          stationId,
-        );
-      } catch {
-        /* best-effort — the tab-level check is the fallback */
-      } finally {
-        if (!cancelled) schedulesAppliedRef.current = scopeKey;
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, stationId]);
+  // Scheduled and automatic prices are applied by components/PriceAutomation.
 
   // WORLDWIDE: reconcile companyData.currency with the STATION's currency.
   // companyData.currency defaults to "KSh" (Kenya) and is persisted to the
@@ -2946,9 +2890,14 @@ export function FuelProvider({ children }: { children: ReactNode }) {
         if (val && Array.isArray(val)) applyFuelTypes(val);
       },
     );
+    // A change made on another screen of this device.
+    const unsubList = onFuelListChange((p) => {
+      if (p.stationId === stationId) applyFuelTypes(p.list);
+    });
     return () => {
       cancelled = true;
       unsub?.();
+      unsubList();
     };
   }, [stationId]);
 
@@ -2966,29 +2915,26 @@ export function FuelProvider({ children }: { children: ReactNode }) {
     ) => {
       if (typeof price !== "number" || !isFinite(price) || price <= 0) return;
       const canonical = normalizeFuelType(raw);
-      if (!canonical) return;
-      // Update the matching fuel_types_config entry (if any) and persist.
-      // `source` records WHO set this price so the regulator auto-sync never
-      // overwrites an explicit user/scheduled price (pricing stability).
-      // Every direct caller of syncPriceToFuelTypes is an explicit price-set
-      // action (PriceBoard save, DeliveryTracker input, "Set as my price"),
-      // so the default is "user" — only the Price Scheduler passes
-      // "scheduled", and the regulator passes "auto".
+      // `source` says who set this price, so that the regulator's automatic
+      // price never replaces one that a person or a schedule set.
       const effectiveSource = source ?? "user";
       const list = fuelTypesRef.current;
-      let oldPrice: number | null = null;
-      if (list.length > 0) {
-        const idx = list.findIndex(
-          (ft) => normalizeFuelType(ft.name) === canonical,
-        );
-        if (idx >= 0 && list[idx].price !== price) {
-          oldPrice = list[idx].price ?? null;
-          const next = list.slice();
-          next[idx] = { ...next[idx], price, source: effectiveSource };
-          fuelTypesRef.current = next;
-          cloudStorageService
-            .set("fuel_types_config", next, stationIdRef.current)
-            .catch(() => {});
+      const oldPrice = findInFuelList(list, raw)?.price ?? null;
+      const station = stationIdRef.current;
+      const change = (l: CustomFuelType[]) =>
+        withPrice(l, raw, price, effectiveSource);
+      const next = change(list);
+      if (next !== list) {
+        fuelTypesRef.current = next;
+        if (station) {
+          emitFuelListChange({
+            stationId: station,
+            list: next,
+            source: "FuelContext",
+          });
+          changeFuelList(station, change, "FuelContext").catch((e) =>
+            console.warn("[FuelContext] price not saved yet:", e),
+          );
         }
       }
       // Record the change in the shared price-history trail so Rate History
@@ -3045,46 +2991,19 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       }
 
       const list = fuelTypesRef.current;
-      if (list.length > 0) {
-        const idx = list.findIndex(
-          (ft) => normalizeFuelType(ft.name) === canonical,
+      const existing = findInFuelList(list, p.fuelType);
+      if (existing && existing.price !== p.price) {
+        // The Price Board sends all its prices whenever one of them changes.
+        // A real edit there is saved through syncPriceToFuelTypes, so a
+        // different price arriving this way is an old one.
+        if (p.source?.includes("PriceBoard.persist")) return;
+        const source = p.source?.includes("Scheduler") ? "scheduled" : "user";
+        const change = (l: CustomFuelType[]) =>
+          withPrice(l, p.fuelType, p.price, source);
+        fuelTypesRef.current = change(list);
+        changeFuelList(stationIdRef.current, change, "FuelContext").catch((e) =>
+          console.warn("[FuelContext] price not saved yet:", e),
         );
-        if (idx >= 0 && list[idx].price !== p.price) {
-          const existing = list[idx];
-          const isProtected =
-            existing.source === "user" || existing.source === "scheduled";
-          // EPRA-ECHO GUARD: PriceBoard.persist re-emits ALL its entries
-          // whenever its own prices change — including a national price the
-          // regulator auto-sync just wrote into an "auto" entry. That echo
-          // must NEVER overwrite a user-set or scheduler-applied price in
-          // fuel_types_config. A genuine PriceBoard user edit already
-          // propagated via syncPriceToFuelTypes (same value), so any
-          // "PriceBoard.persist" event carrying a DIFFERENT price for a
-          // protected entry is by definition a regulator echo → skip it.
-          if (
-            isProtected &&
-            typeof p.source === "string" &&
-            p.source.includes("PriceBoard.persist")
-          ) {
-            return;
-          }
-          const next = list.slice();
-          // A price propagated from another component (FuelTypesManager user
-          // edit, "Set as my price", Price Scheduler apply) is an explicit
-          // choice — mark it so the regulator auto-sync never overwrites it.
-          // Prefer the caller's declared source; default to "scheduled".
-          const incomingSource =
-            p.source && p.source.includes("Scheduler") ? "scheduled" : "user";
-          next[idx] = {
-            ...next[idx],
-            price: p.price,
-            source: next[idx].source === "user" ? "user" : incomingSource,
-          };
-          fuelTypesRef.current = next;
-          cloudStorageService
-            .set("fuel_types_config", next, stationIdRef.current)
-            .catch(() => {});
-        }
       }
       if (canonical === "petrol" || canonical === "diesel") {
         dispatch({
@@ -3159,25 +3078,15 @@ export function FuelProvider({ children }: { children: ReactNode }) {
     ) => {
       if (price <= 0) return;
       const list = fuelTypesRef.current;
-      if (list.length > 0) {
-        const idx = list.findIndex(
-          (ft) => normalizeFuelType(ft.name) === canonical,
+      const existing = findInFuelList(list, label);
+      if (existing && existing.price !== price && stationIdRef.current) {
+        // A price typed on a screen that still uses the older price fields.
+        const change = (l: CustomFuelType[]) =>
+          withPrice(l, label, price, "user");
+        fuelTypesRef.current = change(list);
+        changeFuelList(stationIdRef.current, change, "FuelContext").catch((e) =>
+          console.warn("[FuelContext] price not saved yet:", e),
         );
-        if (idx >= 0 && list[idx].price !== price) {
-          const next = list.slice();
-          // A price written via the legacy scalar path (DeliveryTracker /
-          // SetupWizard / SET_PRICES) is an explicit price-set action — mark
-          // it so the regulator auto-sync never overwrites it.
-          next[idx] = {
-            ...next[idx],
-            price,
-            source: "user" as const,
-          };
-          fuelTypesRef.current = next;
-          cloudStorageService
-            .set("fuel_types_config", next, stationIdRef.current)
-            .catch(() => {});
-        }
       }
       emitFuelPriceChange({
         fuelType: label,

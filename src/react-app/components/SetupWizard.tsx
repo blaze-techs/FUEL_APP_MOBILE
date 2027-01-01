@@ -21,11 +21,7 @@ import {
 } from "lucide-react";
 import { useFuel } from "../context/FuelContext";
 import { useStations } from "../context/StationContext";
-import {
-  getFuelPrices,
-  getDisplayPrices,
-  FuelPrices,
-} from "../services/FuelPriceService";
+import { getFuelPrices, FuelPrices } from "../services/FuelPriceService";
 import { getCountryFromLocation } from "../lib/world-country-utils";
 import { getCurrencySymbol as getCurrencySymbolForCode } from "../lib/currency";
 import {
@@ -128,7 +124,6 @@ export default function SetupWizard({
 
   // Get default prices - try to auto-detect on mount
   const getDefaultPrices = () => {
-    const displayPrices = getDisplayPrices();
     // Pre-select the browser-detected country so the wizard is world-wide
     // from the first render (no Kenya assumption). resolveCountryFromBrowser
     // maps 250+ timezones, falling back to a neutral "US" default rather
@@ -149,8 +144,8 @@ export default function SetupWizard({
       agoTankOpening: 0,
       pmsCount: 2,
       agoCount: 2,
-      pmsPrice: displayPrices.pmsPrice || countryPrice.price,
-      agoPrice: displayPrices.agoPrice || dieselPrice.price,
+      pmsPrice: countryPrice.price,
+      agoPrice: dieselPrice.price,
       kraPin: "",
       vatRegNo: "",
       physicalAddress: "Auto-detected location",
@@ -252,7 +247,12 @@ export default function SetupWizard({
       id: `ef-${type}-${Date.now()}`,
       type,
       count: 1,
-      price: getCountryPrice(data.countryCode || "US", type as any)?.price || 0,
+      // Only kerosene has an official price; the owner fills in the others.
+      price:
+        type === "kerosene"
+          ? autoDetectedPrices?.kerosenePrice ||
+            getCountryPrice(data.countryCode || "US", type).price
+          : 0,
     };
     setData((prev) => ({ ...prev, extraFuels: [...prev.extraFuels, ef] }));
   };
@@ -1192,7 +1192,9 @@ function PricingStep({
                 </>
               ) : priceDetectionError ? (
                 <p className="text-sm font-medium text-amber-700 dark:text-amber-300">
-                  Using default prices
+                  {
+                    "Prices for your town were not found. Please check them below."
+                  }
                 </p>
               ) : (
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">

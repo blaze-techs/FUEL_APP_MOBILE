@@ -14,6 +14,7 @@ import { usePermissions } from "@/react-app/context/PermissionContext";
 import { useTheme } from "@/react-app/context/ThemeContext";
 import { useZoom } from "@/react-app/context/ZoomContext";
 import { useTenant } from "@/react-app/context/TenantContext";
+import { PriceAutomation } from "@/react-app/components/PriceAutomation";
 import { LocationProvider } from "@/react-app/context/LocationContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useTutorial } from "@/react-app/context/TutorialContext";
@@ -1072,6 +1073,7 @@ export default function Home() {
       stationCurrency={currentStation?.currency}
       companyCurrency={state?.companyData?.currency}
     >
+      <PriceAutomation />
       <HomeContent />
     </LocationProvider>
   );

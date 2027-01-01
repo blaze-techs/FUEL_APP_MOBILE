@@ -216,6 +216,69 @@ RULES
 12. An arrow "=>" or an equals sign before a number is not part of it. "Ksh" behind a number is not part of it.
 13. date as YYYY-MM-DD and shift as Day or Night, only when written on the page.
 Return JSON only.`;
+const measure = {
+  type: "object",
+  nullable: true,
+  properties: { value: nullableNumber, unit: nullableText },
+  required: ["value", "unit"],
+};
+const QUALITY_SCHEMA = {
+  type: "object",
+  properties: {
+    samples: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          date: nullableText,
+          fuel: nullableText,
+          batch: nullableText,
+          supplier: nullableText,
+          tested_by: nullableText,
+          density: measure,
+          temperature: measure,
+          water: measure,
+          sulphur: measure,
+          flash_point: measure,
+          colour: nullableText,
+          appearance: nullableText,
+          verdict: nullableText,
+          uncertain: { type: "array", items: { type: "string" } },
+        },
+        required: [
+          "date",
+          "fuel",
+          "batch",
+          "supplier",
+          "tested_by",
+          "density",
+          "temperature",
+          "water",
+          "sulphur",
+          "flash_point",
+          "colour",
+          "appearance",
+          "verdict",
+          "uncertain",
+        ],
+      },
+    },
+  },
+  required: ["samples"],
+};
+const QUALITY_PROMPT = `Read this fuel quality document: a laboratory certificate, a certificate of quality, a depot loading or delivery paper, or a handwritten test note. Copy what is written. Never calculate, convert or guess.
+
+RULES
+1. One entry in "samples" for each fuel sample or tank that has its own results. Most papers have one.
+2. Certificates print the allowed limit beside the result ("min 720", "max 50", "720 - 775", "55 min"). Give only the measured RESULT, never the limit and never the test method number (ASTM D4052, ISO 3675).
+3. Give every value with its unit exactly as printed: kg/m3, g/cm3, kg/L, ppm, mg/kg, % m/m, % v/v, C, F. Null when there is no unit.
+4. density: the density at 15 C when it is printed, otherwise the density at 20 C or the observed one. temperature: the sample or observed temperature, not the 15 C or 20 C reference.
+5. water is the water content. sulphur is the total sulphur content. Results such as "<10" are 10, "Nil" and "Trace" are null.
+6. batch: the batch, tank, sample or certificate number, in that order. supplier: the company that supplied the fuel. tested_by: the laboratory or the person who signed the test.
+7. date: the date of the test or sampling, else the issue date, as YYYY-MM-DD. Kenyan papers write the day first.
+8. appearance: the words used, such as "Clear and bright" or "Hazy". verdict: "pass" when the paper says the sample passes, meets or conforms, "fail" when it says it does not, otherwise null.
+9. Anything that is not on the paper is null. If a digit is doubtful, give your best reading and add that field's name to "uncertain".
+Return JSON only.`;
 const MPESA_SCHEMA = {
   type: "object",
   properties: {
@@ -315,6 +378,8 @@ function promptFor(task: string, context?: Record<string, unknown>) {
   if (task === "shift_notebook")
     // No context on purpose: told the earlier readings, a model copies them.
     return { schema: NOTEBOOK_SCHEMA, text: NOTEBOOK_PROMPT };
+  if (task === "fuel_quality")
+    return { schema: QUALITY_SCHEMA, text: QUALITY_PROMPT };
   const ctx = context ? JSON.stringify(context).slice(0, 30000) : "{}";
   if (task === "generic_document")
     return {
@@ -462,6 +527,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       "fuel_sales",
       "mpesa_statement",
       "shift_notebook",
+      "fuel_quality",
     ].includes(task)
   )
     return json(

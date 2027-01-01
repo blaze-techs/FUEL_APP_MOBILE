@@ -16,6 +16,7 @@
  */
 
 import type { CanonicalFuelType } from "@/react-app/config/pricing";
+import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
 
 export interface FuelPriceChangePayload {
   /** Raw fuel name as edited (e.g. "Super Petrol", "Diesel", "PMS"). */
@@ -58,6 +59,31 @@ export function emitFuelPriceChange(payload: FuelPriceChangePayload): void {
 export function onFuelPriceChange(listener: PriceListener): () => void {
   priceListeners.add(listener);
   return () => priceListeners.delete(listener);
+}
+
+/** The station's complete fuel list after a change. */
+export interface FuelListChangePayload {
+  stationId: string;
+  list: CustomFuelType[];
+  source?: string;
+}
+type ListListener = (payload: FuelListChangePayload) => void;
+const listListeners = new Set<ListListener>();
+
+/** Give every open screen the new fuel list, without reading it again. */
+export function emitFuelListChange(payload: FuelListChangePayload): void {
+  for (const fn of Array.from(listListeners)) {
+    try {
+      fn(payload);
+    } catch {
+      /* listener errors must not break the bus */
+    }
+  }
+}
+
+export function onFuelListChange(listener: ListListener): () => void {
+  listListeners.add(listener);
+  return () => listListeners.delete(listener);
 }
 
 /** Broadcast a fuel-type list change (add/edit/delete/activate) to subscribers. */

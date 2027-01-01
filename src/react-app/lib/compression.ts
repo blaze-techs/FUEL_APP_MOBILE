@@ -134,7 +134,7 @@ export function decompressAny<T = unknown>(raw: unknown): T | null {
  * expand it. If the value is already a compression envelope (either format),
  * it is first unwrapped so rows never accumulate nested layers.
  */
-export function compressJson<T>(value: T): unknown {
+export function compressJson<T>(value: T, always = false): unknown {
   try {
     if (isCompressedPayload(value) || isLegacyEnvelope(value)) {
       const plain = decompressAny<T>(value);
@@ -143,11 +143,11 @@ export function compressJson<T>(value: T): unknown {
     }
     const json = JSON.stringify(value);
     const bytes = utf8ToBytes(json);
-    if (bytes.length < MIN_COMPRESS_BYTES) return value;
+    if (!always && bytes.length < MIN_COMPRESS_BYTES) return value;
 
     const compressed = pako.gzip(bytes, { level: GZIP_LEVEL });
     const ratio = compressed.length / bytes.length;
-    if (ratio > MIN_RATIO) return value; // no meaningful gain
+    if (!always && ratio > MIN_RATIO) return value; // no meaningful gain
 
     const payload: CompressedPayload = {
       [COMPRESSED_MARKER]: true,

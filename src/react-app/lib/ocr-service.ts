@@ -483,6 +483,39 @@ export async function extractPdfText(
   pdf.destroy?.();
   return text;
 }
+/** The text of a PDF with one line per printed line, so tables stay readable. */
+export async function extractPdfLines(
+  file: File | Blob,
+  maxPages = 4,
+): Promise<string> {
+  const pdf = await loadPdfDocument(new Uint8Array(await file.arrayBuffer()));
+  const lines: string[] = [];
+  for (let p = 1; p <= Math.min(pdf.numPages, maxPages); p++) {
+    const page = await pdf.getPage(p);
+    const rows = new Map<number, Array<{ x: number; str: string }>>();
+    const { items } = await page.getTextContent();
+    for (const it of items as Array<{ str?: string; transform: number[] }>) {
+      if (!it.str?.trim()) continue;
+      const y = it.transform[5];
+      const row = [...rows.keys()].find((k) => Math.abs(k - y) < 4) ?? y;
+      rows.set(row, [
+        ...(rows.get(row) ?? []),
+        { x: it.transform[4], str: it.str },
+      ]);
+    }
+    for (const [, cells] of [...rows].sort((a, b) => b[0] - a[0]))
+      lines.push(
+        cells
+          .sort((a, b) => a.x - b.x)
+          .map((i) => i.str)
+          .join(" "),
+      );
+    page.cleanup?.();
+  }
+  pdf.cleanup?.();
+  pdf.destroy?.();
+  return lines.join("\n");
+}
 export interface SmartPdfTextResult {
   text: string;
   method: "pdf-text" | "ocr" | "none";

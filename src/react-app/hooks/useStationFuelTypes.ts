@@ -17,10 +17,12 @@ import {
   type CanonicalFuelType,
 } from "@/react-app/config/pricing";
 import {
+  onFuelListChange,
   onFuelPriceChange,
   onFuelTypeChange,
 } from "@/react-app/lib/fuel-interlink-bus";
 import { resolveMarketCountry } from "@/react-app/lib/station-market";
+import { findInFuelList, isFuelNamed } from "@/react-app/lib/station-fuel-list";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
 
 const CLOUD_KEY = "fuel_types_config";
@@ -157,23 +159,25 @@ export function useStationFuelTypes(
     const unsubBus = onFuelPriceChange((p) => {
       const list = fuelTypesRef.current;
       if (!list.length) return;
-      const canonical = p.canonical ?? normalizeFuelType(p.fuelType);
       if (
-        !canonical ||
         typeof p.price !== "number" ||
         !Number.isFinite(p.price) ||
         !isUsableStationPrice(p.fuelType, p.price, stationId)
       ) {
         return;
       }
-      const idx = list.findIndex(
-        (ft) => normalizeFuelType(ft.name) === canonical,
+      if (findInFuelList(list, p.fuelType)?.price === p.price) return;
+      setFuelTypes(
+        list.map((ft) =>
+          isFuelNamed(ft, p.fuelType) ? { ...ft, price: p.price } : ft,
+        ),
       );
-      if (idx >= 0 && list[idx].price !== p.price) {
-        const next = list.slice();
-        next[idx] = { ...next[idx], price: p.price };
-        setFuelTypes(next);
-      }
+    });
+
+    // The whole list after a change on another screen: fuels added, renamed,
+    // switched off or deleted as well as prices.
+    const unsubList = onFuelListChange((p) => {
+      if (p.stationId === stationId) setFuelTypes(p.list);
     });
 
     const unsubTypeBus = onFuelTypeChange(() => {
@@ -183,16 +187,13 @@ export function useStationFuelTypes(
     return () => {
       unsub?.();
       unsubBus();
+      unsubList();
       unsubTypeBus();
     };
   }, [stationId, load]);
 
   const findFuelType = useCallback(
-    (raw: string): CustomFuelType | undefined => {
-      const canonical = normalizeFuelType(raw);
-      if (!canonical) return undefined;
-      return fuelTypes.find((ft) => normalizeFuelType(ft.name) === canonical);
-    },
+    (raw: string): CustomFuelType | undefined => findInFuelList(fuelTypes, raw),
     [fuelTypes],
   );
 

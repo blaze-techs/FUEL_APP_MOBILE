@@ -4,7 +4,7 @@ import { useStations } from "@/react-app/context/StationContext";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { getCurrencySymbol } from "../lib/currency";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
-import { getFuelLabel } from "@/react-app/config/pricing";
+import { getFuelLabel, isSameFuelType } from "@/react-app/config/pricing";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import {
   Truck,
@@ -161,6 +161,10 @@ const SUPPLIER_TABS = [
   { id: "purchases", label: "Shop Orders", icon: ShoppingCart },
 ];
 
+/** A supplier saved with "Petrol" supplies the fuel now called "Super Petrol". */
+const suppliesFuel = (fuels: string[] | undefined, fuel: string) =>
+  (fuels || []).some((f) => isSameFuelType(f, fuel));
+
 export default function SupplierManagement() {
   const { currentStation } = useStations();
   const stationId = currentStation?.id || "default";
@@ -183,9 +187,10 @@ export default function SupplierManagement() {
     const fromConfig = fuelTypeApi.activeFuelTypes.map((ft) =>
       getFuelLabel(ft.name),
     );
-    // Merge with legacy fallbacks so a station with no fuel_types_config still
-    // has options; dedupe case-insensitively.
-    const legacy = ["Petrol", "Diesel", "Premium", "Kerosene", "LPG"];
+    // The station's own fuels. General names only until it has set some up.
+    const legacy = fromConfig.length
+      ? []
+      : ["Super Petrol", "Diesel", "Kerosene", "LPG"];
     const seen = new Set<string>();
     const merged: string[] = [];
     for (const f of [...fromConfig, ...legacy]) {
@@ -1059,12 +1064,14 @@ export default function SupplierManagement() {
                         onClick={() =>
                           setFormData({
                             ...formData,
-                            fuelTypes: formData.fuelTypes?.includes(ft)
-                              ? formData.fuelTypes.filter((f) => f !== ft)
+                            fuelTypes: suppliesFuel(formData.fuelTypes, ft)
+                              ? (formData.fuelTypes || []).filter(
+                                  (f) => !isSameFuelType(f, ft),
+                                )
                               : [...(formData.fuelTypes || []), ft],
                           })
                         }
-                        className={`px-3 py-1 rounded-lg text-xs border transition-all ${formData.fuelTypes?.includes(ft) ? "bg-amber-500 text-gray-900 dark:text-white border-amber-500" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-600"}`}
+                        className={`px-3 py-1 rounded-lg text-xs border transition-all ${suppliesFuel(formData.fuelTypes, ft) ? "bg-amber-500 text-gray-900 dark:text-white border-amber-500" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-600"}`}
                       >
                         {ft}
                       </button>

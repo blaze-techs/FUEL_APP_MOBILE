@@ -17455,3 +17455,30 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 
 - The print queue only prints what was queued in this visit. Leftovers go to the print history as failed (`setAsideOldJobs`). Never print at start-up or when the network returns.
 - Browser printing (`lib/unified-print.ts`) puts the document in a shadow root, so the app's theme and the `body * { visibility: hidden }` print rule in `index.css` do not reach the paper. For on-screen elements use `printElement`, which copies the layout without colours.
+
+## 2027-01-01: Fuel Type Manager, EPRA prices by town, fuel certificates
+
+- **EPRA prices live in one table**, `config/epra-prices.ts` (229 towns, with the
+  cycle's dates). `pricing.ts`, the server (`_lib/epra-live.ts`) and Auto mode all
+  read it. **Each month, on the 15th:** replace `EPRA_CYCLE` and the table from
+  https://www.epra.go.ke/pump-prices. Until then the server tries EPRA's page and a
+  dated copy; an old cycle is never used as a current price.
+- **Never use a national average for a Kenyan town.** The order is town name,
+  nearest EPRA town on the map (40 km), then the county's main town.
+- **Scheduled and Auto prices are applied by `components/PriceAutomation.tsx`**, on
+  any screen, not by the database job: saved rows are compressed and the job can
+  only read plain ones. `price_schedules` is always compressed so that the job
+  cannot mark a change "applied" without changing the price. A change more than a
+  day late becomes `missed` and waits for the owner.
+- **Change a station's fuel list only through `lib/station-fuel-list.ts`**
+  (`changeFuelList`) or Fuel Types itself. It starts from the newest saved list and
+  sends the result to every open screen with `emitFuelListChange`.
+- Biodiesel, ethanol blends, aviation fuel and fuel oil have no canonical type.
+  They used to count as diesel or petrol and overwrote those prices.
+- `compressAllExistingData` writes only when the row's version is unchanged.
+  Before, it undid edits made about 8 seconds after the first sign-in on a device.
+- `cloudStorageService.catchUp()` re-reads the rows on screen when the app wakes up
+  or is online again, because live updates sent in between are lost.
+- Fuel Quality reads certificates with the `fuel_quality` task of
+  `/api/gemini-ocr`, and with `parseCertificateText` when no AI service answers.
+  Limits are in `lib/fuel-quality.ts`; petrol has no flash point limit.

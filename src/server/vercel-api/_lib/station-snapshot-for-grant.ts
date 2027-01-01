@@ -695,8 +695,14 @@ export async function buildStationSnapshotForGrant(
     .map((q) => ({
       fuel: str(q.fuelType, q.fuel),
       testType: str(q.testType, q.test, q.type) || "Quality Test",
-      result: str(q.result, q.reading),
-      status: q.passed ? "Pass" : str(q.status) || "Pending",
+      result:
+        str(q.result, q.reading) ||
+        (Number(q.density) > 0 ? `Density ${q.density} kg/m³` : ""),
+      status: q.passed
+        ? "Pass"
+        : q.passed === false
+          ? "Fail"
+          : str(q.status) || "Pending",
       date: str(q.date, q.createdAt),
     }));
 

@@ -4,9 +4,9 @@ import { isValidFutureSchedule } from "@/react-app/lib/price-schedule";
  * PriceScheduler.tsx — scheduled price changes + margin guard
  * (Shell / Livetrac price-calendar concept). Lives as a sub-tab inside
  * Fuel Type Manager's Fuel context.
- *   - Queue a future price per fuel; execution is performed by the
- *     database scheduler, not by an open browser tab. Dashboard/POS/Reports
- *     converge from the cloud projection after the canonical price change.
+ *   - Queue a future price per fuel. components/PriceAutomation applies it on
+ *     any device where FuelPro is open, or as soon as it is next opened.
+ *   - Auto mode uses EPRA's price for the station's own town.
  *   - Margin guard shows price − cost margins and flags thin margins.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -35,19 +35,54 @@ import {
   LOW_MARGIN_PCT,
   downloadCsv,
 } from "@/react-app/lib/forecourt-features";
+import { useStationRegulator } from "@/react-app/hooks/useStationRegulator";
+import { EPRA_TOWNS } from "@/react-app/config/epra-prices";
+import { recordPriceChange } from "@/react-app/lib/price-history";
+import {
+  regulatorRows,
+  withRegulatorPrices,
+  type RegulatorRow,
+} from "@/react-app/lib/regulator-price";
+import { changeFuelList, withPrice } from "@/react-app/lib/station-fuel-list";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import {
   getPricingMode,
   getPricingModeSync,
   setPricingMode,
-  pricingModeDescription,
   PRICING_MODES,
   type PricingMode,
 } from "@/react-app/lib/pricing-mode";
 
+const EPRA_TOWN_NAMES = EPRA_TOWNS.map((t) => t.town).sort((a, b) =>
+  a.localeCompare(b),
+);
+
+/** Tomorrow 06:00, in the form a date-and-time field needs. */
+function tomorrowMorning(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T06:00`;
+}
+
+/** A saved time in this device's own time, not in UTC. */
+const localTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+const STATUS_TEXT: Record<PriceSchedule["status"], string> = {
+  pending: "waiting",
+  applied: "applied",
+  cancelled: "cancelled",
+  unverified: "old record",
+  missed: "not applied",
+};
+
 export default function PriceScheduler() {
-  const { state } = useFuel();
+  const { state, syncPriceToFuelTypes } = useFuel();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
   const fuelTypeApi = useStationFuelTypes(stationId, false);
@@ -109,36 +144,109 @@ export default function PriceScheduler() {
     };
   }, [stationId]);
 
-  const changePricingMode = async (mode: PricingMode) => {
-    if (mode === pricingMode) return;
+  const regulator = useStationRegulator();
+  const { official } = regulator;
+  const rows = official
+    ? regulatorRows(fuelTypeApi.fuelTypes, official.prices)
+    : [];
+  const money = (n: number) => `${currencySymbol} ${n.toFixed(2)}`;
 
-    const prompt =
-      mode === "auto"
-        ? "Switch Pricing Mode to Auto?\n\nRegulator auto-sync may update prices that are not manually or scheduled protected."
-        : "Switch Pricing Mode to Manual?\n\nRegulator auto-sync will stop changing station prices.";
-    if (!window.confirm(prompt)) return;
+  /** Put fuels on EPRA's price, from now on, and keep the town they follow. */
+  const followRegulator = async (ids: string[]) => {
+    if (!stationId || !official) return;
+    const changed = rows.filter(
+      (row) => ids.includes(row.id) && row.price !== row.official,
+    );
+    await changeFuelList(stationId, (list) =>
+      withRegulatorPrices(list, official.prices, ids),
+    );
+    if (regulator.chosen !== official.town) regulator.chooseTown(official.town);
+    for (const row of changed)
+      void recordPriceChange({
+        fuelType: row.name,
+        oldPrice: row.price,
+        newPrice: row.official,
+        changedBy: `EPRA, ${official.town}`,
+        stationId,
+      });
+  };
+
+  const changePricingMode = async (mode: PricingMode) => {
+    if (mode === pricingMode || !stationId) return;
+    if (mode === "auto") {
+      if (!regulator.isKenya) {
+        window.alert(
+          "Automatic prices use Kenya's official EPRA prices. Your station is in another country, so please keep setting your own prices.",
+        );
+        return;
+      }
+      if (!official) {
+        window.alert(
+          regulator.match
+            ? `EPRA's current prices for ${regulator.match.town} could not be loaded. Nothing was changed. Please try again later.`
+            : "Choose your town in the EPRA list below first. Prices are different in every town.",
+        );
+        return;
+      }
+      const lines = rows.map((row) =>
+        row.price === row.official
+          ? `${row.name}: stays ${money(row.price)}`
+          : `${row.name}: ${money(row.price)} becomes ${money(row.official)}`,
+      );
+      if (
+        !window.confirm(
+          `Use EPRA's prices for ${official.town}?\n\n${lines.join("\n") || "None of your fuels has an EPRA price."}\n\nThey will also change by themselves when EPRA announces new prices.`,
+        )
+      )
+        return;
+    } else if (
+      !window.confirm(
+        "Switch to Manual?\n\nYour prices stay as they are now and will no longer follow EPRA.",
+      )
+    )
+      return;
 
     const previous = pricingMode;
     const request = ++pricingModeRequestRef.current;
     _setPricingMode(mode);
     try {
       await setPricingMode(mode, stationId);
-      if (request === pricingModeRequestRef.current) _setPricingMode(mode);
+      if (mode === "auto") await followRegulator(rows.map((row) => row.id));
     } catch (error) {
       if (request === pricingModeRequestRef.current) _setPricingMode(previous);
-      const message =
-        error instanceof Error
-          ? error.message
-          : "The pricing mode could not be saved.";
+      if (mode === "auto")
+        await setPricingMode(previous, stationId).catch(() => {});
       window.alert(
-        `Pricing mode was not saved. The previous mode remains active.\n\n${message}`,
+        `This could not be saved, so the previous mode is still on.\n\n${error instanceof Error ? error.message : ""}`,
       );
     }
   };
 
-  // The database is the sole executor for scheduled prices. This refresh is
-  // UI-only: it lets an already-open screen see the result of the autonomous
-  // worker without making the browser responsible for applying it.
+  const takeOfficialPrice = async (row: RegulatorRow) => {
+    if (
+      !official ||
+      !window.confirm(
+        `Change ${row.name} from ${money(row.price)} to EPRA's price for ${official.town}, ${money(row.official)}?`,
+      )
+    )
+      return;
+    try {
+      if (pricingMode === "auto") await followRegulator([row.id]);
+      else
+        syncPriceToFuelTypes(
+          row.name,
+          row.official,
+          `EPRA, ${official.town}`,
+          "user",
+        );
+    } catch (error) {
+      window.alert(
+        `The price was not changed.\n\n${error instanceof Error ? error.message : ""}`,
+      );
+    }
+  };
+
+  // Show what another device queued, applied or cancelled.
   useEffect(() => {
     const id = window.setInterval(() => {
       void reloadSchedules();
@@ -174,19 +282,10 @@ export default function PriceScheduler() {
     }
   }, [schedules, schedulesLoading, stationId, setLocalSchedules]);
 
-  // Scheduled price execution intentionally does not live in React.
-  // Supabase Cron applies due schedules every minute even when every browser
-  // session is closed, logged out, or on another device/tab.
   const [fuel, setFuel] = useState("");
   const [price, setPrice] = useState("");
   // Default to tomorrow 06:00 so Queue always has a valid datetime-local value.
-  const [date, setDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    d.setHours(6, 0, 0, 0);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  });
+  const [date, setDate] = useState(tomorrowMorning);
 
   const fuelOptions = useMemo(() => {
     const fts = fuelTypeApi.fuelTypes ?? [];
@@ -338,7 +437,7 @@ export default function PriceScheduler() {
         );
       }
       setPrice("");
-      setDate("");
+      setDate(tomorrowMorning());
     } catch (error) {
       console.error("[PriceScheduler] failed to persist schedule", error);
       const message =
@@ -382,6 +481,44 @@ export default function PriceScheduler() {
     }
   };
 
+  /** A change that came due while nobody had FuelPro open. */
+  const applyNow = async (s: PriceSchedule) => {
+    if (
+      !stationId ||
+      !window.confirm(`Change ${s.label} to ${money(s.price)} now?`)
+    )
+      return;
+    try {
+      const fuelEntry = fuelTypeApi.findFuelType(s.fuelType || s.label);
+      if (!fuelEntry) throw new Error("This fuel is no longer in your list.");
+      await changeFuelList(stationId, (list) =>
+        withPrice(list, s.fuelType || s.label, s.price, "user"),
+      );
+      void recordPriceChange({
+        fuelType: fuelEntry.name,
+        oldPrice: fuelEntry.price,
+        newPrice: s.price,
+        changedBy: "Price Scheduler",
+        stationId,
+      });
+      await persistScheduleMutation((current) =>
+        current.map((row) =>
+          row.id === s.id
+            ? {
+                ...row,
+                status: "applied" as const,
+                appliedAt: new Date().toISOString(),
+              }
+            : row,
+        ),
+      );
+    } catch (error) {
+      window.alert(
+        `The price was not changed.\n\n${error instanceof Error ? error.message : ""}`,
+      );
+    }
+  };
+
   const pending = schedules.filter((s) => s.status === "pending");
   const history = schedules.filter((s) => s.status !== "pending");
   const appliedCount = schedules.filter(
@@ -390,6 +527,7 @@ export default function PriceScheduler() {
   const cancelledCount = schedules.filter(
     (s) => s.status === "cancelled" && !!s.cancelledAt,
   ).length;
+  const missedCount = schedules.filter((s) => s.status === "missed").length;
   const unverifiedCount = schedules.filter(
     (s) => s.status === "unverified",
   ).length;
@@ -400,14 +538,14 @@ export default function PriceScheduler() {
       ...schedules.map((s) => [
         s.label,
         s.price.toFixed(3),
-        s.effectiveOn.slice(0, 10),
-        s.status,
+        localTime(s.effectiveOn),
+        STATUS_TEXT[s.status],
       ]),
     ]);
 
   const marginRows = useMemo(
     () =>
-      (fuelTypeApi.fuelTypes ?? []).map((f) => {
+      fuelTypeApi.activeFuelTypes.map((f) => {
         const hasPrice = typeof f.price === "number" && f.price > 0;
         const hasCost = typeof f.costPrice === "number" && f.costPrice > 0;
         const m = marginInfo(
@@ -425,6 +563,16 @@ export default function PriceScheduler() {
       }),
     [fuelTypeApi],
   );
+
+  const townNote = !regulator.match
+    ? "EPRA sets a different price for every town."
+    : regulator.match.from === "chosen"
+      ? "You chose this town."
+      : regulator.match.from === "address"
+        ? regulator.match.via === "county"
+          ? "Main town of the county in your station address. Change it if a closer town is listed."
+          : "From your station address."
+        : `From this device's location${regulator.match.km ? `, about ${regulator.match.km} km away` : ""}. Please check it.`;
 
   const thin = marginRows.filter(
     (r) => r.hasPrice && r.hasCost && r.marginPct < LOW_MARGIN_PCT,
@@ -471,9 +619,95 @@ export default function PriceScheduler() {
         </div>
         <p className="mt-3 text-xs text-gray-500 flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-green-600" />
-          {pricingModeDescription(pricingMode)} Scheduled changes always apply —
-          the mode only controls regulator auto-sync.
+          Scheduled changes are applied in both modes.
         </p>
+
+        {regulator.isKenya && (
+          <div className="mt-4 border-t border-gray-200 dark:border-gray-700 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="epra-town"
+                className="text-sm font-medium text-gray-800 dark:text-gray-200"
+              >
+                EPRA price for
+              </label>
+              <select
+                id="epra-town"
+                value={regulator.match?.town ?? ""}
+                onChange={(e) => {
+                  if (
+                    pricingMode === "manual" ||
+                    window.confirm(
+                      `Use ${e.target.value}'s EPRA prices? Your automatic prices will change to them now.`,
+                    )
+                  )
+                    regulator.chooseTown(e.target.value);
+                }}
+                className="h-10 px-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm"
+              >
+                <option value="" disabled>
+                  Choose your town
+                </option>
+                {EPRA_TOWN_NAMES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-gray-500">{townNote}</span>
+            </div>
+            {official ? (
+              <>
+                <div className="mt-2 divide-y divide-gray-100 dark:divide-gray-700/60">
+                  {rows.map((row) => (
+                    <div
+                      key={row.id}
+                      className="py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+                    >
+                      <span className="font-medium text-gray-800 dark:text-gray-200 min-w-[7rem]">
+                        {row.name}
+                      </span>
+                      <span className="text-gray-600 dark:text-gray-300">
+                        EPRA {money(row.official)}
+                      </span>
+                      <span className="text-gray-500">
+                        Yours {row.price > 0 ? money(row.price) : "not set"}
+                      </span>
+                      <span className="ml-auto text-xs">
+                        {pricingMode === "auto" && row.automatic ? (
+                          <span className="text-green-600">Automatic</span>
+                        ) : pricingMode === "manual" &&
+                          row.price === row.official ? (
+                          <span className="text-green-600">Same as EPRA</span>
+                        ) : (
+                          <button
+                            onClick={() => void takeOfficialPrice(row)}
+                            className="px-2 py-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                          >
+                            Use EPRA&apos;s price
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-gray-500">
+                  EPRA&apos;s highest allowed prices, {official.validFrom} to{" "}
+                  {official.validTo}. V-Power, premium diesel and gas have no
+                  EPRA price, so you set those yourself.
+                </p>
+              </>
+            ) : (
+              regulator.match && (
+                <p className="mt-2 text-xs text-amber-600">
+                  {regulator.loading
+                    ? "Loading EPRA's prices…"
+                    : `EPRA's current prices for ${regulator.match.town} could not be loaded yet. Your prices stay as they are, and FuelPro keeps trying.`}
+                </p>
+              )
+            )}
+          </div>
+        )}
       </div>
 
       {/* --- schedule a price change --- */}
@@ -497,13 +731,12 @@ export default function PriceScheduler() {
           </p>
         ) : fuelOptions.length === 0 ? (
           <div className="mb-3 rounded-lg border border-amber-300/40 bg-amber-50/5 px-3 py-2 text-xs text-amber-300">
-            No station fuel prices are configured in cloud data. The scheduler
-            will not use regulator/static prices as a substitute.
+            Add your fuels in the Fuel Types tab first.
           </div>
         ) : (
           <p className="mb-3 text-xs text-gray-500">
-            Prices are read from this station&apos;s configured cloud data. No
-            static/regulator fallback is used here.
+            The new price starts at this time on every device where FuelPro is
+            open. A device that is closed gets it when it is next opened.
           </p>
         )}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
@@ -556,7 +789,7 @@ export default function PriceScheduler() {
                     </p>
                     <p className="text-xs text-gray-500 flex items-center gap-1">
                       <AlarmClock className="w-3 h-3" /> Applies{" "}
-                      {s.effectiveOn.slice(0, 16).replace("T", " ")}
+                      {localTime(s.effectiveOn)}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -579,13 +812,11 @@ export default function PriceScheduler() {
           </div>
         )}
         {history.length > 0 && (
-          <details className="mt-3">
+          <details className="mt-3" open={missedCount > 0}>
             <summary className="text-xs text-gray-500 cursor-pointer">
-              {pending.length} pending · {appliedCount} verified applied ·{" "}
-              {cancelledCount} verified cancelled
-              {unverifiedCount > 0
-                ? ` · ${unverifiedCount} unverified legacy`
-                : ""}
+              {appliedCount} applied · {cancelledCount} cancelled
+              {missedCount > 0 ? ` · ${missedCount} not applied` : ""}
+              {unverifiedCount > 0 ? ` · ${unverifiedCount} old records` : ""}
             </summary>
             <div className="mt-2 space-y-1">
               {history.map((s) => (
@@ -602,15 +833,28 @@ export default function PriceScheduler() {
                   )}
                   <span className="text-gray-600 dark:text-gray-400">
                     {s.label} → {currencySymbol}
-                    {formatNumber(s.price)} ({s.status}) —{" "}
-                    {s.effectiveOn.slice(0, 10)}
-                    {s.appliedAt
-                      ? ` · applied ${s.appliedAt.slice(0, 16).replace("T", " ")}`
-                      : ""}
-                    {s.cancelledAt
-                      ? ` · cancelled ${s.cancelledAt.slice(0, 16).replace("T", " ")}`
+                    {formatNumber(s.price)} ({STATUS_TEXT[s.status]}) —{" "}
+                    {localTime(s.appliedAt || s.cancelledAt || s.effectiveOn)}
+                    {s.status === "missed" && s.missedReason
+                      ? `. ${s.missedReason}.`
                       : ""}
                   </span>
+                  {s.status === "missed" && (
+                    <span className="ml-auto flex gap-2 shrink-0">
+                      <button
+                        onClick={() => void applyNow(s)}
+                        className="text-xs text-amber-600 hover:text-amber-700"
+                      >
+                        Apply now
+                      </button>
+                      <button
+                        onClick={() => void remove(s.id)}
+                        className="text-xs text-red-500 hover:text-red-600"
+                      >
+                        Remove
+                      </button>
+                    </span>
+                  )}
                 </div>
               ))}
             </div>

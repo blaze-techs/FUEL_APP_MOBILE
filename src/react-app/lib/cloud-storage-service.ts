@@ -178,6 +178,16 @@ const REPLACE_ON_CONFLICT_KEYS = new Set([
   "FuelContext",
 ]);
 
+/**
+ * How a value is saved. Price schedules are always compressed: an old database
+ * job only reads them uncompressed, and it marks a change as applied without
+ * changing the price in the fuel list. The app applies them itself
+ * (components/PriceAutomation.tsx).
+ */
+function storedForm(key: string, value: unknown): unknown {
+  return compressJson(value, key === "price_schedules");
+}
+
 function isFullSnapshotKey(key: string): boolean {
   if (REPLACE_ON_CONFLICT_KEYS.has(key)) return true;
   // FuelContext compact blobs are user+station scoped by construction.
@@ -645,6 +655,62 @@ class CloudStorageService {
     };
   }
 
+  /** Version of each row as last handed to the open screens. */
+  private seenVersions = new Map<string, number>();
+  private catchingUp = false;
+
+  /**
+   * Re-read the rows that open screens are showing and pass on those that
+   * changed. Live updates sent while the phone slept or had no network are
+   * lost, so without this a screen kept old data until it was opened again.
+   */
+  async catchUp(): Promise<void> {
+    // Edits made offline go first; the saved rows are older than they are.
+    if (this.catchingUp || hasPendingOfflineOps()) return;
+    const ids = [...this.muxCallbacks.keys()];
+    const ownerId = currentUserIdSync();
+    if (!ids.length || !ownerId) return;
+    this.catchingUp = true;
+    try {
+      const client = getSupabaseClient();
+      const { data: rows } = await client
+        .from("app_kv")
+        .select("id, version")
+        .eq("owner_id", ownerId)
+        .in("id", ids);
+      const changed = (rows ?? [])
+        .filter((row: { id: string; version: number | null }) => {
+          const known = knownVersions.get(
+            row.id.replace(`__${ownerId}`, ""),
+          )?.version;
+          const last = Math.max(known ?? 0, this.seenVersions.get(row.id) ?? 0);
+          return last > 0 && (row.version ?? 1) > last;
+        })
+        .map((row: { id: string }) => row.id);
+      if (!changed.length) return;
+      const { data: full } = await client
+        .from("app_kv")
+        .select("id, data, version")
+        .eq("owner_id", ownerId)
+        .in("id", changed);
+      if (hasPendingOfflineOps()) return;
+      for (const row of (full ?? []) as Array<{
+        id: string;
+        data: unknown;
+        version: number | null;
+      }>) {
+        this.seenVersions.set(row.id, row.version ?? 1);
+        const value = decodeRow(row.data);
+        if (value == null) continue;
+        for (const cb of this.muxCallbacks.get(row.id) ?? []) cb(value, row.id);
+      }
+    } catch {
+      /* still offline: the next return to the app tries again */
+    } finally {
+      this.catchingUp = false;
+    }
+  }
+
   /** Tear down the shared channel when no callbacks remain. */
   private maybeTearDownMux(): void {
     if (
@@ -693,6 +759,8 @@ class CloudStorageService {
                 this.memoryCache.delete(ck);
               }
             }
+            const version = (payload.new as { version?: number })?.version;
+            if (typeof version === "number") this.seenVersions.set(id, version);
             const rawValue = (payload.new as { data?: unknown })?.data ?? null;
             const decoded = rawValue == null ? null : decodeRow(rawValue);
             if (decoded != null) {
@@ -1009,7 +1077,7 @@ class CloudStorageService {
 
     const scopedId = rowId(key, ownerId, stationId);
     const writeStartedAt = Date.now();
-    const stored = compressJson(value);
+    const stored = storedForm(key, value);
     const expected = knownVersions.get(versionKey(key, stationId));
     const expectedVersion = expected?.version ?? null;
 
@@ -1052,7 +1120,7 @@ class CloudStorageService {
         const merged = isFullSnapshotKey(key)
           ? value
           : (mergeValues(remoteValue, value) as T);
-        const mergedStored = compressJson(merged);
+        const mergedStored = storedForm(key, merged);
         // Retry with the remote's version as the new expectation.
         const { data: retryData, error: retryError } = await withRetry(
           async () =>
@@ -1224,7 +1292,7 @@ class CloudStorageService {
     }
 
     const scopedId = rowId(key, ownerId, stationId);
-    const stored = compressJson(value);
+    const stored = storedForm(key, value);
     const expected = knownVersions.get(versionKey(key, stationId));
     const expectedVersion = expected?.version ?? null;
     const client = getSupabaseClient();
@@ -1387,7 +1455,7 @@ class CloudStorageService {
                 );
               }
 
-              const stored = compressJson(replayValue);
+              const stored = storedForm(op.key, replayValue);
               const { error: rpcError } = await client.rpc(
                 "upsert_app_kv_versioned",
                 {
@@ -1512,7 +1580,7 @@ class CloudStorageService {
       while (true) {
         const { data, error } = await client
           .from("app_kv")
-          .select("id, data, station_id")
+          .select("id, data, station_id, version")
           .eq("owner_id", ownerId)
           .order("id", { ascending: true })
           .range(offset, offset + pageSize - 1);
@@ -1521,6 +1589,7 @@ class CloudStorageService {
           id: string;
           data: unknown;
           station_id: string | null;
+          version: number | null;
         }>;
         if (rows.length === 0) break;
         scanned += rows.length;
@@ -1541,21 +1610,27 @@ class CloudStorageService {
             skipped++;
             continue;
           }
-          // Compress the decoded value and write it back to the SAME row id,
-          // preserving station_id + collection so RLS/realtime are unaffected.
-          const payload = compressJson(unwrapped) as unknown as Json;
-          const { error: upErr } = await client.from("app_kv").upsert(
+          const payload = compressJson(unwrapped);
+          // Too small to gain anything, so there is no reason to write it.
+          if (!isCompressedPayload(payload) || row.version == null) {
+            skipped++;
+            continue;
+          }
+          // Only when nobody changed the row since it was read. Writing the
+          // old value back unconditionally undid edits made while this ran:
+          // about 8 seconds after the first sign-in on each device.
+          const { data: reply, error: upErr } = await client.rpc(
+            "upsert_app_kv_versioned",
             {
-              id: row.id,
-              collection: COLLECTION,
-              owner_id: ownerId,
-              station_id: row.station_id ?? null,
-              data: payload,
-              updated_at: new Date().toISOString(),
+              p_id: row.id,
+              p_owner_id: ownerId,
+              p_station_id: row.station_id ?? null,
+              p_collection: COLLECTION,
+              p_data: payload as unknown as Json,
+              p_expected_version: row.version,
             },
-            { onConflict: "id" },
           );
-          if (upErr) {
+          if (upErr || (reply as { ok?: boolean } | null)?.ok === false) {
             skipped++;
           } else {
             compressed++;
@@ -1768,18 +1843,28 @@ if (typeof window !== "undefined") {
         flushInFlight = false;
       });
   };
+  // At most once a minute, and only after waiting edits have been sent.
+  let caughtUpAt = 0;
+  const catchUp = () => {
+    if (Date.now() - caughtUpAt < 60_000) return;
+    caughtUpAt = Date.now();
+    setTimeout(() => void cloudStorageService.catchUp(), 2500);
+  };
 
   // 1. Browser reports connectivity is back. Minimal delay — the session is
   //    usually already valid on a reconnect; flushing immediately is what
   //    makes offline edits "take effect when back online" without lag.
   window.addEventListener("online", () => {
     setTimeout(safeFlush, 500);
+    catchUp();
   });
 
   // 2. Tab becomes visible again (user returns to the app after being away).
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") safeFlush();
+      if (document.visibilityState !== "visible") return;
+      safeFlush();
+      catchUp();
     });
   }
 

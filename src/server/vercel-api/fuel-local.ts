@@ -8,6 +8,8 @@
  * Query params:
  *   lat  (required) — latitude
  *   lon  (required) — longitude
+ * or:
+ *   town — a Kenyan town or address, e.g. "Lodwar" (no coordinates needed)
  *
  * Response 200: LocalFuelPrices JSON
  * Response 400: missing/invalid coords
@@ -17,7 +19,8 @@
  * stay server-side. The client only sees the parsed result.
  */
 
-import { getLocalFuelPrices } from "./_lib/fuel-engine.js";
+import { epraPriceAt, getLocalFuelPrices } from "./_lib/fuel-engine.js";
+import { epraTownFromText } from "../../react-app/config/epra-prices.js";
 
 // CORS headers — allow the Cloudflare Pages mirror (and any origin) to call
 // this endpoint cross-origin. Without these, the browser blocks the fetch.
@@ -32,6 +35,33 @@ export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const lat = parseFloat(url.searchParams.get("lat") || "");
   const lon = parseFloat(url.searchParams.get("lon") || "");
+
+  const town = url.searchParams.get("town");
+  if (town) {
+    const match = epraTownFromText(town);
+    const data = await epraPriceAt(match);
+    return new Response(
+      JSON.stringify(
+        data
+          ? { success: true, ...data, locationName: data.location }
+          : {
+              success: false,
+              error: match
+                ? `EPRA's current price for ${match.town} is not available yet.`
+                : "That town is not in EPRA's price table.",
+              pricing_town: match?.town,
+            },
+      ),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "public, max-age=300, s-maxage=300",
+          ...CORS_HEADERS,
+        },
+      },
+    );
+  }
 
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
     return new Response(
