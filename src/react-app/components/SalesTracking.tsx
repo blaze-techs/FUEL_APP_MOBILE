@@ -81,6 +81,7 @@ import {
 } from "@/react-app/lib/shift-close";
 import ShiftFormats from "@/react-app/components/ShiftFormats";
 import ShiftCloser from "@/react-app/components/ShiftCloser";
+import BatchEntry from "@/react-app/components/BatchEntry";
 import MonthlySalesReport from "@/react-app/components/MonthlySalesReport";
 
 interface ExtractedFieldEvidence {
@@ -252,6 +253,8 @@ export default function SalesTracking() {
   const [view, setView] = useState<"close" | "month" | "form" | "history">(
     "close",
   );
+  /** Manual Entry: one shift in the form, or many reports at once. */
+  const [entryMode, setEntryMode] = useState<"single" | "batch">("single");
   /** Shift picked in History, to open in Close Shift. */
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
@@ -2343,7 +2346,44 @@ export default function SalesTracking() {
         />
       )}
 
-      <div className={view === "form" ? "space-y-3" : "hidden"}>
+      {view === "form" && (
+        <div
+          role="group"
+          aria-label="Manual entry for one shift or many"
+          className="flex gap-1 rounded-xl border border-gray-200 bg-white p-1 dark:border-gray-700 dark:bg-gray-900 sm:w-fit"
+        >
+          {(
+            [
+              ["single", "Single"],
+              ["batch", "Batch"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={entryMode === key}
+              onClick={() => setEntryMode(key)}
+              className={
+                "min-h-11 flex-1 rounded-lg px-6 py-2 text-sm font-semibold sm:flex-none " +
+                (entryMode === key
+                  ? "bg-amber-500 text-gray-950"
+                  : "text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800")
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {view === "form" && entryMode === "batch" && (
+        <BatchEntry stationId={stationId} />
+      )}
+
+      <div
+        className={
+          view === "form" && entryMode === "single" ? "space-y-3" : "hidden"
+        }
+      >
         {/* Scan & Upload Panel - Collapsible */}
         <div
           id="sales-record-photos"
@@ -4668,6 +4708,7 @@ export default function SalesTracking() {
                           onClick={() => {
                             loadSalesData(key);
                             setView("form");
+                            setEntryMode("single");
                           }}
                           className="btn btn-outline text-xs flex items-center gap-1"
                           title="Load this record into the form"

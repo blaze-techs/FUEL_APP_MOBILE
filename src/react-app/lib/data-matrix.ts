@@ -76,7 +76,7 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     viaModule: "price-history.ts",
     notes:
       "Central recordPriceChange() (lib/price-history.ts) — every price " +
-      "source (Fuel Types, Price Board, Scheduler, Dashboard, Price Finder) " +
+      "source (Fuel Types, Price Board, Scheduler, Dashboard) " +
       "lands in Rate History. FuelContext/FuelTypesManager write through " +
       "the recorder module.",
   },

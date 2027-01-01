@@ -17482,3 +17482,27 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - Fuel Quality reads certificates with the `fuel_quality` task of
   `/api/gemini-ocr`, and with `parseCertificateText` when no AI service answers.
   Limits are in `lib/fuel-quality.ts`; petrol has no flash point limit.
+
+## 2027-01-01: Batch entry, deleting a till sale, two tabs removed
+
+- **Pump Mapping V1 and Fuel Price Finder are gone**, with their components,
+  `/api/pump-mapping` and tests. Saved links open Fuel Type Manager through
+  `NAVIGATION_LEGACY_ALIASES`. `/api/fuel-local` and `/api/fuel-prices` stay: Auto
+  mode and the set-up wizard use them.
+- **Batch entry** is `lib/shift-batch.ts` (pure) and `components/BatchEntry.tsx`.
+  `splitBatch` cuts text into dated reports and month tables, `planBatch` works out
+  the shifts from the oldest to the newest and compares them with what is saved. It
+  never saves. A saved shift is kept unless the operator picks "Use new", and then
+  only the parts the new formats contain are replaced.
+- A Sales Format has no readings. Alone it is saved as `totalsOnly` with
+  `fromSalesFormat`, its total under the fuel `other`, never as a shift that sold
+  0. `withSavedMoney` gives its till, expenses and dipsticks to the readings when
+  they come later, in Batch and in Close Shift.
+- When a format changes in `shift-formats.ts`, `shift-batch.test.ts` must still
+  read every figure back.
+- **Deleting a till sale** (`deleteSale` in PointOfSale) also corrects the shift
+  (`lib/pos-delete.ts`), the monthly shop sales, loyalty points and the mirrored
+  M-PESA line. A payment with a real M-PESA code stays. `pos_last_number` keeps the
+  highest invoice number, so a deleted sale's number is not given out again.
+- M-PESA Analyzer opens empty. Restoring the last session is a switch, off on every
+  visit. Live Transaction lists open with the 5 newest.

@@ -258,15 +258,6 @@ const ADVANCED_TAB_STEPS: TutorialStep[] = [
       c.featureFlags.fueltypes && c.availableTabs.includes("fueltypes"),
   },
   {
-    id: "adv-pumpmapping",
-    audience: "advanced",
-    title: "Pump Mapping V1 — AI ledger parsing",
-    emoji: "🤖",
-    body: "AI-powered parsing of pump ledgers and receipts into structured sales. Saves hours of manual entry.",
-    targetSelector: '[data-tab="pumpmapping"], [data-tab-id="pumpmapping"]',
-    applies: (c) => c.availableTabs.includes("pumpmapping"),
-  },
-  {
     id: "adv-suppliers",
     audience: "advanced",
     title: "Supplier Management — POs & purchases",

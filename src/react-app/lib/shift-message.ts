@@ -80,7 +80,7 @@ export function parseShiftName(
 }
 
 /** "December 2026" at the head of a report gives its month. */
-function monthOf(text: string): string | null {
+export function monthOf(text: string): string | null {
   const m = new RegExp(`\\b(${MONTHS.join("|")})\\s+(\\d{4})\\b`, "i").exec(
     text,
   );
@@ -101,6 +101,7 @@ export function parseMonthTable(
   const month = monthOf(text) ?? fallbackMonth;
   const rows = new Map<string, PastedRow>();
   const problems: string[] = [];
+  const other = /petrol ksh.*diesel ksh.*other ksh/i.test(text);
   for (const raw of text.split("\n")) {
     const line = raw.replace(/[*_|]/g, " ");
     const m =
@@ -117,11 +118,13 @@ export function parseMonthTable(
       problems.push(`${name}: that date does not exist, left out.`);
       continue;
     }
+    // A station with more fuels has an "Other Ksh" column before the total.
+    const otherKsh = other && v.length > 3 ? v.splice(2, 1)[0] : 0;
     const [petrolKsh, dieselKsh, total, petrolL = 0, dieselL = 0] = v;
-    const right = r2(petrolKsh + dieselKsh);
+    const right = r2(petrolKsh + dieselKsh + otherKsh);
     if (Math.abs(right - total) > 0.02)
       problems.push(
-        `${name}: petrol and diesel make ${fmt(right)}, the table says ${fmt(total)}.`,
+        `${name}: ${otherKsh ? "the fuels" : "petrol and diesel"} make ${fmt(right)}, the table says ${fmt(total)}.`,
       );
     for (const [fuel, ksh, l] of [
       ["petrol", petrolKsh, petrolL],
@@ -137,6 +140,7 @@ export function parseMonthTable(
       dieselKsh,
       petrolL,
       dieselL,
+      ...(otherKsh ? { otherKsh } : {}),
     });
   }
   const list = [...rows.values()];
@@ -241,6 +245,34 @@ const joinGroups = (line: string) =>
     (m) => m.replace(/ /g, ""),
   );
 
+/**
+ * The sales a reading report states for a nozzle. Less than the meter moved
+ * means the movement was not counted, or part of it was a pump test.
+ */
+export function writtenSales(n: NozzleLine, ksh: number, litres: number) {
+  const movedKsh = r2((n.topKsh ?? 0) - (n.bottomKsh ?? n.lastKsh ?? 0));
+  const movedL = r2((n.topL ?? 0) - (n.bottomL ?? n.lastL ?? 0));
+  n.writtenKsh = null;
+  n.writtenL = null;
+  if (ksh === 0 && litres === 0) {
+    if (movedKsh > 0 || movedL > 0) n.countMovement = false;
+    return;
+  }
+  const testL = r2(movedL - litres);
+  const testKsh = r2(movedKsh - ksh);
+  const price = ksh / litres;
+  if (
+    testL > 0.05 &&
+    testL <= 100 &&
+    Math.abs(testKsh - testL * price) <= Math.max(1, testL * price * 0.01)
+  ) {
+    n.testL = testL;
+    return;
+  }
+  n.writtenKsh = ksh;
+  n.writtenL = litres;
+}
+
 /** Apply a typed message to a draft. Everything is recalculated afterwards. */
 export function applyMessage(input: ShiftDraft, text: string): MessageResult {
   const draft: ShiftDraft = {
@@ -335,17 +367,20 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
   for (const line of lines) {
     if (/^totals$/i.test(line)) summary = true;
     if (summary) {
-      // "Previous 30th Night: Petrol 8,400, Diesel 7,300"
-      if (/^previous\b/i.test(line))
+      // "Previous 30th Night: Petrol 8,400, Diesel 7,300", "Delivered: ..."
+      if (/^(previous|delivered)\b/i.test(line))
         for (const m of line.matchAll(
           /(petrol|diesel)\W*([\d,]+(?:\.\d+)?)/gi,
         )) {
           const litres = Number(m[2].replace(/,/g, ""));
-          if (litres > 0)
-            (draft.dips[m[1].toLowerCase()] ??= {
+          if (litres > 0) {
+            const dip = (draft.dips[m[1].toLowerCase()] ??= {
               closing: null,
               delivered: 0,
-            }).opening = litres;
+            });
+            if (/^d/i.test(line)) dip.delivered = litres;
+            else dip.opening = litres;
+          }
         }
       continue;
     }
@@ -403,6 +438,21 @@ export function applyMessage(input: ShiftDraft, text: string): MessageResult {
     }
     if (nozzle && /not included in|\bnot counted\b/i.test(line)) {
       nozzle.countMovement = false;
+      continue;
+    }
+    // Poured back into the tank. The sales above it are without the test.
+    const test = /^pump test\b\D*([\d,]+(?:\.\d+)?)/i.exec(line);
+    if (nozzle && test) {
+      nozzle.testL = Number(test[1].replace(/,/g, ""));
+      nozzle.writtenKsh = null;
+      nozzle.writtenL = null;
+      continue;
+    }
+    // "Sales - 7,023.00 Ksh - 30.00 Litres" in the Nozzle Reading Format.
+    if (nozzle && /^sales\b.*\bksh\b.*\blit/i.test(line)) {
+      const [ksh, litres] = all(line.replace(/\s-\s/g, "  ")).map(Math.abs);
+      if (ksh !== undefined && litres !== undefined)
+        writtenSales(nozzle, ksh, litres);
       continue;
     }
     // The report's own sales check its readings.

@@ -92,7 +92,7 @@ export default function MobileBottomNav({
 
   // Registry-driven nav: every visible tab in FuelContext.tabConfigurations
   // is reachable on mobile (previously hardcoded and missed livetransaction,
-  // suppliers, pumpmapping, automation, price-finder).
+  // suppliers, automation).
   const allNav: NavItem[] = useMemo(() => {
     const SHORT_LABEL: Record<string, string> = {
       dashboard: "Home",
@@ -104,7 +104,6 @@ export default function MobileBottomNav({
       customers: "Loyalty",
       mpesa: "M-PESA",
       suppliers: "Suppliers",
-      pumpmapping: "Pump Map",
       integration: "Integrate",
       regional: "Compliance",
       fueltypes: "Fuels",
@@ -124,7 +123,6 @@ export default function MobileBottomNav({
       payroll: "Payroll",
       team: "Team",
       audit: "Audit",
-      "price-finder": "Price Finder",
       automation: "Automation",
       videogames: "Games",
     };
@@ -137,8 +135,6 @@ export default function MobileBottomNav({
       fuelsalesreport: TrendingUp,
       customers: Award,
       suppliers: Truck,
-      pumpmapping: Monitor,
-      "price-finder": Fuel,
       integration: Plug,
       regional: Globe,
       fueltypes: Fuel,

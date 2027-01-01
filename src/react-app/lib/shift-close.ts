@@ -1481,6 +1481,8 @@ export interface PastedRow {
   dieselKsh: number;
   petrolL: number;
   dieselL: number;
+  /** Kerosene and the rest, when the table has that column. */
+  otherKsh?: number;
 }
 
 /**
@@ -1503,12 +1505,13 @@ export function totalsRecord(row: PastedRow, at: string): any {
   ];
   const petrol = line("petrol", row.petrolKsh, row.petrolL);
   const diesel = line("diesel", row.dieselKsh, row.dieselL);
+  const other = row.otherKsh ? { other: line("other", row.otherKsh, 0) } : {};
   return {
     date,
     shift,
     pmsPumps: petrol,
     agoPumps: diesel,
-    fuelPumpsByType: { petrol, diesel },
+    fuelPumpsByType: { petrol, diesel, ...other },
     expenses: [],
     tillPayment: 0,
     totalsOnly: true,

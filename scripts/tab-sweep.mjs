@@ -6,12 +6,12 @@ import { chromium } from "playwright";
 
 const HOST = process.argv[2] || "https://fuel-app-mobile.pages.dev";
 const TABS = [
-  "dashboard", "pos", "livetransaction", "sales", "pumpmapping", "offloading",
+  "dashboard", "pos", "livetransaction", "sales", "offloading",
   "delivery", "inventory", "suppliers", "maintenance", "invoice", "credit",
   "mpesa", "payroll", "customers", "fuelsales", "reports", "analytics",
   "audit", "communication", "news", "data", "integration", "compliance",
   "fueltypes", "team", "documents", "expenses", "automation", "terminal",
-  "price-finder", "videogames", "projtime", "webstudio", "quality",
+  "videogames", "projtime", "webstudio", "quality",
 ];
 
 const browser = await chromium.launch({

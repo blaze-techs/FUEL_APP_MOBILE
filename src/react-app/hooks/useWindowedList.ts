@@ -37,5 +37,7 @@ export function useWindowedList<T>(
     /** True when more rows exist beyond the current window. */
     hasMore: safeCount < items.length,
     loadMore: () => setCount((c) => c + pageSize),
+    /** Back to the first window. */
+    collapse: () => setCount(pageSize),
   };
 }

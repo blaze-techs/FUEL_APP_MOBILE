@@ -123,8 +123,6 @@ const ALL_TABS: PortalTab[] = [
   { id: "automation", label: "Automation", icon: Zap },
   { id: "documents", label: "Documents", icon: FileBarChart },
   { id: "integration", label: "Integration", icon: MessageCircle },
-  { id: "price-finder", label: "Fuel Price Finder", icon: TrendingUp },
-  { id: "pumpmapping", label: "Pump Mapping", icon: Gauge },
   { id: "regional", label: "Compliance", icon: Shield },
   { id: "terminal", label: "Terminal", icon: Activity },
 ];
@@ -1088,28 +1086,6 @@ function renderView(
             </p>,
           )}
         </div>
-      );
-    case "price-finder":
-      return card(
-        "Fuel Prices",
-        s.fuelPrices.length === 0 ? (
-          <Empty text="No fuel prices published." />
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {s.fuelPrices.map((p, i) => (
-              <div
-                key={i}
-                className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-center"
-              >
-                <p className="text-xs text-gray-500">{p.label}</p>
-                <p className="text-xl font-bold dark:text-white">
-                  {fmt(p.price)}
-                </p>
-                <p className="text-[10px] text-gray-400">per litre</p>
-              </div>
-            ))}
-          </div>
-        ),
       );
     default:
       return <Empty text="This section wasn't shared by the station owner." />;

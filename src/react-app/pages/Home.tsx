@@ -102,7 +102,10 @@ const FuelTypesManager = lazy(
 // workspace, and lazy chunk failures can otherwise present as a blank
 // feature after deployments/cache transitions.
 import TeamManager from "@/react-app/components/TeamManagerSafe";
-import { NAVIGATION_WORKSPACES } from "@/react-app/config/navigation-config";
+import {
+  NAVIGATION_LEGACY_ALIASES,
+  NAVIGATION_WORKSPACES,
+} from "@/react-app/config/navigation-config";
 const DocumentCenter = lazy(
   () => import("@/react-app/components/DocumentCenter"),
 );
@@ -118,12 +121,6 @@ const ExpenseTracker = lazy(
 const ProjectsTime = lazy(() => import("@/react-app/components/ProjectsTime"));
 const WebStudio = lazy(() => import("@/react-app/components/WebStudio"));
 const VideoGames = lazy(() => import("@/react-app/components/VideoGames"));
-const PumpMappingV1 = lazy(
-  () => import("@/react-app/components/PumpMappingV1"),
-);
-const FuelPriceLocator = lazy(
-  () => import("@/react-app/components/FuelPriceLocator"),
-);
 const GeneralSettings = lazy(
   () => import("@/react-app/components/GeneralSettings"),
 );
@@ -295,7 +292,8 @@ function HomeContent() {
     if (landingAppliedRef.current || prefsLoading) return;
     landingAppliedRef.current = true;
     const target = resolveLandingTab(userPrefs, fuelState.tabConfigurations);
-    if (target && target !== "dashboard") setActiveTab(target);
+    if (target && target !== "dashboard")
+      setActiveTab(NAVIGATION_LEGACY_ALIASES[target] ?? target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefsLoading]);
 
@@ -453,7 +451,9 @@ function HomeContent() {
     const handleChangeTab = (event: Event) => {
       const customEvent = event as CustomEvent;
       if (customEvent.detail) {
-        setActiveTab(customEvent.detail);
+        setActiveTab(
+          NAVIGATION_LEGACY_ALIASES[customEvent.detail] ?? customEvent.detail,
+        );
       }
     };
     window.addEventListener("changeTab", handleChangeTab);
@@ -653,8 +653,6 @@ function HomeContent() {
         return <WebStudio />;
       case "videogames":
         return <VideoGames />;
-      case "pumpmapping":
-        return <PumpMappingV1 />;
       // ─── SalesZote-style additive modules ───
       // Each maps to a genuinely-new capability. Where a SalesZote module
       // duplicates a FuelPro tab, the FuelPro component is reused above.
@@ -663,8 +661,6 @@ function HomeContent() {
         return <TerminalSessions />;
       case "automation":
         return <AutomationPanel />;
-      case "price-finder":
-        return <FuelPriceLocator />;
       case "settings":
         return <GeneralSettings />;
       case "subscription":

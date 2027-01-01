@@ -57,6 +57,7 @@ import {
   type ShiftDraft,
 } from "@/react-app/lib/shift-close";
 import { longShift, monthName } from "@/react-app/lib/shift-formats";
+import { withSavedMoney } from "@/react-app/lib/shift-batch";
 import {
   applyMessage,
   nozzlesToStart,
@@ -215,9 +216,12 @@ export default function ShiftCloser({
       conflicts: [],
       draft: entry
         ? draftFromRecord(entry, history)
-        : emptyDraft(date, shift, stationNozzles(history, key)),
+        : withSavedMoney(
+            emptyDraft(date, shift, stationNozzles(history, key)),
+            saved,
+          ),
     };
-  }, [draftId, entry, history, date, shift, key, locked]);
+  }, [draftId, entry, saved, history, date, shift, key, locked]);
   const { draft: raw, conflicts } = mine ?? base;
   const draft = useMemo(
     () => (locked ? raw : withPreviousTops(raw, history)),

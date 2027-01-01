@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useWindowedList } from "@/react-app/hooks/useWindowedList";
 import {
   CreditCard,
@@ -170,6 +170,44 @@ interface STKPushRequest {
   amount: number;
   account_reference: string;
   transaction_desc: string;
+}
+
+/** "Show 5 more" / "Show less" under a list that opens with 5. */
+function MoreButtons({
+  list,
+}: {
+  list: {
+    shown: number;
+    total: number;
+    hasMore: boolean;
+    loadMore: () => void;
+    collapse: () => void;
+  };
+}) {
+  if (list.total <= 5) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-3 pt-3 mt-2 border-t border-gray-200 dark:border-gray-700">
+      <span className="text-xs text-gray-500 dark:text-gray-400">
+        Showing {list.shown.toLocaleString()} of {list.total.toLocaleString()}
+      </span>
+      {list.hasMore && (
+        <button
+          onClick={list.loadMore}
+          className="px-3 py-2 text-xs font-medium rounded-lg bg-green-600 hover:bg-green-700 text-white"
+        >
+          Show {Math.min(5, list.total - list.shown)} more
+        </button>
+      )}
+      {list.shown > 5 && (
+        <button
+          onClick={list.collapse}
+          className="px-3 py-2 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200"
+        >
+          Show latest 5 only
+        </button>
+      )}
+    </div>
+  );
 }
 
 export default function LiveTransaction() {
@@ -1089,13 +1127,18 @@ export default function LiveTransaction() {
     }
   }, [success, error]);
 
-  // The live feed is append-only and grows with every payment; mounting one
-  // card per transaction on each render is what made this tab lag once a
-  // statement had been imported. Window it like the analyzer's table.
-  const feedList = useWindowedList(
-    filteredTransactions,
-    `${startTime}|${endTime}`,
+  // Both lists open with the 5 newest and grow by 5 at a time.
+  const newestFirst = <T extends { transaction_time: string }>(list: T[]) => {
+    const at = (t: T) => new Date(t.transaction_time).getTime() || 0;
+    return [...list].sort((a, b) => at(b) - at(a));
+  };
+  const feed = useMemo(
+    () => newestFirst(filteredTransactions),
+    [filteredTransactions],
   );
+  const shared = useMemo(() => newestFirst(sharedTxns), [sharedTxns]);
+  const feedList = useWindowedList(feed, `${startTime}|${endTime}`, 5);
+  const sharedList = useWindowedList(shared, stationId ?? "", 5);
 
   return (
     <div className="p-4 md:p-6 space-y-6 text-gray-900 dark:text-white min-h-screen">
@@ -1540,7 +1583,7 @@ export default function LiveTransaction() {
           </p>
         </div>
 
-        <div className="space-y-3 max-h-96 overflow-y-auto">
+        <div className="space-y-3">
           {filteredTransactions.length === 0 ? (
             <div className="text-gray-500 dark:text-gray-400 italic text-center py-8">
               <Clock size={24} className="mx-auto mb-2" />
@@ -1618,21 +1661,8 @@ export default function LiveTransaction() {
               </div>
             ))
           )}
-          {feedList.hasMore && (
-            <div className="flex items-center justify-center gap-3 pt-3 border-t border-gray-200 dark:border-gray-700">
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                Showing {feedList.shown.toLocaleString()} of{" "}
-                {feedList.total.toLocaleString()}
-              </span>
-              <button
-                onClick={feedList.loadMore}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-green-600 hover:bg-green-700 text-gray-900 dark:text-white"
-              >
-                Load more
-              </button>
-            </div>
-          )}
         </div>
+        <MoreButtons list={feedList} />
       </div>
 
       {/* STK Push Modal */}
@@ -2239,8 +2269,8 @@ export default function LiveTransaction() {
               Open Analyzer <ArrowRight size={14} />
             </button>
           </div>
-          <div className="space-y-2 max-h-64 overflow-y-auto">
-            {sharedTxns.slice(0, 20).map((tx) => (
+          <div className="space-y-2">
+            {sharedList.visible.map((tx) => (
               <div
                 key={tx.id}
                 className={`p-3 rounded border-l-4 ${
@@ -2301,13 +2331,8 @@ export default function LiveTransaction() {
                 )}
               </div>
             ))}
-            {sharedTxns.length > 20 && (
-              <div className="text-center text-xs text-gray-500 dark:text-gray-400 py-2">
-                Showing 20 of {sharedTxns.length} — open M-PESA Analyzer for
-                full view
-              </div>
-            )}
           </div>
+          <MoreButtons list={sharedList} />
         </div>
       )}
 

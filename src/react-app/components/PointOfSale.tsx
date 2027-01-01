@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import { useFuel } from "@/react-app/context/FuelContext";
 import {
+  deleteTransaction,
+  getTransactions,
   navigateToTab,
   type FuelPricePrefill,
 } from "@/react-app/lib/mpesa-integration-service";
@@ -71,7 +73,8 @@ import {
   writeScopedLocal,
 } from "@/react-app/lib/scoped-local-storage";
 import { localDateISO, shiftForTime } from "@/react-app/lib/dates";
-import { archiveShopSales } from "@/react-app/lib/shop-sales";
+import { historyWithoutSale } from "@/react-app/lib/pos-delete";
+import { archiveShopSales, removeShopSale } from "@/react-app/lib/shop-sales";
 import { recordDay } from "@/react-app/lib/record-fields";
 import { carryPumpsForward } from "@/react-app/lib/meter-delta";
 import { toastError, toastInfo, toastWarning } from "@/react-app/lib/toast";
@@ -128,6 +131,9 @@ interface PendingPosPayment {
   phone: string;
   total: number;
 }
+
+/** The highest invoice number ever used, kept when its sale is deleted. */
+const LAST_NUMBER_KEY = "pos_last_number";
 
 const pendingKey = (stationId?: string) =>
   `fuelpro_pos_pending_payment_${stationId || "default"}`;
@@ -285,6 +291,8 @@ export default function PointOfSale() {
   const localModifiedRef = useRef(false);
   const transactionsRef = useRef(transactions);
   transactionsRef.current = transactions;
+  const historyRef = useRef(state.salesHistory);
+  historyRef.current = state.salesHistory;
   // The selected quick-sale fuel — the canonical display LABEL of the active
   // fuel type (e.g. "Super Petrol", "Diesel", "Kerosene", "LPG"). Defaults to
   // the canonical petrol label so the first render works before cloud data
@@ -319,6 +327,7 @@ export default function PointOfSale() {
   const loyaltyStationId = stationId || "default";
   const {
     earnPoints,
+    reverseSalePoints,
     findCustomerByPhone,
     findCustomerByCard,
     config: loyaltyConfig,
@@ -378,6 +387,12 @@ export default function PointOfSale() {
         // otherwise reset to #1 and re-generate today's invoice numbers).
         setFiscalCounter((prev) => Math.max(prev, nextFiscalNumber(cloud)));
       }
+      // The number of a deleted sale is never given out again.
+      const used = await cloudStorageService
+        .get<number>(LAST_NUMBER_KEY, stationId)
+        .catch(() => null);
+      if (!cancelled && typeof used === "number")
+        setFiscalCounter((prev) => Math.max(prev, used + 1));
       if (!cancelled) cloudLoadCompleteRef.current = true;
     })();
     // Real-time cross-device sync: a sale completed on another device appears
@@ -406,6 +421,85 @@ export default function PointOfSale() {
         .catch(() => {});
     }
   }, [cloudLoadCompleteRef.current]);
+
+  /** The newest saved sales, or those on screen while some wait to be sent. */
+  const savedSales = async (): Promise<POSTransaction[]> => {
+    if (cloudStorageService.pendingOfflineOps() > 0)
+      return transactionsRef.current;
+    const saved = await cloudStorageService
+      .get<POSTransaction[]>("pos_transactions", stationId)
+      .catch(() => null);
+    return Array.isArray(saved) ? saved : transactionsRef.current;
+  };
+
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deleteSale = async (txn: POSTransaction) => {
+    if (deletingId) return;
+    const { toastError, toastSuccess } = await import("@/react-app/lib/toast");
+    // Confirmed by M-PESA: the customer's money did arrive.
+    const payment =
+      txn.paymentMethod === "mpesa"
+        ? (await getTransactions(stationId).catch(() => [])).find(
+            (t) => t.id === txn.id,
+          )
+        : undefined;
+    const keepPayment =
+      !!payment && payment.transaction_ref !== txn.receiptNumber;
+    const notes = [
+      "It is taken out of today's totals, the shift and the reports on every device.",
+      keepPayment
+        ? `The M-PESA payment ${payment.transaction_ref} was really received, so it stays in Live Transaction.`
+        : "",
+      txn.cuSignature
+        ? "It was sent to KRA eTIMS. Deleting it here does not cancel it at KRA: issue a credit note there."
+        : "",
+    ].filter(Boolean);
+    if (
+      !window.confirm(
+        `Delete sale ${txn.invoiceNumber} of ${currencySymbol} ${formatNumber(txn.total)}?\n\n${notes.join("\n\n")}\n\nThis cannot be undone.`,
+      )
+    )
+      return;
+    setDeletingId(txn.id);
+    try {
+      const saved = await savedSales();
+      const last = Math.max(
+        0,
+        ...saved.map((t) => Number(t.fiscalCounter) || 0),
+      );
+      // Only ever upwards: an older sale may be deleted after a newer one.
+      const used = await cloudStorageService
+        .get<number>(LAST_NUMBER_KEY, stationId)
+        .catch(() => null);
+      if (last > (Number(used) || 0))
+        await cloudStorageService.set(LAST_NUMBER_KEY, last, stationId);
+      const rest = saved.filter((t) => t.id !== txn.id);
+      localModifiedRef.current = true;
+      setTransactions(rest);
+      writeScopedLocal("fuelpro_pos_transactions", JSON.stringify(rest));
+      await cloudStorageService.set("pos_transactions", rest, stationId);
+      localModifiedRef.current = false;
+      dispatch({
+        type: "SET_SALES_HISTORY",
+        payload: historyWithoutSale(historyRef.current, txn),
+      });
+      reverseSalePoints(txn.id);
+      await removeShopSale(txn, stationId);
+      if (payment && !keepPayment) await deleteTransaction(txn.id, stationId);
+      if (currentTransaction?.id === txn.id) {
+        setShowReceipt(false);
+        setCurrentTransaction(null);
+      }
+      toastSuccess(`Sale ${txn.invoiceNumber} deleted.`);
+    } catch (e) {
+      localModifiedRef.current = false;
+      toastError(
+        `Part of the sale could not be removed: ${(e as Error).message}`,
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   // Award points after successful transaction
   const awardLoyaltyPoints = (transaction: POSTransaction) => {
@@ -994,7 +1088,7 @@ export default function PointOfSale() {
     // the cross-device data-loss bug where a new device with empty localStorage
     // would overwrite the cloud with just the single new transaction,
     // destroying every prior sale from other devices.
-    const merged = [transaction, ...transactions];
+    const merged = [transaction, ...transactionsRef.current];
     const trimmed = merged.slice(0, 200); // keep the most recent 200
     localModifiedRef.current = true;
     setTransactions(trimmed);
@@ -1007,6 +1101,7 @@ export default function PointOfSale() {
       console.warn("POS localStorage cache write failed:", cacheErr);
     }
     await cloudStorageService.set("pos_transactions", trimmed, stationId);
+    localModifiedRef.current = false;
     // The list above drops older sales; shop revenue has to outlive it.
     archiveShopSales(trimmed, stationId).catch((err) =>
       console.warn("Shop sales archive failed; retried on next sale:", err),
@@ -1992,9 +2087,28 @@ export default function PointOfSale() {
                               {currencySymbol} {formatNumber(txn.total)}
                             </span>
                           </div>
-                          <div className="flex justify-between text-xs text-gray-500">
+                          <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
                             <span>{txn.paymentMethod.toUpperCase()}</span>
-                            <span>{formatDate(txn.timestamp)}</span>
+                            <span className="ml-auto">
+                              {formatDate(txn.timestamp)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={deletingId !== null}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteSale(txn);
+                              }}
+                              aria-label={`Delete sale ${txn.invoiceNumber}`}
+                              title="Delete this sale"
+                              className="p-2 -m-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-50"
+                            >
+                              {deletingId === txn.id ? (
+                                <Loader2 size={15} className="animate-spin" />
+                              ) : (
+                                <Trash2 size={15} />
+                              )}
+                            </button>
                           </div>
                         </div>
                       ))

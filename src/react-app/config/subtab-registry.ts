@@ -193,14 +193,6 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
-    hostTab: "price-finder",
-    kind: "subtabbar",
-    subTabs: [
-      { id: "finder", label: "Price Finder", keywords: "gps locator" },
-      { id: "auto", label: "Auto Fuel Price" },
-    ],
-  },
-  {
     hostTab: "documents",
     kind: "subtabbar",
     subTabs: [
