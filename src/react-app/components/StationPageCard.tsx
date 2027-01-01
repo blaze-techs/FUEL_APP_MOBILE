@@ -1,268 +1,532 @@
-/**
- * StationPageCard — the customer-facing view of the station's public mini site.
- *
- * `MiniSiteLink` is the small embed for places already mid-conversation with a
- * customer. This is the place the owner goes when the question is "how do I get
- * customers onto our page?" — so it shows the page itself (live prices, opening
- * hours) and the QR a customer actually scans at the pump, rather than a bare
- * URL.
- *
- * It reads the published document straight from the bucket's public URL, which
- * is the same document a visitor gets. Rendering it here means the owner is
- * previewing the real thing, not a local draft that might differ from what is
- * live.
- */
-import { useEffect, useRef, useState } from "react";
+/* Station Page: what customers see when they scan the code at the pump, and
+ * everything to get them there. The page itself is put online by
+ * hooks/useStationPage, and designed in Web Studio. */
 import {
+  Copy,
   ExternalLink,
   Globe,
-  Loader2,
-  MessageCircle,
+  Megaphone,
+  MessageSquare,
+  Palette,
+  Printer,
   QrCode,
+  RefreshCw,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { PdfDialog } from "@/react-app/components/PdfPreview";
+import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
+import { useStationPage } from "@/react-app/hooks/useStationPage";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { fileSafe, type BuiltPdf } from "@/react-app/lib/invoice-pdf";
 import {
   computeOpenStatus,
-  fetchPublishedMiniSite,
-  getCachedMiniSiteConfig,
-  loadMiniSiteConfig,
-  miniSitePath,
-  miniSiteUrl,
   dayLabel,
-  type MiniSiteConfig,
+  miniSiteUrl,
+  orderedHours,
+  type MiniSiteHours,
   type PublishedMiniSite,
 } from "@/react-app/lib/mini-site-service";
 import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
-import { toastSuccess } from "@/react-app/lib/toast";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { formatNumber } from "@/react-app/utils/formatUtils";
+
+const qrImage = async (url: string, width: number): Promise<string> => {
+  const QR = (await import("qrcode")).default;
+  return QR.toDataURL(url, {
+    width,
+    margin: 1,
+    errorCorrectionLevel: "M",
+    color: { dark: "#0a0e17", light: "#ffffff" },
+  });
+};
+
+/** A page to print and hang at the pump. */
+async function poster(
+  doc: PublishedMiniSite,
+  url: string,
+  withPrices: boolean,
+): Promise<BuiltPdf> {
+  const { jsPDF } = await import("jspdf");
+  const pdf = new jsPDF({ unit: "mm", format: "a4" });
+  const w = pdf.internal.pageSize.getWidth();
+  const mid = w / 2;
+  pdf.setFillColor(10, 14, 23);
+  pdf.rect(0, 0, w, 62, "F");
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFont("helvetica", "bold");
+  pdf.setFontSize(30);
+  const name = pdf.splitTextToSize(doc.siteName, w - 30).slice(0, 2);
+  pdf.text(name, mid, name.length > 1 ? 24 : 32, { align: "center" });
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(15);
+  pdf.text("Scan for today's prices and opening hours", mid, 52, {
+    align: "center",
+  });
+  const size = withPrices && doc.prices.length ? 92 : 130;
+  pdf.addImage(await qrImage(url, 900), "PNG", mid - size / 2, 72, size, size);
+  let y = 72 + size + 12;
+  pdf.setTextColor(20, 20, 20);
+  if (withPrices)
+    for (const p of doc.prices.slice(0, 5)) {
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(20);
+      pdf.text(p.label, 32, y);
+      pdf.setFont("helvetica", "bold");
+      pdf.text(`${doc.currencySymbol} ${formatNumber(p.price, 2)}`, w - 32, y, {
+        align: "right",
+      });
+      pdf.setDrawColor(210, 210, 210);
+      pdf.line(32, y + 4, w - 32, y + 4);
+      y += 14;
+    }
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(12);
+  pdf.text(
+    [doc.phone, url.replace(/^https?:\/\//, "")].filter(Boolean) as string[],
+    mid,
+    276,
+    { align: "center" },
+  );
+  if (withPrices) {
+    pdf.setFontSize(9);
+    pdf.text(`Prices on ${todayLocalISO()}`, mid, 290, { align: "center" });
+  }
+  return {
+    blob: pdf.output("blob"),
+    filename: `${fileSafe(doc.siteName)}_poster.pdf`,
+    title: "Poster",
+  };
+}
 
 export default function StationPageCard() {
   const { currentStation } = useStations();
-  const stationId = currentStation?.id;
-
-  const [config, setConfig] = useState<MiniSiteConfig | null>(() =>
-    getCachedMiniSiteConfig(stationId),
-  );
-  const [doc, setDoc] = useState<PublishedMiniSite | null>(null);
-  const [loading, setLoading] = useState(false);
-  const qrRef = useRef<HTMLCanvasElement | null>(null);
+  const page = useStationPage();
+  const { config, online, prices, oldPrices, currency } = page;
+  const [busy, setBusy] = useState(false);
+  const [printing, setPrinting] = useState<"prices" | "code" | null>(null);
+  const [notice, setNotice] = useState("");
+  const [until, setUntil] = useState("");
+  const [hours, setHours] = useState<MiniSiteHours[] | null>(null);
+  const qr = useRef<HTMLImageElement>(null);
+  const url = online ? miniSiteUrl(config.slug) : "";
 
   useEffect(() => {
-    let cancelled = false;
-    setConfig(getCachedMiniSiteConfig(stationId));
-    void loadMiniSiteConfig(stationId).then((c) => {
-      if (!cancelled && c) setConfig(c);
+    setNotice(config.notice || "");
+    setUntil(config.noticeUntil || "");
+  }, [config.notice, config.noticeUntil]);
+  useEffect(() => {
+    if (!url) return;
+    let off = false;
+    void qrImage(url, 480).then((src) => {
+      if (!off && qr.current) qr.current.src = src;
     });
     return () => {
-      cancelled = true;
+      off = true;
     };
-  }, [stationId]);
+  }, [url]);
 
-  const slug = config?.published && config.slug ? config.slug : "";
+  const put = async (
+    change: Parameters<typeof page.publish>[0],
+    said: string,
+  ) => {
+    setBusy(true);
+    const ok = await page.publish(change).catch(() => false);
+    setBusy(false);
+    if (ok) toastSuccess(said);
+    else
+      toastError(
+        "The page was not changed. Check the connection and try again.",
+      );
+    return ok;
+  };
+  const text = (d: PublishedMiniSite) =>
+    [
+      `${d.siteName}, prices on ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long" })}:`,
+      ...d.prices.map(
+        (p) => `${p.label}: ${d.currencySymbol} ${formatNumber(p.price, 2)}`,
+      ),
+      url,
+    ].join("\n");
 
-  // Load the PUBLISHED document, not the local draft — preview the real thing.
-  useEffect(() => {
-    if (!slug) {
-      setDoc(null);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    void fetchPublishedMiniSite(slug)
-      .then((published) => {
-        if (!cancelled) setDoc(published);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [slug]);
-
-  // QR into the canvas, lazy-loading the package like the rest of the feature.
-  useEffect(() => {
-    if (!slug || !qrRef.current) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const QR = (await import("qrcode")).default as {
-          toCanvas: (
-            el: HTMLCanvasElement,
-            text: string,
-            opts?: Record<string, unknown>,
-          ) => Promise<void>;
-        };
-        if (cancelled || !qrRef.current) return;
-        await QR.toCanvas(qrRef.current, miniSiteUrl(slug), {
-          width: 168,
-          margin: 1,
-          color: { dark: "#0a0e17", light: "#ffffff" },
-        });
-      } catch {
-        /* QR is a convenience; the link is always shown */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [slug]);
-
-  if (!slug) {
+  if (page.loading)
+    return <p className="p-6 text-sm">Looking for the station page.</p>;
+  if (!online)
     return (
-      <div className="card rounded border border-dashed p-6 text-center">
-        <Globe className="w-8 h-8 mx-auto text-gray-400 mb-2" />
-        <p className="font-semibold text-gray-900 dark:text-white">
-          No public station page yet
+      <div className="card space-y-3">
+        <h3 className="flex items-center gap-2 text-lg font-bold">
+          <Globe size={20} /> Your station page is not online
+        </h3>
+        <p className="text-sm">
+          One page with today's prices, opening hours, phone number and the way
+          to {currentStation?.name || "the station"}. Customers open it from a
+          code at the pump, without an account.
         </p>
-        <p className="text-sm text-gray-500 mt-1 mb-3">
-          Publish one to give customers your live prices and opening hours
-          without an account.
-        </p>
-        <button
-          onClick={() => navigateToTab("webstudio", { subTab: "mini" })}
-          className="btn btn-primary"
-        >
-          <Globe className="w-4 h-4" /> Publish in Web Studio
-        </button>
+        {prices.length === 0 && (
+          <p className="text-sm text-amber-800 dark:text-amber-300">
+            There are no fuel prices yet. Set them in Fuel Type Manager first.
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void put({}, "Your page is online.")}
+          >
+            <Globe size={16} /> {busy ? "Putting it online" : "Put it online"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => navigateToTab("webstudio", { subTab: "mini" })}
+          >
+            <Palette size={16} /> Design it first
+          </button>
+        </div>
       </div>
     );
-  }
 
-  const url = miniSiteUrl(slug);
-  const path = miniSitePath(slug);
-  const openStatus = doc ? computeOpenStatus(doc.hours) : null;
+  const open = computeOpenStatus(online.hours);
   const today = new Date().getDay();
-  const todayHours = doc?.hours?.find((h) => h.day === today);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
-      toastSuccess("Station page link copied.");
-    } catch {
-      toastSuccess(`Copy manually: ${url}`);
-    }
-  };
-
-  const share = () => {
-    const msg = `${doc?.siteName || currentStation?.name || "Our station"}\nLive prices & opening hours:\n${url}`;
-    // Share to any recipient: wa.me without a number opens the contact picker.
-    // (whatsappLink() requires a number and would return "" here.)
-    window.open(
-      `https://wa.me/?text=${encodeURIComponent(msg)}`,
-      "_blank",
-      "noopener",
-    );
-  };
-
+  const shownHours = hours ?? config.hours;
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h4 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <Globe className="w-5 h-5 text-sky-500" /> Public Station Page
-          </h4>
-          <p className="text-xs text-gray-500">
-            What customers see when you share your link or they scan the QR.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={copy} className="btn btn-secondary !text-xs">
-            Copy link
-          </button>
-          <button onClick={share} className="btn btn-primary !text-xs">
-            <MessageCircle className="w-3 h-3" /> Share
-          </button>
+    <div className="space-y-4" data-ux-surface="station-page">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="flex items-center gap-2 text-lg font-bold">
+            <Globe size={20} className="text-amber-600 dark:text-amber-400" />
+            Station Page
+          </h3>
           <a
-            href={path}
+            href={url}
             target="_blank"
             rel="noopener noreferrer"
-            className="btn btn-secondary !text-xs"
+            className="break-all text-sm underline"
           >
-            <ExternalLink className="w-3 h-3" /> Open
+            {url.replace(/^https?:\/\//, "")}
           </a>
         </div>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-outline"
+          >
+            <ExternalLink size={16} /> Open
+          </a>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(url);
+                toastSuccess("Link copied.");
+              } catch {
+                toastError("The link could not be copied.");
+              }
+            }}
+          >
+            <Copy size={16} /> Copy link
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => navigateToTab("webstudio", { subTab: "mini" })}
+          >
+            <Palette size={16} /> Design
+          </button>
+        </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        {/* Live preview of the published document */}
-        <div className="md:col-span-2 rounded border overflow-hidden">
-          <div className="flex items-center gap-2 border-b bg-gray-50 dark:bg-white/5 px-3 py-1.5">
-            <span className="h-2 w-2 rounded-full bg-red-400" />
-            <span className="h-2 w-2 rounded-full bg-amber-400" />
-            <span className="h-2 w-2 rounded-full bg-green-400" />
-            <span className="ml-2 text-[11px] text-gray-500 truncate">
-              {url}
-            </span>
+      {oldPrices.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500 bg-amber-50 p-3 text-sm text-amber-950"
+        >
+          <span className="min-w-[12rem] flex-1">
+            Customers see old prices for{" "}
+            {oldPrices.map((p) => p.label).join(", ")}.
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void put({}, "The page shows today's prices.")}
+          >
+            <RefreshCw size={16} /> Show today's prices
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="Visits"
+          value={page.views === null ? "Not known" : page.views}
+        />
+        <Stat
+          label="Now"
+          value={open.open ? "Open" : "Closed"}
+          note={open.label}
+          tone={open.open ? "good" : "plain"}
+        />
+        <Stat label="Prices shown" value={online.prices.length} />
+        <Stat
+          label="Last change"
+          value={new Date(online.updatedAt).toLocaleDateString("en-GB", {
+            dateStyle: "medium",
+          })}
+        />
+      </div>
+
+      <div className="grid items-start gap-4 lg:grid-cols-3">
+        <section className="card space-y-3" aria-label="What customers see">
+          <h4 className="font-semibold">What customers see</h4>
+          {online.notice &&
+            (!online.noticeUntil || online.noticeUntil >= todayLocalISO()) && (
+              <p className="rounded-lg bg-amber-400 p-2 text-center text-sm font-semibold text-gray-950">
+                {online.notice}
+              </p>
+            )}
+          <div>
+            <p className="text-lg font-bold">{online.siteName}</p>
+            {online.tagline && <p className="text-sm">{online.tagline}</p>}
           </div>
-          {loading && !doc ? (
-            <div className="p-6 text-center text-sm text-gray-500">
-              <Loader2 className="w-4 h-4 animate-spin inline mr-2" />
-              Loading the published page…
-            </div>
-          ) : doc ? (
-            <div className="p-4 space-y-3">
-              <div>
-                <p className="font-bold text-gray-900 dark:text-white">
-                  {doc.siteName}
-                </p>
-                <p className="text-sm text-gray-600 dark:text-gray-400">
-                  {doc.headline}
-                </p>
-                {openStatus?.label && (
-                  <p
-                    className={`text-xs mt-1 font-medium ${openStatus.open ? "text-emerald-600" : "text-red-600"}`}
-                  >
-                    {openStatus.label}
-                  </p>
-                )}
-              </div>
-
-              {doc.prices?.length > 0 && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {doc.prices.slice(0, 6).map((p) => (
-                    <div
-                      key={p.label}
-                      className="rounded border p-2 text-center"
-                    >
-                      <p className="text-[11px] text-gray-500 truncate">
-                        {p.label}
-                      </p>
-                      <p className="font-bold text-sm text-gray-900 dark:text-white">
-                        {doc.currencySymbol}
-                        {p.price}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {todayHours && (
-                <p className="text-xs text-gray-600 dark:text-gray-400">
-                  Today ({dayLabel(todayHours.day)}):{" "}
-                  {todayHours.closed
-                    ? "Closed"
-                    : `${todayHours.open} – ${todayHours.close}`}
-                </p>
-              )}
-            </div>
+          {online.prices.length === 0 ? (
+            <Empty>No prices on the page.</Empty>
           ) : (
-            <div className="p-6 text-center text-sm text-gray-500">
-              The published page could not be loaded. It is still linked
-              publicly — open it to check.
-            </div>
+            <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+              {online.prices.map((p) => (
+                <li key={p.label} className="flex justify-between py-2">
+                  {p.label}
+                  <strong className="tabular-nums">
+                    {online.currencySymbol} {formatNumber(p.price, 2)}
+                  </strong>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {[online.phone, online.address].filter(Boolean).join(", ")}
+          </p>
+        </section>
+
+        <section className="card space-y-3 text-center" aria-label="Code">
+          <h4 className="flex items-center justify-center gap-2 font-semibold">
+            <QrCode size={18} /> Code for the pump
+          </h4>
+          <img
+            ref={qr}
+            alt={`Code that opens the page of ${online.siteName}`}
+            className="mx-auto h-44 w-44 rounded-lg bg-white p-2"
+          />
+          <div className="flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setPrinting("prices")}
+            >
+              <Printer size={16} /> Poster with prices
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setPrinting("code")}
+            >
+              <Printer size={16} /> Poster without
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={async () => {
+                const a = document.createElement("a");
+                a.href = await qrImage(url, 1024);
+                a.download = `${config.slug}-code.png`;
+                a.click();
+              }}
+            >
+              Code as a picture
+            </button>
+          </div>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            The poster without prices stays right when they change.
+          </p>
+        </section>
+
+        <section className="card space-y-3" aria-label="Tell customers">
+          <h4 className="flex items-center gap-2 font-semibold">
+            <Megaphone size={18} /> Tell customers
+          </h4>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void put(
+                {
+                  notice: notice.trim(),
+                  noticeUntil: notice.trim() ? until : "",
+                },
+                notice.trim() ? "The notice is online." : "The notice is off.",
+              );
+            }}
+          >
+            <Field label="Notice on top of the page">
+              <input
+                className={inputClass}
+                maxLength={200}
+                placeholder="Diesel is back from 2 pm"
+                value={notice}
+                onChange={(e) => setNotice(e.target.value)}
+              />
+            </Field>
+            <Field label="Until, or empty">
+              <input
+                type="date"
+                min={todayLocalISO()}
+                className={inputClass}
+                value={until}
+                onChange={(e) => setUntil(e.target.value)}
+              />
+            </Field>
+            <button
+              type="submit"
+              className="btn btn-outline"
+              disabled={
+                busy ||
+                (notice.trim() === (config.notice || "") &&
+                  until === (config.noticeUntil || ""))
+              }
+            >
+              {notice.trim() || !config.notice ? "Show notice" : "Take it off"}
+            </button>
+          </form>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() =>
+              window.open(
+                `https://wa.me/?text=${encodeURIComponent(text(online))}`,
+                "_blank",
+                "noopener",
+              )
+            }
+          >
+            <MessageSquare size={16} /> Prices on WhatsApp
+          </button>
+          <button
+            type="button"
+            className="block text-sm underline"
+            onClick={() =>
+              navigateToTab("communication", {
+                subTab: "messages",
+                text: text(online),
+              })
+            }
+          >
+            Send the prices to customers or members
+          </button>
+        </section>
+      </div>
+
+      <section className="card space-y-3" aria-label="Opening hours">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-semibold">Opening hours</h4>
+          {hours ? (
+            <span className="flex gap-2">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy}
+                onClick={async () => {
+                  if (hours.some((h) => !h.closed && (!h.open || !h.close)))
+                    return toastError("Enter both times, or tick closed.");
+                  if (await put({ hours }, "The new hours are online."))
+                    setHours(null);
+                }}
+              >
+                Save hours
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setHours(null)}
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setHours(config.hours.map((h) => ({ ...h })))}
+            >
+              Change
+            </button>
           )}
         </div>
-
-        {/* The QR a customer scans at the pump */}
-        <div className="rounded border p-4 text-center space-y-2">
-          <QrCode className="w-5 h-5 mx-auto text-gray-500" />
-          <p className="text-xs font-semibold text-gray-900 dark:text-white">
-            Scan at the pump
-          </p>
-          <canvas ref={qrRef} className="mx-auto" />
-          <p className="text-[11px] text-gray-500 break-all">{path}</p>
-        </div>
-      </div>
+        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {orderedHours(shownHours).map((h) => {
+            const change = (d: Partial<MiniSiteHours>) =>
+              setHours((l) =>
+                (l || []).map((x) => (x.day === h.day ? { ...x, ...d } : x)),
+              );
+            return (
+              <li
+                key={h.day}
+                className={`rounded-lg border p-2 text-sm ${h.day === today ? "border-amber-500" : "border-gray-200 dark:border-gray-700"}`}
+              >
+                <span className="font-medium">{dayLabel(h.day)}</span>
+                {hours ? (
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    <input
+                      type="time"
+                      aria-label={`${dayLabel(h.day)} opens`}
+                      className={`${inputClass} !w-28`}
+                      disabled={h.closed}
+                      value={h.open}
+                      onChange={(e) => change({ open: e.target.value })}
+                    />
+                    <input
+                      type="time"
+                      aria-label={`${dayLabel(h.day)} closes`}
+                      className={`${inputClass} !w-28`}
+                      disabled={h.closed}
+                      value={h.close}
+                      onChange={(e) => change({ close: e.target.value })}
+                    />
+                    <label className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={h.closed}
+                        onChange={(e) => change({ closed: e.target.checked })}
+                      />
+                      Closed
+                    </label>
+                  </span>
+                ) : (
+                  <span className="block text-gray-600 dark:text-gray-300">
+                    {h.closed ? "Closed" : `${h.open} to ${h.close}`}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+      {printing && (
+        <PdfDialog
+          title={printing === "prices" ? "Poster with prices" : "Poster"}
+          build={() =>
+            poster(
+              { ...online, prices, currencySymbol: currency },
+              url,
+              printing === "prices",
+            )
+          }
+          onClose={() => setPrinting(null)}
+        />
+      )}
     </div>
   );
 }

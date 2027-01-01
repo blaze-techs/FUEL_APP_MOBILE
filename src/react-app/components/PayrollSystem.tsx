@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import {
   Plus,
   Save,
@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { zipSync } from "fflate";
+import PayRun from "@/react-app/components/payroll/PayRun";
 import Commissions from "@/react-app/components/Commissions";
 import StaffAdvanceLoans from "@/react-app/components/StaffAdvanceLoans";
 import PdfCanvasPreview from "@/react-app/components/PdfCanvasPreview";
@@ -91,6 +92,7 @@ import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { loadFounder2FA } from "@/react-app/lib/founder-auth";
 import { verifyCode } from "@/react-app/lib/totp";
 import { getSupabaseClient } from "@/supabase/client";
+import { lawDeductions } from "@/react-app/lib/kenya-payroll";
 import { getPayrollLabels } from "@/react-app/lib/payroll-localization";
 import { recordLinkWorkflows } from "@/react-app/lib/record-relationship-service";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
@@ -210,13 +212,23 @@ function normalizeEmployee(
   const advanceRaw = emp.advance_amount ?? emp.advance;
   const shaRaw = emp.sha_amount ?? emp.sha;
   const nssfRaw = emp.nssf_amount ?? emp.nssf;
-  const netPayRaw = emp.net_pay ?? emp.netPay;
   const basicSalary = typeof basicSalaryRaw === "number" ? basicSalaryRaw : 0;
   const advance = typeof advanceRaw === "number" ? advanceRaw : 0;
   const sha = typeof shaRaw === "number" ? shaRaw : 0;
   const nssf = typeof nssfRaw === "number" ? nssfRaw : 0;
-  const netPay =
-    typeof netPayRaw === "number" ? netPayRaw : basicSalary - advance;
+  const customDeductions = normalizeCustomDeductions(
+    emp.custom_deductions ?? emp.customDeductions,
+  );
+  const earnings = normalizeCustomEarnings(emp.custom_earnings ?? emp.earnings);
+  // Always worked out: a stored net pay can be older than the deductions.
+  const netPay = calcNetPay({
+    basicSalary,
+    advance,
+    sha,
+    nssf,
+    customDeductions,
+    earnings,
+  });
   return {
     id: typeof emp.id === "number" ? emp.id : index + 1,
     no: emp.no ?? String(index + 1),
@@ -231,10 +243,8 @@ function normalizeEmployee(
     sha,
     nssf,
     advance,
-    customDeductions: normalizeCustomDeductions(
-      emp.custom_deductions ?? emp.customDeductions,
-    ),
-    earnings: normalizeCustomEarnings(emp.custom_earnings ?? emp.earnings),
+    customDeductions,
+    earnings,
     netPay,
     paymentMethod:
       normalizePaymentMethod(emp.payment_method ?? emp.paymentMethod) === "cash"
@@ -380,6 +390,13 @@ const defaultSettings: PayrollSettings = {
   nssfAmount: isKenya ? 480 : 0,
 };
 
+/** With "noopener" the browser never says whether the tab opened. */
+function openTab(url: string): Window | null {
+  const w = window.open(url, "_blank");
+  if (w) w.opener = null;
+  return w;
+}
+
 const PAYROLL_TABS = [
   { id: "employees", label: "Employees", icon: Users },
   { id: "payslip", label: "Payslips", icon: FileText },
@@ -447,7 +464,10 @@ export default function PayrollSystem() {
 
   // UI State
   const [activeTab, setActiveTab] = useState("employees");
-  useSubTabDeepLink("payroll", setActiveTab);
+  const fromTeam = useCallback((p: { search?: unknown }) => {
+    if (typeof p.search === "string") setSearchTerm(p.search);
+  }, []);
+  useSubTabDeepLink("payroll", setActiveTab, fromTeam);
   const [showEmployeeModal, setShowEmployeeModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   // Clear-all (2FA-gated) state
@@ -2450,7 +2470,7 @@ export default function PayrollSystem() {
     const nssf = Number.isFinite(employee.nssf) ? employee.nssf : 0;
     const advance = Number.isFinite(employee.advance) ? employee.advance : 0;
     const earningsRows: { label: string; amt: number }[] = [
-      { label: "Basic Allowances", amt: basic },
+      { label: "Basic Salary", amt: basic },
     ];
     // Station-defined earnings/allowance rows (add/remove in the payroll
     // table; percent-mode entries resolve against the basic salary).
@@ -2488,9 +2508,12 @@ export default function PayrollSystem() {
         ? employee.netPay
         : gross - totalDeductions;
 
+    const orgName =
+      settings.organizationName || currentStation?.name || "Payroll";
+
     // ── Real security material ───────────────────────────────────────────
     const securityInput: PayslipSecurityInput = {
-      organizationName: settings.organizationName || "ORGANIZATION",
+      organizationName: orgName,
       employeeId: employee.employeeId || "NA",
       employeeName: employee.fullName || "—",
       period,
@@ -2564,26 +2587,31 @@ export default function PayrollSystem() {
       }
     }
     if (!logoDrawn) {
-      // Fallback shield badge (navy disc + red cross) when the station has
-      // no uploaded logo.
+      // No logo: the initials of the business.
       doc.setFillColor(20, 30, 50);
-      doc.setDrawColor(255, 255, 255);
-      doc.setLineWidth(1.2);
-      doc.ellipse(badgeX, badgeY, 8, 9, "FD");
-      doc.setFillColor(178, 34, 34);
-      doc.rect(badgeX - 1.6, badgeY - 4, 3.2, 8, "F");
-      doc.rect(badgeX - 4.5, badgeY - 1.6, 9, 3.2, "F");
+      doc.circle(badgeX, badgeY, 9, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        orgName
+          .split(/\s+/)
+          .slice(0, 2)
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase(),
+        badgeX,
+        badgeY + 1.8,
+        { align: "center" },
+      );
     }
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(13);
     doc.setTextColor(20, 30, 50);
-    doc.text(
-      (settings.organizationName || "ORGANIZATION").toUpperCase(),
-      pageW / 2,
-      headerY - 2,
-      { align: "center" },
-    );
+    doc.text(orgName.toUpperCase(), pageW / 2, headerY - 2, {
+      align: "center",
+    });
     doc.setFontSize(9);
     doc.setTextColor(30, 90, 180); // blue
     doc.text("EXECUTIVE OFFICIAL PAY SLIP", pageW / 2, headerY + 5, {
@@ -2613,7 +2641,7 @@ export default function PayrollSystem() {
     }
     doc.setFontSize(5);
     doc.setTextColor(60, 60, 60);
-    doc.text("SCAN TO VERIFY", qrX + qrSize / 2, qrY + qrSize + 3, {
+    doc.text("SCAN TO VERIFY", qrX + qrSize / 2, qrY + qrSize + 2, {
       align: "center",
     });
     doc.setTextColor(0, 0, 0);
@@ -2715,6 +2743,36 @@ export default function PayrollSystem() {
     doc.setTextColor(0, 0, 0);
     y += 7;
 
+    // ── What the employer adds, and the year so far ──────────────────────
+    const before = payslipRecordsRef.current.filter(
+      (x) =>
+        x.employeeId === (employee.employeeId || String(employee.id || "")) &&
+        x.year === periodYear &&
+        x.month < periodMonth,
+    );
+    const soFar = (pick: (x: PayslipRecord) => number) =>
+      before.reduce((n, x) => n + (pick(x) || 0), 0);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.5);
+    doc.setTextColor(60, 60, 60);
+    if (isKenya) {
+      const adds = lawDeductions(gross).employer;
+      doc.text(
+        `Employer pays on top: NSSF ${money(adds.nssf)}, housing levy ${money(adds.housingLevy)}`,
+        L,
+        y - 2,
+      );
+      y += 3.5;
+    }
+    if (before.length) {
+      doc.text(
+        `${periodYear} so far: gross ${money(soFar((x) => x.grossPay) + gross)}, nett ${money(soFar((x) => x.netPay) + nett)}`,
+        L,
+        y - 2,
+      );
+      y += 3.5;
+    }
+
     // ── NETT PAY pill ───────────────────────────────────────────────────
     doc.setDrawColor(178, 34, 34);
     doc.setLineWidth(0.4);
@@ -2745,12 +2803,8 @@ export default function PayrollSystem() {
     const sigLineY = sigTextY + 3; // underline rule
     const sigCaptionY = sigTextY + 6.5; // caption below the rule
 
-    // Scripted signatures (left = employee, right = authorizing officer).
-    doc.setFont("courier", "italic");
-    doc.setFontSize(11);
-    doc.setTextColor(40, 40, 40);
-    doc.text(employee.fullName || "Employee", L + 6, sigTextY);
-    doc.text(officerName, R - 4, sigTextY, { align: "right" });
+    // Both lines stay empty: people sign by hand. Their names used to be
+    // written there, which looked as if they had signed already.
     doc.setDrawColor(60, 60, 60);
     doc.setLineWidth(0.3);
     doc.line(L + 3, sigLineY, L + 38, sigLineY);
@@ -2762,7 +2816,9 @@ export default function PayrollSystem() {
     // Officer's role caption (manager / hr / accountant / payroll manager).
     doc.setFontSize(5.5);
     doc.setTextColor(90, 90, 90);
-    doc.text(`(${officerTitle})`, R - 3, sigCaptionY + 3, { align: "right" });
+    doc.text(`${officerName}, ${officerTitle}`, R - 3, sigCaptionY + 3, {
+      align: "right",
+    });
     doc.setTextColor(0, 0, 0);
 
     // VERIFIED seal sits BELOW the authorizing-officer signature block,
@@ -2962,6 +3018,27 @@ export default function PayrollSystem() {
         `[payslip-records] ${record.id} has no stable employee ID; no cross-module link was created.`,
       );
     }
+  };
+
+  /** Keeps every payslip of the month as it is, then goes to the next one. */
+  const closeMonth = async (): Promise<boolean> => {
+    const kept = await persistPayslipRecords(
+      employees
+        .map((employee) => buildRecordFor(employee, "batch"))
+        .reduce(
+          (list, rec) => upsertPayslipRecord(list, rec),
+          payslipRecordsRef.current,
+        ),
+    );
+    if (!kept) return false;
+    const december = settings.payrollMonth === 12;
+    const next = {
+      payrollMonth: december ? 1 : settings.payrollMonth + 1,
+      payrollYear: settings.payrollYear + (december ? 1 : 0),
+    };
+    setSettings((now) => ({ ...now, ...next }));
+    await saveSettings(next);
+    return true;
   };
 
   // ─── Payslip preview (before download/send) ────────────────────────────
@@ -3263,7 +3340,7 @@ export default function PayrollSystem() {
           // Single send: open the web app(s) right now (user gesture, so
           // popup blockers allow it).
           for (const fb of pendingFallbacks) {
-            window.open(fb.url, "_blank", "noopener");
+            openTab(fb.url);
           }
           entry.status = "sent";
           entry.method = "web";
@@ -3290,7 +3367,7 @@ export default function PayrollSystem() {
     fallbacks: PayslipWebFallback[];
   }) => {
     for (const fb of queued.fallbacks) {
-      window.open(fb.url, "_blank", "noopener");
+      openTab(fb.url);
     }
     const sentEntry: PayslipSendLogEntry = {
       ...queued.entry,
@@ -3380,7 +3457,7 @@ export default function PayrollSystem() {
         for (const queued of queuedWeb) {
           let opened = true;
           for (const fb of queued.fallbacks) {
-            const w = window.open(fb.url, "_blank", "noopener");
+            const w = openTab(fb.url);
             if (!w) opened = false;
           }
           if (opened) {
@@ -3824,6 +3901,15 @@ export default function PayrollSystem() {
       className="p-2 md:p-6 space-y-2 md:space-y-6 fp-motion-enter"
       data-ux-surface="payroll"
     >
+      <PayRun
+        currency={stationCurrencySymbol || settings.currency}
+        isKenya={isKenya}
+        month={settings.payrollMonth}
+        year={settings.payrollYear}
+        deductionTypes={settings.deductionTypes}
+        onTypes={(types) => setTypesOf("deduction", types)}
+        onClose={closeMonth}
+      />
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-2 md:mb-6 gap-2 md:gap-4">
         <div className="w-full md:w-auto">
@@ -5654,7 +5740,12 @@ export default function PayrollSystem() {
         {activeTab === "employees" && renderEmployeesTab()}
         {activeTab === "payslip" && renderPayslipTab()}
         {activeTab === "commissions" && <Commissions />}
-        {activeTab === "advances" && <StaffAdvanceLoans />}
+        {activeTab === "advances" && (
+          <StaffAdvanceLoans
+            month={settings.payrollMonth}
+            year={settings.payrollYear}
+          />
+        )}
         {activeTab === "settings" && renderSettingsTab()}
       </div>
 

@@ -1646,8 +1646,10 @@ export function PermissionProvider({
           string,
           Record<string, boolean>
         >) || { [targetRole]: {} };
-        const roleOverrides = overrides[targetRole] || {};
-        roleOverrides[String(perm)] = value;
+        const roleOverrides = {
+          ...overrides[targetRole],
+          [String(perm)]: value,
+        };
         return {
           ...prev,
           __perm_overrides__: {

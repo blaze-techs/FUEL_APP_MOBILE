@@ -11,6 +11,13 @@
  * (get / set / delete / getAll), so contexts can adopt it with minimal churn.
  */
 
+import {
+  describeChange,
+  isLogged,
+  logKey,
+  withActivities,
+  type Activity,
+} from "@/react-app/lib/activity-log";
 import { getSupabaseClient } from "@/supabase/client";
 import {
   compressJson,
@@ -32,6 +39,18 @@ import {
 import { joinStoredKey, parseRowId } from "./stored-key";
 
 const COLLECTION = "fuel_data";
+
+/** Who is at this device, for the activity log. */
+function actorName(): string {
+  try {
+    const me = JSON.parse(
+      localStorage.getItem("fuelpro_auth_identity") || "null",
+    );
+    return me?.name || me?.email || me?.phone || "Unknown";
+  } catch {
+    return "Unknown";
+  }
+}
 /** Rows per request in getAll(); must not exceed the API's own limit. */
 const GET_ALL_PAGE = 500;
 const CACHE_PREFIX = "fuelpro_cloud_";
@@ -1167,6 +1186,55 @@ class CloudStorageService {
     await run;
   }
 
+  /** Changes waiting to be written to the activity log, per station. */
+  private noted = new Map<string, Activity[]>();
+  private notedTimer: ReturnType<typeof setTimeout> | null = null;
+  private noteChange(
+    key: string,
+    stationId: string | undefined,
+    base: string,
+    after: unknown,
+  ): void {
+    if (!stationId || !isLogged(key)) return;
+    try {
+      const found = describeChange(key, JSON.parse(base), after);
+      if (!found.length) return;
+      const at = new Date().toISOString();
+      const list = this.noted.get(stationId) ?? [];
+      list.push(
+        ...found.map((f, i) => ({
+          ...f,
+          id: `ac_${Date.now().toString(36)}${i}${Math.random().toString(36).slice(2, 6)}`,
+          at,
+          by: actorName(),
+        })),
+      );
+      this.noted.set(stationId, list);
+      // Together, a little later: a log must not double the traffic.
+      this.notedTimer ??= setTimeout(() => void this.writeNotes(), 6_000);
+    } catch {
+      /* a change that cannot be described is still saved */
+    }
+  }
+  async writeNotes(): Promise<void> {
+    if (this.notedTimer) clearTimeout(this.notedTimer);
+    this.notedTimer = null;
+    const all = [...this.noted];
+    this.noted.clear();
+    for (const [stationId, more] of all) {
+      // The station's rules and webhooks; see `useStationRules`.
+      if (typeof window !== "undefined")
+        window.dispatchEvent(
+          new CustomEvent("fuelpro:activity", {
+            detail: { stationId, items: more },
+          }),
+        );
+      const key = logKey(more[0].at.slice(0, 7));
+      const now = await this.get<unknown>(key, stationId).catch(() => null);
+      await this.set(key, withActivities(now, more), stationId).catch(() => {});
+    }
+  }
+
   /** Writes in progress, per record. */
   private writing = new Map<string, Promise<void>>();
   private lastTurn = new Map<string, number>();
@@ -1222,6 +1290,14 @@ class CloudStorageService {
         if (answer.ok !== false) {
           if (typeof answer.version === "number")
             inStep(key, stationId, next, answer.version);
+          if (base != null) this.noteChange(key, stationId, base, next);
+          // The very first entry of a list, unlike a list of ready-made ones.
+          else if (
+            answer.version === 1 &&
+            Array.isArray(next) &&
+            next.length === 1
+          )
+            this.noteChange(key, stationId, "[]", next);
           break;
         }
         if (attempt >= 4) throw new Error("This record keeps changing.");
@@ -1601,9 +1677,18 @@ class CloudStorageService {
    * prefix on the key). Returns a map of `<key>` or `<key>__<stationId>` to
    * value; split the names with `parseBackupKey`.
    */
-  async getAll<T = Json>(prefix?: string): Promise<Record<string, T>> {
+  async getAll<T = Json>(
+    prefix?: string,
+    options?: {
+      /** "Could not read" must not look like "there is nothing". */
+      throwOnFailure?: boolean;
+    },
+  ): Promise<Record<string, T>> {
     const ownerId = await currentUserId();
-    if (!ownerId) return {};
+    if (!ownerId) {
+      if (options?.throwOnFailure) throw new Error("You are signed out.");
+      return {};
+    }
 
     try {
       const client = getSupabaseClient();
@@ -1630,6 +1715,7 @@ class CloudStorageService {
       return out;
     } catch (err) {
       console.warn("[cloudStorageService.getAll] failed:", err);
+      if (options?.throwOnFailure) throw err;
       return {};
     }
   }
@@ -1799,9 +1885,9 @@ class CloudStorageService {
   invalidate(key?: string, stationId?: string): void {
     if (key) {
       const ownerId = currentUserIdSync();
-      const logicalKey = stationId ? `${key}__${stationId}` : key;
-      const ck = `${ownerId || "anonymous"}::${logicalKey}`;
-      this.memoryCache.delete(ck);
+      this.memoryCache.delete(
+        scopedCacheKey(key, ownerId || "anonymous", stationId),
+      );
     } else {
       this.memoryCache.clear();
     }

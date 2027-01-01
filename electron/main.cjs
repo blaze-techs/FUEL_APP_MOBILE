@@ -21,6 +21,13 @@ const URLS = [
 ];
 const ALLOWED_HOSTS = URLS.map((u) => new URL(u).host);
 
+/** Calls, texts and emails go to the app of the computer that handles them. */
+function openInOwnApp(url) {
+  if (!/^(tel|sms|mailto):/i.test(url)) return false;
+  shell.openExternal(url).catch(() => {});
+  return true;
+}
+
 function resolveIcon() {
   const candidates = app.isPackaged
     ? [
@@ -115,6 +122,7 @@ function createWindow() {
   // Open external links (supabase, youtube, docs, exports, etc.) in the
   // system browser so the app keeps control of its own window.
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (openInOwnApp(url)) return { action: "deny" };
     if (ALLOWED_HOSTS.includes(safeHost(url))) return { action: "allow" };
     if (url.startsWith("https://") || url.startsWith("http://")) {
       shell.openExternal(url).catch(() => {});
@@ -122,6 +130,7 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
+    if (openInOwnApp(url)) return event.preventDefault();
     if (!ALLOWED_HOSTS.includes(safeHost(url))) {
       event.preventDefault();
       if (url.startsWith("https://") || url.startsWith("http://")) {

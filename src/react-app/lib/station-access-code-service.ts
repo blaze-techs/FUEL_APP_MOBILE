@@ -116,6 +116,8 @@ export interface StationAccessSession {
   /** Owner-authored restriction ON TOP of the level. Empty = unrestricted. */
   scopeTabs?: string[];
   scopeCapabilities?: AccessCapability[];
+  /** The server's pass for reading the figures; it runs out. */
+  pass?: string;
   /** How this session was established: "code" (username+password access
    *  code) or "qr-grant" (a Company QR / shared grant link). */
   method?: "code" | "qr-grant";
@@ -673,9 +675,8 @@ export async function clearMemberEditsTab(
  *
  * NOTE: because cloudStorageService scopes data by owner_id (RLS), a member
  * logging in via access code CANNOT read the owner's data through the normal
- * RLS path. The StationAccessView page shows a read-only snapshot that the
- * owner publishes to a PUBLIC Supabase Storage object
- * (station-snapshots/<stationId>/snapshot.json).
+ * RLS path. The server then
+ * gives out the figures; see `fetchMemberData`.
  */
 export async function loginWithAccessCode(
   username: string,
@@ -766,6 +767,10 @@ export function getAccessSession(): StationAccessSession | null {
   } catch {
     return null;
   }
+}
+
+export function saveAccessSession(session: StationAccessSession): void {
+  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
 }
 
 export function clearAccessSession(): void {

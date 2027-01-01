@@ -1,3 +1,7 @@
+import { useStationRules } from "@/react-app/hooks/useStationRules";
+import { returnedReference } from "@/react-app/lib/subscription-service";
+import { useIdleSignOut } from "@/react-app/hooks/useIdleSignOut";
+import { LockedTab } from "@/react-app/components/DataLock";
 import {
   useState,
   useEffect,
@@ -85,6 +89,7 @@ const InventoryManagement = lazy(
 const CustomerLoyalty = lazy(
   () => import("@/react-app/components/CustomerLoyalty"),
 );
+import PhoneBar from "@/react-app/components/PhoneBar";
 const AuditTrail = lazy(() => import("@/react-app/components/AuditTrail"));
 const CreditManagement = lazy(
   () => import("@/react-app/components/CreditManagement"),
@@ -295,6 +300,8 @@ function HomeContent() {
   useEffect(() => {
     if (landingAppliedRef.current || prefsLoading) return;
     landingAppliedRef.current = true;
+    // Back from paying for a plan: its page checks the payment.
+    if (returnedReference()) return setActiveTab("subscription");
     const target = resolveLandingTab(userPrefs, fuelState.tabConfigurations);
     if (target && target !== "dashboard")
       setActiveTab(NAVIGATION_LEGACY_ALIASES[target] ?? target);
@@ -475,6 +482,9 @@ function HomeContent() {
         handleOpenStationManager,
       );
   }, []);
+
+  useStationRules();
+  useIdleSignOut();
 
   // Automation notification toast — listens for `automation:notify`
   // CustomEvents fired by the automation engine (e.g. auto-reorder created)
@@ -978,7 +988,9 @@ function HomeContent() {
                     setActiveTab(tab);
                   }}
                 >
-                  {renderTabContent()}
+                  <LockedTab tab={activeTab} title={resolveTabLabel(activeTab)}>
+                    {renderTabContent()}
+                  </LockedTab>
                 </FeatureWorkspaceShell>
               </Suspense>
             </div>
@@ -994,6 +1006,7 @@ function HomeContent() {
 
           {/* Mobile Bottom Navigation - NO duplicate AI here */}
           <DocumentIntake canOpen={canAccessTab} />
+          <PhoneBar onCallScreen={activeTab === "communication"} />
           <MobileBottomNav
             activeTab={activeTab}
             onTabChange={(tab) => {

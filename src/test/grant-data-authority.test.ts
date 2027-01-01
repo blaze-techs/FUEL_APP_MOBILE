@@ -63,30 +63,21 @@ describe("cloudflare integrations relay", () => {
   });
 });
 
-describe("owner-side snapshot publication action", () => {
+describe("figures for a member with a sign-in name", () => {
   const source = read("src/server/vercel-api/_lib/integrations-core.ts");
 
-  it("is registered in the dispatcher", () => {
-    expect(source).toContain('case "station-snapshot-build":');
+  it("checks the password or a signed pass, and that the sign-in is on", () => {
+    expect(source).toContain('case "member-data":');
+    expect(source).toContain("rpc/verify_access_code");
+    expect(source).toContain("timingSafeEqual");
+    expect(source).toContain("enabled=eq.true");
   });
 
-  it("is NOT a public action (it returns full station data)", () => {
-    const handler = read("src/server/vercel-api/integrations.ts");
-    const publicBlock = handler.slice(
-      handler.indexOf("PUBLIC_ACTIONS = new Set(["),
-      handler.indexOf("]);", handler.indexOf("PUBLIC_ACTIONS = new Set([")),
+  it("never puts the figures in an open file", () => {
+    expect(source).not.toContain('"station-snapshot-build"');
+    expect(read("src/react-app/lib/station-snapshot-service.ts")).not.toContain(
+      ".upload(",
     );
-    expect(publicBlock).not.toContain("station-snapshot-build");
-  });
-
-  it("refuses a caller who is not the station owner", () => {
-    expect(source).toContain("Only the station owner can publish");
-    expect(source).toContain("caller !== ownerId");
-  });
-
-  it("builds the snapshot from the authoritative rows with a full tab set", () => {
-    expect(source).toContain("buildStationSnapshotForGrant(");
-    expect(source).toContain("allowedTabs: []");
   });
 });
 
@@ -98,9 +89,9 @@ describe("member portal never shows a stale copy for a denied grant", () => {
     expect(source).toContain('outcome.state === "denied"');
   });
 
-  it("returns early on a denial instead of falling back to the snapshot", () => {
+  it("returns early on a denial instead of reading another way", () => {
     const deniedAt = source.indexOf('outcome.state === "denied"');
-    const fallbackAt = source.indexOf("await getStationSnapshot(sid)");
+    const fallbackAt = source.indexOf("await fetchMemberData({ pass");
     expect(deniedAt).toBeGreaterThan(-1);
     expect(fallbackAt).toBeGreaterThan(deniedAt);
     // The denial branch must clear the snapshot and stop.

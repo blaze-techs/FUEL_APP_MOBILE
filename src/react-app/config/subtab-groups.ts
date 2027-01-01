@@ -1,7 +1,7 @@
 /**
  * Sub-tab groups.
  *
- * Modules with many sub-tabs (Settings 19, Stock 16, Customers 8, …) used to
+ * Modules with many sub-tabs (Stock 16, Customers 8, …) used to
  * render one long horizontally-scrolling strip with the scrollbar hidden, so
  * anything past the right edge was effectively invisible. Related tabs are now
  * collected under short group headings and the strip wraps instead of
@@ -13,27 +13,6 @@
  * Group order follows the order of first appearance in the host's tab list.
  */
 export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
-  settings: {
-    general: "Station",
-    company: "Station",
-    finance: "Station",
-    docs: "Station",
-    documents: "Station",
-    domain: "Connections",
-    roles: "Access & alerts",
-    security: "Access & alerts",
-    notifications: "Access & alerts",
-    notify: "Access & alerts",
-    appearance: "Look & layout",
-    tabs: "Look & layout",
-    modules: "Look & layout",
-    features: "Look & layout",
-    integrations: "Connections",
-    api: "Connections",
-    automation: "Connections",
-    deployment: "Connections",
-    system: "System",
-  },
   credit: {
     accounts: "Accounts",
     reminders: "Collections",
@@ -99,21 +78,13 @@ export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
   },
   team: {
     team: "People",
-    roles: "People",
     teams: "People",
-    shifts: "Scheduling",
-    leave: "Scheduling",
-    performance: "Insights",
-    activity: "Insights",
-  },
-  data: {
-    overview: "Overview",
-    backup: "Protect",
-    recovery: "Protect",
-    sync: "Sync",
-    cloud: "Sync",
-    storage: "Sync",
-    diagnostics: "Diagnostics",
+    shifts: "Time",
+    leave: "Time",
+    performance: "Time",
+    access: "The app",
+    roles: "The app",
+    activity: "The app",
   },
   integration: {
     "payment-setup": "Set up",

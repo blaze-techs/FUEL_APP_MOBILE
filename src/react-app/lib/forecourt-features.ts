@@ -458,6 +458,35 @@ export function toCsv(rows: (string | number | null | undefined)[][]): string {
     .join("\n");
 }
 
+/** Rows of a CSV file, with quoted values, commas, semicolons or tabs. */
+export function parseCsv(raw: string): string[][] {
+  const text = raw.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/, 1)[0] || "";
+  const sep = [",", ";", "\t"].reduce((a, b) =>
+    first.split(b).length > first.split(a).length ? b : a,
+  );
+  const rows: string[][] = [[]];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === sep || ch === "\n") {
+      rows[rows.length - 1].push(cell.trim());
+      cell = "";
+      if (ch === "\n") rows.push([]);
+    } else if (ch !== "\r") cell += ch;
+  }
+  rows[rows.length - 1].push(cell.trim());
+  return rows.filter((r) => r.some(Boolean));
+}
+
 export function downloadCsv(
   filename: string,
   rows: (string | number | null | undefined)[][],

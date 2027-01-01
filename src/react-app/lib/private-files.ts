@@ -74,3 +74,33 @@ export async function openPrivateFile(address: string): Promise<void> {
     throw e;
   }
 }
+
+/**
+ * A file that visitors without an account may read: the public page of a
+ * station and the copy for members with a sign-in name.
+ *
+ * The bucket became private, and "public" addresses stopped working for these
+ * files as well. Its rules still let anyone read them, but only when asked as a
+ * visitor, with the app's public key and without a person's own login.
+ */
+export async function readSharedJson<T>(path: string): Promise<T | null> {
+  const env = (import.meta as unknown as { env?: Record<string, string> }).env;
+  const url =
+    env?.VITE_SUPABASE_URL || "https://ojjscjwatikixlpshmub.supabase.co";
+  const key =
+    env?.VITE_SUPABASE_ANON_KEY ||
+    "sb_publishable_-uUkeBG1KzESv3O4v90rcw_jY9NxTc4";
+  const file = `${BUCKET}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const tries: Array<[string, Record<string, string>]> = [
+    [`${url}/storage/v1/object/${file}`, { apikey: key }],
+    [`${url}/storage/v1/object/public/${file}`, {}],
+  ];
+  for (const [address, headers] of tries)
+    try {
+      const res = await fetch(`${address}?t=${Date.now()}`, { headers });
+      if (res.ok) return (await res.json()) as T;
+    } catch {
+      /* the next address */
+    }
+  return null;
+}

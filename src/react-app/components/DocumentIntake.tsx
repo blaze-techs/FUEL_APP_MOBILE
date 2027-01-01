@@ -11,6 +11,7 @@ import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { COMPLIANCE_DOCS_KEY } from "@/react-app/lib/compliance-documents";
 import { getVATRate } from "@/react-app/config/pricing";
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
+import { isPicture } from "@/react-app/lib/file-text";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
   clientOf,
@@ -303,7 +304,11 @@ export default function DocumentIntake({
     setJobs((all) => all.map((j) => (j.id === id ? { ...j, ...p } : j)));
 
   const add = (r: IntakeRequest) => {
-    const files = r.files.filter(canRead).slice(0, MOST_AT_ONCE);
+    const files = r.files
+      .filter(canRead)
+      // Close Shift reads its photos itself, with more care.
+      .filter((f) => !(r.handled?.includes("shift") && isPicture(f)))
+      .slice(0, MOST_AT_ONCE);
     setJobs((all) => [
       ...all.filter((j) => j.state !== "saved" && j.state !== "empty"),
       ...files.map((file) => ({
@@ -400,17 +405,20 @@ export default function DocumentIntake({
     };
   };
 
-  // One file at a time, so the screen's own reader is not kept waiting.
-  const busy = jobs.some((j) => j.state === "reading");
+  // Three files at a time: one by one, ten photos took minutes.
+  const busy = jobs.filter((j) => j.state === "reading").length >= 3;
   const next = busy ? undefined : jobs.find((j) => j.state === "waiting");
   useEffect(() => {
     if (!next) return;
     patch(next.id, { state: "reading" });
     void (async () => {
       const today = todayLocalISO();
+      // Fetched while the file is being read, not after it.
+      const savedNow = loadSaved();
       let read: Intake;
       try {
-        if (!next.asked) await new Promise((r) => setTimeout(r, 1500));
+        // A screen that reads the file itself goes first.
+        if (next.handled.length) await new Promise((r) => setTimeout(r, 600));
         read = await readDocument(next.file, {
           today,
           handled: next.handled,
@@ -422,7 +430,7 @@ export default function DocumentIntake({
         });
         return;
       }
-      const saved = await loadSaved();
+      const saved = await savedNow;
       if (station.current !== stationId) return;
       setData(saved);
       const items = read.items

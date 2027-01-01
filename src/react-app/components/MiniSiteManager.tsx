@@ -19,6 +19,7 @@
  * — so the owner never retypes anything.
  */
 
+import PictureField from "@/react-app/components/ui/PictureField";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Globe,
@@ -808,17 +809,11 @@ export default function MiniSiteManager({
               Images &amp; video
             </h3>
             <div className="mt-3 space-y-3">
-              <div>
-                <label className="mb-1 block text-xs text-gray-500 dark:text-gray-400">
-                  Hero image URL (used as the banner background)
-                </label>
-                <input
-                  value={config.heroImageUrl}
-                  onChange={(e) => patch({ heroImageUrl: e.target.value })}
-                  placeholder="https://…/forecourt.jpg"
-                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm bg-white text-gray-900 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
-                />
-              </div>
+              <PictureField
+                label="Picture at the top of the page"
+                value={config.heroImageUrl}
+                onChange={(heroImageUrl) => patch({ heroImageUrl })}
+              />
               {currentStation?.logo && (
                 <button
                   onClick={() =>

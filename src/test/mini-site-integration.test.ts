@@ -108,9 +108,11 @@ describe("integration never publishes or mutates", () => {
     expect(src).not.toContain("claimMiniSiteSlug");
   });
 
-  it("the Customers-tab card does not publish either", () => {
+  it("the Customers-tab card publishes only when a button is pressed", () => {
     const src = readSrc("src/react-app/components/StationPageCard.tsx");
-    expect(src).not.toContain("publishMiniSite");
-    expect(src).not.toContain("saveMiniSiteConfig");
+    // Only `put` publishes, and no effect calls it.
+    expect(src.match(/page\.publish\(/g)).toHaveLength(1);
+    for (const effect of src.split("useEffect(").slice(1))
+      expect(effect.split("}, [")[0]).not.toContain("put(");
   });
 });

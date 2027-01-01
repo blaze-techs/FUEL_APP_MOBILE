@@ -17559,3 +17559,32 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   Older ones without payments work. Quotations count under QUO, not INV.
 - **state.clients** holds both customer profiles and fuel statement sheets. Spread
   the saved record when writing one of them, or the other is lost.
+
+## 2027-01-01 (2): People, control, settings; a phone, rules, webhooks, keys, a data password
+
+- **A change anywhere is one event.** `cloudStorageService` compares what is saved
+  (`lib/activity-log.ts`) and, a few seconds later, writes `activity_log_<month>` and
+  fires `fuelpro:activity`. The Audit Trail, rules (`hooks/useStationRules.ts`) and
+  webhooks (`lib/web-events.ts`) all live from it. Add a new record to `KINDS` and it
+  works in all three. Mark pay and people `quiet`: their values must not be written down.
+- **Settings that do nothing are not allowed.** About forty switches were saved and
+  never read; they are gone, and so are connectors that only kept a password and the
+  pump control board that controlled nothing. Before adding a switch, add what reads it.
+- **Backups, restore, records and erasing** ask for the data password
+  (`components/DataLock.tsx`, `lib/data-lock.ts`): the account's own at first. Do not add
+  another way to export everything. Backups leave secrets out; restore keeps the saved
+  ones. `getAll(..., { throwOnFailure: true })` where "nothing" and "could not read"
+  must differ.
+- **Files that visitors read** (`mini-site/`) are in a private bucket. Read them with
+  `readSharedJson` (public key, no login). An owner may add such a file but the storage
+  rules do not let them replace or remove it, so `mini-site-put` does that on the server.
+- **Members with a sign-in name** get figures from `member-data`, which checks the
+  password or a signed pass each time. The open copy `station-snapshots/…` is no longer
+  made; the owner's app removes old ones.
+- **API keys** are `fpk_<station>_<random>`; only the SHA-256 is saved and
+  `api-read` compares it. They read, they never write.
+- **Plans**: only the server writes `app_subscription`. No feature checks the plan yet.
+- **The phone** is `lib/phone.ts`: `tel:` or SIP over WSS with JsSIP. The line is kept per
+  device. Payroll rates are in `lib/kenya-payroll.ts` with the day they were checked.
+- **Known hole**: the database rule `station_members_self_update` lets a member change
+  their own role. It needs a migration in Supabase; the app cannot close it.

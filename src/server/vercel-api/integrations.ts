@@ -191,7 +191,14 @@ export default async function handler(
     return;
   }
 
-  if (req.method !== "POST") {
+  const wanted = new URLSearchParams((req.url || "").split("?")[1] || "").get(
+    "action",
+  );
+  // Other systems read with GET; everything else here changes something.
+  if (
+    req.method !== "POST" &&
+    !(req.method === "GET" && wanted === "api-read")
+  ) {
     out.status(405).json({ success: false, error: "POST required" });
     return;
   }
@@ -200,7 +207,11 @@ export default async function handler(
     new URLSearchParams((req.url || "").split("?")[1] || ""),
   );
   const action = String(qs.action || "").trim();
-  const body = await readBody(req);
+  const body = req.method === "GET" ? {} : await readBody(req);
+  if (action === "api-read")
+    body.apiKey = String(req.headers.authorization || "")
+      .replace(/^Bearer\s+/i, "")
+      .trim();
 
   if (!action) {
     out.status(400).json({ success: false, error: "Missing action parameter" });
@@ -218,6 +229,10 @@ export default async function handler(
     const PUBLIC_ACTIONS = new Set([
       "company-grant-redeem",
       "company-grant-data",
+      // A name and password, or the pass given for them, are checked inside.
+      "member-data",
+      // The owner's API key is checked inside.
+      "api-read",
       // Anonymous, best-effort analytics for a public station mini site. The
       // visitor has no session by definition (the site is public), and the
       // handler validates the slug itself. It writes nothing but a counter.

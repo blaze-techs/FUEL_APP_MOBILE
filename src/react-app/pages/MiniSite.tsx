@@ -21,6 +21,7 @@
  *    correct in the visitor's timezone-agnostic station clock.
  */
 
+import { todayLocalISO } from "@/react-app/lib/dates";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link } from "react-router";
 import {
@@ -429,6 +430,15 @@ export default function MiniSite() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
       {/* ── Hero ─────────────────────────────────────────────────────────── */}
+      {doc.notice &&
+        (!doc.noticeUntil || doc.noticeUntil >= todayLocalISO()) && (
+          <p
+            role="status"
+            className="bg-amber-400 px-4 py-2 text-center text-sm font-semibold text-gray-950"
+          >
+            {doc.notice}
+          </p>
+        )}
       <header className={`relative ${preset.hero} text-white`}>
         {doc.heroImageUrl && (
           <img
@@ -540,7 +550,10 @@ export default function MiniSite() {
                 className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 transition hover:brightness-110"
                 style={{ backgroundColor: primary }}
               >
-                <Phone size={15} /> WhatsApp us
+                {/* Links get the accent colour: here that is the background. */}
+                <span className="inline-flex items-center gap-2 text-slate-900">
+                  <Phone size={15} /> WhatsApp us
+                </span>
               </a>
             )}
             {mapUrl && (
@@ -860,6 +873,16 @@ export default function MiniSite() {
                     <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 line-clamp-3">
                       {b.excerpt}
                     </p>
+                  )}
+                  {b.body && (
+                    <details className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
+                      <summary className="cursor-pointer font-medium">
+                        Read it all
+                      </summary>
+                      <p className="mt-2 whitespace-pre-line leading-relaxed">
+                        {b.body}
+                      </p>
+                    </details>
                   )}
                   <p className="mt-2 text-[11px] text-slate-400">
                     {b.author || ""}

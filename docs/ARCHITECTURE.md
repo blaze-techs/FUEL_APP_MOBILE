@@ -28,25 +28,28 @@ host tab.
 | `credit` | `CreditManagement.tsx` | accounts / fleet / reminders / statements / portal / aging / pricelists / emissions | `credit_accounts`, `credit_transactions`, `fleet_cards`, `fleet_telemetry` (alarms), `farm_equipment`, `fleet_emissions`, `customer_price_lists`, `debt_reminders` |
 | `customers` | `CustomerLoyalty.tsx` | customers / segments / promos / punchcards / history / complaints / tiers | `loyalty_customers`, `promoRules`, `punch_cards`, `customer_complaints`, `loyalty_tier_config` |
 | `mpesa` | `MPESAAnalyzer.tsx` | pattern / AI | `mpesa_transactions` (write/sync via `addBatchTransactions`), `mpesa_config` |
-| `payroll` | `PayrollSystem.tsx` | advances, payslip sub-tabs | `payroll_employees`, `payroll_settings`, `staff_loans`, `payroll_payslip_config`, `payroll_payslip_log`, `payroll_shortlink_*` |
+| `payroll` | `PayrollSystem.tsx` | employees, payslips, advances, commissions, settings | `payroll_employees`, `payroll_settings`, `staff_loans`, `payroll_payslip_records`, `payroll_payslip_config` |
 | `suppliers` | `SupplierManagement.tsx` | suppliers / orders / purchases / contracts / scorecard | `suppliers_data`, `purchase_orders`, `supplier_contracts` |
-| `expenses` | `ExpenseTracker.tsx` | expense / analytics | `expenses_data`, `expense_budget` |
+| `expenses` | `ExpenseTracker.tsx` | list / analytics | `expenses_data`, `expense_budget`; shift costs, deliveries and maintenance (read, through `lib/spending.ts`) |
 | `fueltypes` | `FuelTypesManager.tsx` | main / priceboard / fuel-quality / rate-history | `fuel_types_config` (+ derives compact-blob prices), `fuel_quality_records`, `price_history_data` |
-| `team` | `TeamManager.tsx` | team / role / shifts / activity/health | `team_members`, `team_invites`, `role_tab_grants`, `custom_roles`, `__perm_overrides__`, `shift_data`, `shift_employees`, `station_access_codes` (table), `attendant_kpi` |
+| `team` | `TeamManager.tsx` | team / teams / shifts / leave / performance / access / roles / activity | `shift_employees`, `shift_data`, `leave_requests_data`, `station_teams`, `custom_roles`, `role_tab_grants`, `station_access_codes` and `station_members` (tables) |
 | `generator` | `GeneratorFuelTracker.tsx` | runtime, fuel, readings, cuts, setup | `generator_fuel_tracker`, `power_outages`, `expenses_data` (refuels kept as expenses) |
 | `maintenance` | `MaintenanceTracker.tsx` | maintenance + stacked panels | `maintenance_records`, `utility_readings`, `power_outages`, `energy_mix_log`, `battery_health`, `hose_log`, `pm_checklists` |
 | `reports` | `ReportsCenter.tsx` | overall / daybook / losscontrol / bankledger / cashflow / stationpnl / profit-loss / expenses / vat-return / daily-sales / kra-summary | `daybook_entries` (`daybook`), `bank_ledger_accounts`, `bank_ledger_entries`, derived from POS + compact blob |
-| `analytics` | `AdvancedAnalytics.tsx` | single | `sales_enhanced`, `inventory`, `pumps` DB tables (read) + compact blob |
-| `audit` | `AuditTrail.tsx` | single | `audit_log` |
-| `communication` | `Communication.tsx` | contacts / messages / templates / settings | `comm_contacts`, `comm_messages`, `comm_templates`, `comm_integration_config` |
+| `analytics` | `AdvancedAnalytics.tsx` | analytics / outlook | saved shifts and shop sales (read, through `lib/trends.ts`) |
+| `audit` | `AuditTrail.tsx` | single | `activity_log_<month>`, `immutable_audit_log` (table, read) |
+| `communication` | `Communication.tsx` | contacts / messages / templates / calls / complaints / settings | `comm_contacts`, `comm_messages`, `comm_templates`, `comm_integration_config`, `call_center_calls`, `call_center_followups`, `customer_complaints` |
 | `documents` | `DocumentCenter.tsx` | documents / converter | `user_documents` (table), Storage `fuelpro-files/documents/`, `converter_jobs` |
-| `data` | `DataManager.tsx` | overview / backup / clear / seed / storage & egress | `erp_export_state`, `app_kv` introspection, `fuelpro_realtime_enabled` flag (localStorage flag mirrors the guard) |
-| `integration` | `IntegrationHub.tsx` | connectors / webhooks / apikeys / logs / payment-setup | `in_connectors`, `in_webhooks`, `in_apikeys`, `in_logs`, `mpesa_config`, `kopokopo_config`, `payhero_config` |
-| `regional` | `Compliance.tsx` | 10 sections incl. safety + hsse | country-scoped `compliance_permits_<CODE>`, `safety_inspections`, `hsse_permits` |
+| `data` | `DataManager.tsx` | overview / backup / records / device / password | every record (`lib/cloud-backup.ts`), `last_backup`, `data_lock` |
+| `integration` | `IntegrationHub.tsx` | payment-setup / connectors / hardware / webhooks / apikeys / logs | `mpesa_config`, `kopokopo_config`, `payhero_config`, `comm_integration_config` (read), `integration_webhooks`, `integration_apikeys`, `integration_deliveries`, `forecourt_devices` |
+| `regional` | `Compliance.tsx` | today / deadlines / documents / safety / rules | `compliance_documents`, `compliance_done`, `safety_inspections` |
 | `news` | `News.tsx` | articles / channels / tv / radio | `news_bookmarks`, `news_read`, `live_feed_favorites`, `live_feed_history`, `live_feed_analytics`, `live_feed_reminders`, `live_feed_subtitle_lang` |
 | `terminal` | `TerminalSessions.tsx` | single (opens/closes sessions) | DB `terminal_sessions` (table), `shift_handovers`, `gift_vouchers`, `discount_approvals` |
-| `automation` | `AutomationPanel.tsx` | settings / reorders / log | `automation_config_*`, `automation_reorder_log` |
-| `settings` | `GeneralSettings.tsx` | general / module-behavior / api / deployment | general_settings_v1 (cloud), `prefs.defaultTab`, `prefs.rememberLastTab` |
+| `automation` | `AutomationPanel.tsx` | rules / reorders / log | `automation_rules`, `automation_runs`, `automation_prefs`, `auto_reorders` |
+| `settings` | `GeneralSettings.tsx` | company / finance / documents / alerts / security / appearance / tabs / about | compact blob (`companyData`, tabs), `stations` (table), `documents_config`, `alert_prefs`, user preferences |
+| `webstudio` | `WebStudio.tsx` | mini / blog / pictures / team / reviews / questions / jobs | `web_studio_content`, `mini_site_config`, `mini-site/<slug>/site.json` (file) |
+| `agreements` | `AgreementsPanel.tsx` | single | `agreements` |
+| `subscription` | `SubscriptionPanel.tsx` | single | `app_subscription`, `app_subscription_payments` (only the server writes them) |
 
 Within InventoryManagement the Tank Monitor stack is now: **TankMonitor +
 TheftAnomalyDetector + AutoReplenishment + EvaporationDriftDetector +
@@ -79,11 +82,11 @@ feature allowed to write it; every other feature MUST read through the same
 | Handover notes (`shift_handovers`) | `ShiftHandoverChecklist` (TerminalSessions) | **Team → Shifts + Payroll should subscribe** (boundary violation tracked below) |
 | Access codes (`station_access_codes`) | `TeamManager` | `StationAccess.tsx` page, `StationManager` Access sub-tab (read) |
 | Permissions (`team_role_grants`, `custom_roles`, `__perm_overrides__`) | `TeamManager` (PermissionContext thinks of ui grid) | `PermissionContext` (`canDo`), `TeamManager.RolesAndPermissionsView` |
-| Employee + shifts (`shift_data`, `shift_employees`) | `ShiftManagement` (Team sub tab) | Payroll (employees list for payslip), AttendantPerformance (KPIs), ShiftHandoverChecklist (suggests) |
+| Employee + shifts (`shift_data`, `shift_employees`) | `team/PeopleView`, `team/RotaView` through `useStaff()` | Results, Payroll, Commissions, Projects, Shift plan |
 | Maintenance (`maintenance_records`) | `MaintenanceTracker` | FuelOffloading (trailer status), UtilityTracker (utilities costs), ExpenseTracker (suggest to record expense cross-tab) |
 | Purchases (`purchase_orders`) | `SupplierManagement` | SupplierScorecard (scored), DeliveryTracker (delivery assignment), FuelOffloading (delivery amount expectation), StaffAdvanceLoans/LoanRegister (advance deduction from payroll?) |
 | Stations (`stations` table) | `StationContext` | every station-scoped feature + CombinedStationsView + FuelContext |
-| App KV envelope (`app_kv`) | all cloud features via `cloudStorageService` | DataManager.Storage&Egress introspection, Founder `Cloud KV Inspector` |
+| App KV envelope (`app_kv`) | all cloud features via `cloudStorageService` | DataManager (Records), Founder `Cloud KV Inspector` |
 
 ---
 
@@ -103,6 +106,12 @@ feature allowed to write it; every other feature MUST read through the same
 | A PDF to preview, download or share | `lib/invoice-pdf.ts`, `lib/statement-pdf.ts` with `components/PdfPreview.tsx` |
 | The generator's hours and burn | `lib/generator.ts` |
 | The folder of a document | `lib/document-filing.ts` |
+| Everybody who works here | `useStaff()` |
+| Costs, from wherever they were typed | `allSpending` in `lib/spending.ts` |
+| Deductions from pay | `lib/kenya-payroll.ts` |
+| Sales by day and weekday, and the next days | `lib/trends.ts` |
+| Who changed what | `lib/activity-log.ts` |
+| What the bell shows | `lib/open-alerts.ts` |
 
 `lib/data-matrix.ts` lists which screens write and read each shared record, and
 a test fails when one of them is cut off. Add a new tab there.

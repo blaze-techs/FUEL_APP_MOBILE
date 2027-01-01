@@ -1,53 +1,30 @@
-import { useState } from "react";
 import { Download, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { usePermissions } from "@/react-app/context/PermissionContext";
 import {
   BACKUP_DUE_DAYS,
   daysSinceBackup,
-  downloadCloudBackup,
   LAST_BACKUP_KEY,
   type LastBackup,
 } from "@/react-app/lib/cloud-backup";
-import { todayLocalISO } from "@/react-app/lib/dates";
-import { toastError, toastInfo, toastSuccess } from "@/react-app/lib/toast";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 
-/** When the last backup was made, with a button to make one now. */
+/** When the last backup was made, with a way to make one. */
 export default function BackupStatus({
   onlyWhenDue = false,
 }: {
   onlyWhenDue?: boolean;
 }) {
   const { hasPermission } = usePermissions();
-  const {
-    data: last,
-    setData,
-    loading,
-  } = useCloudKV<Partial<LastBackup>>(LAST_BACKUP_KEY, undefined, {});
-  const [busy, setBusy] = useState(false);
-
+  const { data: last, loading } = useCloudKV<Partial<LastBackup>>(
+    LAST_BACKUP_KEY,
+    undefined,
+    {},
+  );
   const days = daysSinceBackup(last);
   const due = days === null || days >= BACKUP_DUE_DAYS;
   if (loading || !hasPermission("canManageCloud") || (onlyWhenDue && !due))
     return null;
-
-  const backUp = async () => {
-    setBusy(true);
-    try {
-      const records = await downloadCloudBackup(
-        `fuelpro-cloud-backup-${todayLocalISO()}.json`,
-      );
-      if (records === 0) toastInfo("There is no data to back up yet.");
-      else {
-        setData({ at: new Date().toISOString(), records });
-        toastSuccess(`Backup downloaded (${records} records). Keep it safe.`);
-      }
-    } catch {
-      toastError("Backup failed. Check your connection and try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const Icon = due ? ShieldAlert : ShieldCheck;
   return (
@@ -64,14 +41,13 @@ export default function BackupStatus({
           ? "No complete backup yet. Backups made before 31 December 2026 may be missing records."
           : `Last backup: ${days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`} (${last?.records ?? 0} records).${due ? " Time for a new one." : ""}`}
       </span>
+      {/* The password is asked there. */}
       <button
         type="button"
-        onClick={backUp}
-        disabled={busy}
-        className="inline-flex items-center gap-2 rounded-lg border border-current px-3 py-2 font-medium disabled:opacity-50"
+        onClick={() => navigateToTab("data", { subTab: "backup" })}
+        className="inline-flex items-center gap-2 rounded-lg border border-current px-3 py-2 font-medium"
       >
-        <Download size={14} />
-        {busy ? "Preparing..." : "Back up now"}
+        <Download size={14} /> Make a backup
       </button>
     </div>
   );

@@ -1,122 +1,75 @@
-import { useRef, useEffect, useState } from "react";
-
-interface SignatureCanvasProps {
-  onSave: (dataUrl: string) => void;
-  onClear?: () => void;
-}
+/* Signing with a finger, a pen or the mouse. */
+import { useRef, useState } from "react";
 
 export default function SignatureCanvas({
   onSave,
   onClear,
-}: SignatureCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [isDrawing, setIsDrawing] = useState(false);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 2;
-    ctx.lineCap = "round";
-  }, []);
-
-  const startDrawing = (
-    e:
-      React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
-  ) => {
-    setIsDrawing(true);
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x =
-      "touches" in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y =
-      "touches" in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.beginPath();
-    ctx.moveTo(x, y);
+}: {
+  onSave: (dataUrl: string) => void;
+  onClear?: () => void;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  const [signed, setSigned] = useState(false);
+  /** The canvas is shown wider or narrower than its own 600 by 220 dots. */
+  const at = (e: React.PointerEvent) => {
+    const c = canvas.current!;
+    const box = c.getBoundingClientRect();
+    return [
+      ((e.clientX - box.left) * c.width) / box.width,
+      ((e.clientY - box.top) * c.height) / box.height,
+    ] as const;
   };
-
-  const draw = (
-    e:
-      React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
-  ) => {
-    if (!isDrawing) return;
-
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x =
-      "touches" in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y =
-      "touches" in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.lineTo(x, y);
-    ctx.stroke();
-  };
-
-  const stopDrawing = () => {
-    setIsDrawing(false);
-  };
-
-  const handleClear = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    onClear?.();
-  };
-
-  const handleSave = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const dataUrl = canvas.toDataURL("image/png");
-    onSave(dataUrl);
-  };
-
   return (
-    <div className="space-y-4">
+    <div className="space-y-2">
       <canvas
-        ref={canvasRef}
-        width={400}
-        height={200}
-        onMouseDown={startDrawing}
-        onMouseMove={draw}
-        onMouseUp={stopDrawing}
-        onMouseLeave={stopDrawing}
-        onTouchStart={startDrawing}
-        onTouchMove={draw}
-        onTouchEnd={stopDrawing}
-        className="border border-gray-300 dark:border-gray-600 rounded-lg bg-white cursor-crosshair w-full"
+        ref={canvas}
+        width={600}
+        height={220}
+        aria-label="Sign here"
+        className="w-full cursor-crosshair touch-none rounded-lg border border-gray-400 bg-white"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const ctx = canvas.current?.getContext("2d");
+          if (!ctx) return;
+          drawing.current = true;
+          ctx.strokeStyle = "#0a0e17";
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(...at(e));
+        }}
+        onPointerMove={(e) => {
+          if (!drawing.current) return;
+          const ctx = canvas.current?.getContext("2d");
+          ctx?.lineTo(...at(e));
+          ctx?.stroke();
+          if (!signed) setSigned(true);
+        }}
+        onPointerUp={() => (drawing.current = false)}
+        onPointerCancel={() => (drawing.current = false)}
       />
       <div className="flex gap-2">
         <button
-          onClick={handleClear}
-          className="px-4 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 rounded-lg"
+          type="button"
+          className="btn btn-primary"
+          disabled={!signed}
+          onClick={() => onSave(canvas.current!.toDataURL("image/png"))}
         >
-          Clear
+          Use this signature
         </button>
         <button
-          onClick={handleSave}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+          type="button"
+          className="btn btn-outline"
+          onClick={() => {
+            const c = canvas.current!;
+            c.getContext("2d")?.clearRect(0, 0, c.width, c.height);
+            setSigned(false);
+            onClear?.();
+          }}
         >
-          Save Signature
+          Clear
         </button>
       </div>
     </div>

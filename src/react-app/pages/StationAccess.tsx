@@ -12,6 +12,7 @@ import {
 import {
   loginWithAccessCode,
   getAccessSession,
+  saveAccessSession,
   clearAccessSession,
   lookupStation,
   type StationAccessSession,
@@ -25,7 +26,7 @@ import {
 } from "@/react-app/lib/company-grant-service";
 import { isWindowVisible } from "@/react-app/lib/visibility";
 import {
-  getStationSnapshot,
+  fetchMemberData,
   type StationSnapshot,
 } from "@/react-app/lib/station-snapshot-service";
 import MemberPortal from "@/react-app/components/MemberPortal";
@@ -223,6 +224,22 @@ export default function StationAccess() {
         stationOwnerId,
         stationId,
       );
+      const data = await fetchMemberData({
+        stationId: s.stationId,
+        username,
+        password,
+      });
+      if (data.state !== "ok") {
+        clearAccessSession();
+        throw new Error(
+          "The station's figures could not be loaded. Check your connection and try again.",
+        );
+      }
+      s.pass = data.pass;
+      saveAccessSession(s);
+      setSnapshot(data.snapshot);
+      setDataSource("live");
+      setPassword("");
       setSession(s);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed.");
@@ -238,8 +255,7 @@ export default function StationAccess() {
   // view can never contradict the owner view (the old published snapshot was a
   // stale partial copy — prices lagged and sales/staff read as zero).
   //
-  // FALLBACK: the owner-published snapshot, used only when the backend is
-  // unreachable, so an offline member still sees something.
+  // Without a connection the figures already on the screen stay.
   const [dataSource, setDataSource] = useState<"live" | "snapshot" | "none">(
     "none",
   );
@@ -272,14 +288,30 @@ export default function StationAccess() {
             return;
           }
         }
-        const snap = await getStationSnapshot(sid);
-        setSnapshot(snap);
-        setDataSource(snap ? "snapshot" : "none");
+        const data = session?.pass
+          ? await fetchMemberData({ pass: session.pass })
+          : session?.grantCode
+            ? ({ state: "unavailable" } as const)
+            : ({ state: "signed-out" } as const);
+        if (data.state === "ok") {
+          setSnapshot({ ...data.snapshot, stationId: sid });
+          setDataSource("live");
+          setDeniedReason("");
+        } else if (data.state === "signed-out") {
+          clearAccessSession();
+          setSession(null);
+          setSnapshot(null);
+          setDataSource("none");
+          setError("Please sign in again.");
+        } else {
+          // No connection: what is on the screen stays, marked as not live.
+          setDataSource((d) => (d === "live" ? "snapshot" : d));
+        }
       } finally {
         setSnapshotLoading(false);
       }
     },
-    [session?.grantCode],
+    [session?.grantCode, session?.pass],
   );
 
   useEffect(() => {

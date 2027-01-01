@@ -1,450 +1,778 @@
 /**
- * AutomationPanel.tsx
- *
- * User-facing control panel for the automation "brain". Users can:
- * - Toggle automation reactions (auto-reorder, auto-record stock, auto-refresh)
- * - View the automation event log (what the brain did)
- * - View/fulfill auto-generated reorder suggestions
- * - Adjust thresholds
- *
- * Everything is cloud-backed (automation_prefs + automation_log keys) so
- * settings sync across devices.
+ * Automation Engine: the station's own rules, ordering when stock is low, and
+ * what ran. What a rule can do is in `lib/rules`.
  */
-import React, { useState, useEffect, useCallback } from "react";
+import { useEffect, useState } from "react";
 import {
-  Bot,
   Bell,
-  RefreshCw,
-  ShoppingCart,
+  History,
+  ListChecks,
   Package,
+  Pencil,
+  Play,
+  Plus,
+  ShoppingCart,
   Trash2,
-  Loader2,
-  ToggleLeft,
-  ToggleRight,
-  Activity,
-  ArrowRight,
-  Warehouse,
 } from "lucide-react";
+import SubTabBar from "@/react-app/components/SubTabBar";
+import { Ask, Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { runRule } from "@/react-app/hooks/useStationRules";
+import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import {
-  automation,
-  getAutomationPrefs,
-  saveAutomationPrefs,
-  getAutomationLog,
-  clearAutomationLog,
-  getAutoReorders,
+  dismissReorder,
   fulfillReorder,
+  getAutomationPrefs,
+  getAutoReorders,
+  saveAutomationPrefs,
   type AutomationPreferences,
-  type AutomationLogEntry,
 } from "@/react-app/lib/automation-engine";
-import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
+import { missingFor, type CommConfig } from "@/react-app/lib/messaging";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
+import {
+  DAYS,
+  IDEAS,
+  inWords,
+  readRules,
+  RULES_KEY,
+  RUNS_KEY,
+  WORDS,
+  wrongRule,
+  type Rule,
+  type Run,
+  type Then,
+  type When,
+} from "@/react-app/lib/rules";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { FOLLOWABLE, HOOKS_KEY, readHooks } from "@/react-app/lib/web-events";
 
-type SubTab = "settings" | "log" | "reorders";
-
-const SUB_TABS: { id: SubTab; label: string; icon: any }[] = [
-  { id: "settings", label: "Settings", icon: Bot },
-  { id: "reorders", label: "Auto-Reorders", icon: ShoppingCart },
-  { id: "log", label: "Activity Log", icon: Activity },
+type View = "rules" | "reorders" | "log";
+const TABS = [
+  { id: "rules", label: "Rules", icon: ListChecks },
+  { id: "reorders", label: "Ordering", icon: ShoppingCart },
+  { id: "log", label: "What ran", icon: History },
 ];
+const box =
+  "rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
+const text = "text-sm text-gray-700 dark:text-gray-200";
 
 export default function AutomationPanel() {
-  const [subTab, setSubTab] = useState<SubTab>("settings");
-  const [prefs, setPrefs] = useState<AutomationPreferences | null>(null);
-  const [log, setLog] = useState<AutomationLogEntry[]>([]);
-  const [reorders, setReorders] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    const [p, l, r] = await Promise.all([
-      getAutomationPrefs(),
-      getAutomationLog(),
-      getAutoReorders(),
-    ]);
-    setPrefs(p);
-    setLog(l);
-    setReorders(r.filter((x: any) => x.status === "pending"));
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  const togglePref = async (key: keyof AutomationPreferences, value: any) => {
-    if (!prefs) return;
-    const updated = { ...prefs, [key]: value };
-    setPrefs(updated);
-    setSaving(true);
-    try {
-      await saveAutomationPrefs(updated);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const toggleNotification = async (key: string, value: boolean) => {
-    if (!prefs) return;
-    const updated = {
-      ...prefs,
-      notifications: { ...prefs.notifications, [key]: value },
-    };
-    setPrefs(updated);
-    setSaving(true);
-    try {
-      await saveAutomationPrefs(updated);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleFulfillReorder = async (id: string, qty: number) => {
-    await fulfillReorder(id, qty);
-    loadAll();
-  };
-
-  const handleClearLog = async () => {
-    await clearAutomationLog();
-    setLog([]);
-  };
-
-  if (loading || !prefs) {
-    return (
-      <div className="flex justify-center h-full">
-        <div className="text-center">
-          <Loader2 className="w-12 h-12 text-amber-500 animate-spin mx-auto mb-4" />
-          <p className="text-gray-400">Loading automation settings...</p>
-        </div>
-      </div>
-    );
-  }
-
+  const [view, setView] = useState<View>("rules");
+  useSubTabDeepLink("automation", (v: string) =>
+    setView((v === "settings" ? "rules" : v) as View),
+  );
   return (
-    <div className="p-6">
-      <div className="mb-6 flex items-center gap-3">
-        <div className="w-12 h-12 bg-amber-500/20 rounded-xl flex items-center justify-center">
-          <Bot className="w-6 h-6 text-amber-400" />
-        </div>
-        <div>
-          <h1 className="text-2xl font-bold text-white">Automation Engine</h1>
-          <p className="text-gray-400 text-sm mt-1">
-            The site's brain — automatically moves data, creates reorders, and
-            keeps everything in sync
-          </p>
-        </div>
-        {saving && (
-          <span className="ml-auto text-amber-400 text-sm flex items-center gap-1">
-            <Loader2 size={14} className="animate-spin" /> Saving...
-          </span>
-        )}
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+          Automation Engine
+        </h2>
+        <p className={text}>
+          Let the app watch the station and tell you, or others, when something
+          happens.
+        </p>
       </div>
+      <SubTabBar
+        host="automation"
+        tabs={TABS}
+        active={view}
+        onChange={(v) => setView(v as View)}
+      />
+      {view === "rules" && <Rules />}
+      {view === "reorders" && <Ordering />}
+      {view === "log" && <WhatRan />}
+    </div>
+  );
+}
 
-      {/* Quick Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-        <div className="bg-white/5 border border-white/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-400">Active Automations</p>
-          <p className="text-lg font-bold text-amber-400">
-            {
-              [
-                prefs.autoReorderEnabled,
-                prefs.autoRecordStockOnProductEdit,
-                prefs.autoRefreshDashboard,
-                prefs.autoSyncPricesAcrossTabs,
-              ].filter(Boolean).length
-            }
-          </p>
-        </div>
-        <div className="bg-white/5 border border-white/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-400">Pending Reorders</p>
-          <p className="text-lg font-bold text-blue-400">{reorders.length}</p>
-        </div>
-        <div className="bg-white/5 border border-white/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-400">Log Entries</p>
-          <p className="text-lg font-bold text-emerald-400">{log.length}</p>
-        </div>
-        <div className="bg-white/5 border border-white/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-400">Notifications</p>
-          <p className="text-lg font-bold text-purple-400">
-            {prefs.notifications
-              ? Object.values(prefs.notifications).filter(Boolean).length
-              : 0}
-          </p>
-        </div>
-      </div>
+const EMPTY: Rule = {
+  id: "",
+  name: "",
+  on: true,
+  when: { kind: "change", tab: "expenses", action: "added" },
+  then: { kind: "show", text: "{who} added {what}" },
+};
 
-      <div className="flex gap-2 mb-6 overflow-x-auto pb-2">
-        {SUB_TABS.map((tab) => (
+function Rules() {
+  const { currentStation } = useStations();
+  const stationId = currentStation?.id;
+  const { data, setData, loading } = useCloudKV<Rule[]>(
+    RULES_KEY,
+    stationId,
+    [],
+  );
+  const { data: runs } = useCloudKV<Run[]>(RUNS_KEY, stationId, []);
+  const rules = readRules(data);
+  const [form, setForm] = useState<Rule | null>(null);
+  const [gone, setGone] = useState<Rule | null>(null);
+  const [busy, setBusy] = useState("");
+  const last = (id: string) =>
+    (Array.isArray(runs) ? runs : []).find((r) => r.ruleId === id);
+  const put = (r: Rule) =>
+    setData((l) => {
+      const now = readRules(l);
+      return now.some((x) => x.id === r.id)
+        ? now.map((x) => (x.id === r.id ? r : x))
+        : [...now, r];
+    });
+  const test = async (r: Rule) => {
+    if (!currentStation) return;
+    setBusy(r.id);
+    const run = await runRule(r, currentStation, {
+      id: "test",
+      at: new Date().toISOString(),
+      by: "You",
+      area: "Test",
+      tab: "automation",
+      action: "changed",
+      what: "a test",
+    });
+    setBusy("");
+    if (run.ok) toastSuccess("It works.");
+    else toastError(run.text);
+  };
+  const ideas = IDEAS.filter((i) => !rules.some((r) => r.name === i.name));
+  const [may, setMay] = useState(
+    typeof Notification === "undefined" ? "none" : Notification.permission,
+  );
+  return (
+    <div className="space-y-3">
+      {may === "default" && (
+        <div className={`${box} flex flex-wrap items-center gap-3 p-3`}>
+          <Bell size={18} />
+          <p className={`${text} flex-1 basis-52`}>
+            Notes can also come up on this device when the app is in the
+            background.
+          </p>
           <button
-            key={tab.id}
-            onClick={() => setSubTab(tab.id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap ${subTab === tab.id ? "bg-amber-500 text-white" : "bg-white/5 text-gray-400 hover:text-white"}`}
+            type="button"
+            className="btn btn-outline"
+            onClick={async () => setMay(await Notification.requestPermission())}
           >
-            <tab.icon size={16} />
-            {tab.label}
+            Allow
           </button>
-        ))}
-      </div>
-
-      {/* ── Settings ── */}
-      {subTab === "settings" && (
-        <div className="space-y-4 max-w-2xl">
-          <ToggleRow
-            icon={<ShoppingCart size={18} />}
-            label="Auto-Reorder"
-            description="Automatically creates reorder suggestions when stock drops below the reorder level"
-            value={prefs.autoReorderEnabled}
-            onChange={(v) => togglePref("autoReorderEnabled", v)}
-          />
-          <ToggleRow
-            icon={<Package size={18} />}
-            label="Auto-Record Stock on Product Edit"
-            description="When you edit a product's stock quantity, an inventory transaction audit record is created automatically"
-            value={prefs.autoRecordStockOnProductEdit}
-            onChange={(v) => togglePref("autoRecordStockOnProductEdit", v)}
-          />
-          <ToggleRow
-            icon={<RefreshCw size={18} />}
-            label="Auto-Refresh Dashboard"
-            description="Dashboard stats update in real-time when sales or prices change (no page reload needed)"
-            value={prefs.autoRefreshDashboard}
-            onChange={(v) => togglePref("autoRefreshDashboard", v)}
-          />
-          <ToggleRow
-            icon={<RefreshCw size={18} />}
-            label="Auto-Sync Prices Across Tabs"
-            description="When a fuel price changes on the Price Board, all other tabs update instantly"
-            value={prefs.autoSyncPricesAcrossTabs}
-            onChange={(v) => togglePref("autoSyncPricesAcrossTabs", v)}
-          />
-          <ToggleRow
-            icon={<Activity size={18} />}
-            label="Auto-Log Shift Totals"
-            description="When a shift closes, the totals are automatically logged for reporting"
-            value={prefs.autoLogShiftTotals}
-            onChange={(v) => togglePref("autoLogShiftTotals", v)}
-          />
-
-          {/* Reorder threshold */}
-          <div className="bg-white/5 border border-white/10 rounded-xl p-4">
-            <label className="text-white font-medium text-sm block mb-2">
-              Reorder Threshold Multiplier
-            </label>
-            <p className="text-gray-400 text-xs mb-3">
-              Multiplies the reorder level. E.g. 1.0 = reorder at the set level,
-              0.8 = reorder earlier, 1.5 = reorder later.
-            </p>
-            <div className="flex items-center gap-3">
+        </div>
+      )}
+      {form ? (
+        <RuleForm
+          rule={form}
+          onCancel={() => setForm(null)}
+          onSave={(r) => {
+            put({ ...r, id: r.id || crypto.randomUUID() });
+            setForm(null);
+            toastSuccess("The rule is saved.");
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => setForm(EMPTY)}
+        >
+          <Plus size={16} /> New rule
+        </button>
+      )}
+      {!loading && !rules.length && !form && (
+        <Empty>There are no rules yet. Start with one of these.</Empty>
+      )}
+      <ul className="space-y-2">
+        {rules.map((r) => {
+          const ran = last(r.id);
+          return (
+            <li key={r.id} className={`${box} flex flex-wrap gap-3 p-3`}>
               <input
-                type="range"
-                min="0.5"
-                max="2"
-                step="0.1"
-                value={prefs.autoReorderThresholdMultiplier}
-                onChange={(e) =>
-                  togglePref(
-                    "autoReorderThresholdMultiplier",
-                    parseFloat(e.target.value),
-                  )
-                }
-                className="flex-1 accent-amber-500"
+                type="checkbox"
+                className="mt-1 h-5 w-5"
+                aria-label={`${r.name}: on`}
+                checked={r.on}
+                onChange={(e) => put({ ...r, on: e.target.checked })}
               />
-              <span className="text-white font-medium text-sm w-12 text-right">
-                {prefs.autoReorderThresholdMultiplier.toFixed(1)}x
-              </span>
-            </div>
-          </div>
-
-          {/* Notifications */}
-          <div className="bg-white/5 border border-white/10 rounded-xl p-4">
-            <h3 className="text-white font-medium text-sm mb-3 flex items-center gap-2">
-              <Bell size={16} /> Notifications
-            </h3>
-            <div className="space-y-2">
-              <ToggleRow
-                compact
-                label="Low Stock Alerts"
-                value={prefs.notifications.lowStock}
-                onChange={(v) => toggleNotification("lowStock", v)}
-              />
-              <ToggleRow
-                compact
-                label="Reorder Created"
-                value={prefs.notifications.reorderCreated}
-                onChange={(v) => toggleNotification("reorderCreated", v)}
-              />
-              <ToggleRow
-                compact
-                label="Price Changes"
-                value={prefs.notifications.priceChanges}
-                onChange={(v) => toggleNotification("priceChanges", v)}
-              />
-              <ToggleRow
-                compact
-                label="Shift Closed"
-                value={prefs.notifications.shiftClosed}
-                onChange={(v) => toggleNotification("shiftClosed", v)}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Auto-Reorders ── */}
-      {subTab === "reorders" && (
-        <div className="max-w-2xl">
-          {reorders.length === 0 ? (
-            <div className="text-center py-12">
-              <ShoppingCart className="w-12 h-12 text-gray-600 mx-auto mb-3" />
-              <p className="text-gray-400">No pending reorders</p>
-              <p className="text-gray-500 text-sm mt-1">
-                Reorder suggestions appear automatically when stock drops below
-                the threshold
-              </p>
-              <button
-                onClick={() => switchToTab("inventory")}
-                className="mt-4 inline-flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white rounded-xl text-sm transition-colors"
-              >
-                <Warehouse size={16} />
-                View Stock Management
-                <ArrowRight size={14} />
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {reorders.map((r: any) => (
-                <div
-                  key={r.id}
-                  className="bg-white/5 border border-white/10 rounded-xl p-4 flex items-center justify-between"
+              <div className="min-w-0 flex-1 basis-52">
+                <p className="break-words font-medium text-gray-900 dark:text-white">
+                  {r.name}
+                </p>
+                <p className="break-words text-sm text-gray-600 dark:text-gray-300">
+                  {inWords(r, FOLLOWABLE)}
+                </p>
+                {ran && (
+                  <p
+                    className={`text-xs ${ran.ok ? "text-gray-600 dark:text-gray-300" : "text-red-700 dark:text-red-300"}`}
+                  >
+                    Last time {new Date(ran.at).toLocaleString()}
+                    {ran.ok ? "" : ` (${ran.text})`}
+                  </p>
+                )}
+              </div>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={!!busy}
+                  onClick={() => void test(r)}
                 >
-                  <div>
-                    <p className="text-white font-medium">{r.productName}</p>
-                    <p className="text-gray-400 text-xs">
-                      Current: {r.currentStock} · Reorder level:{" "}
-                      {r.reorderLevel} · Suggested: {r.suggestedQty} units
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => switchToTab("suppliers")}
-                      className="px-3 py-2 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white rounded-xl text-sm flex items-center gap-2 transition-colors"
-                    >
-                      Create PO
-                    </button>
-                    <button
-                      onClick={() => handleFulfillReorder(r.id, r.suggestedQty)}
-                      className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm flex items-center gap-2"
-                    >
-                      <Package size={16} />
-                      Fulfill
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ── Activity Log ── */}
-      {subTab === "log" && (
-        <div className="max-w-2xl">
-          <div className="flex items-center justify-between mb-4">
-            <p className="text-gray-400 text-sm">
-              {log.length} recent automation action{log.length !== 1 ? "s" : ""}
-            </p>
-            <button
-              onClick={handleClearLog}
-              className="flex items-center gap-2 px-3 py-1.5 bg-white/5 hover:bg-red-500/20 text-gray-400 hover:text-red-400 rounded-lg text-sm transition-colors"
-            >
-              <Trash2 size={14} />
-              Clear Log
-            </button>
-          </div>
-          {log.length === 0 ? (
-            <div className="text-center py-12">
-              <Activity className="w-12 h-12 text-gray-600 mx-auto mb-3" />
-              <p className="text-gray-400">No automation activity yet</p>
-              <p className="text-gray-500 text-sm mt-1">
-                Actions will appear here as the automation engine processes
-                events
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
-              {log.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="bg-white/5 border border-white/10 rounded-lg p-3 flex items-start gap-3"
+                  <Play size={16} /> {busy === r.id ? "Testing…" : "Test"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={`Change ${r.name}`}
+                  onClick={() => setForm(r)}
                 >
-                  <div className="w-8 h-8 bg-amber-500/20 rounded-lg flex items-center justify-center flex-shrink-0">
-                    <Activity size={14} className="text-amber-400" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-white text-sm font-medium">
-                      {entry.eventType}
-                    </p>
-                    <p className="text-gray-500 text-xs truncate">
-                      {entry.summary}
-                    </p>
-                  </div>
-                  <span className="text-gray-500 text-xs flex-shrink-0">
-                    {new Date(entry.timestamp).toLocaleTimeString()}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                  <Pencil size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={`Delete ${r.name}`}
+                  onClick={() => setGone(r)}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {ideas.length > 0 && !form && (
+        <section className={box}>
+          <h3 className="mb-2 font-semibold text-gray-900 dark:text-white">
+            Ready-made rules
+          </h3>
+          <ul className="space-y-2">
+            {ideas.map((i) => (
+              <li key={i.name} className="flex flex-wrap items-center gap-2">
+                <span className={`${text} flex-1 basis-52`}>
+                  <b>{i.name}.</b> {inWords({ ...i, id: "" }, FOLLOWABLE)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={`Add: ${i.name}`}
+                  onClick={() => put({ ...i, id: crypto.randomUUID() })}
+                >
+                  <Plus size={16} /> Add
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <p className="text-xs text-gray-600 dark:text-gray-300">
+        Rules run while the app is open on any device of the station. A rule
+        with a time still runs when the app is opened up to six hours later.
+        Each rule stops for a while after twenty times in an hour.
+      </p>
+      {gone && (
+        <Ask
+          title={`Delete “${gone.name}”?`}
+          yes="Delete"
+          onNo={() => setGone(null)}
+          onYes={() => {
+            setData((l) => readRules(l).filter((x) => x.id !== gone.id));
+            setGone(null);
+          }}
+        >
+          It stops at once.
+        </Ask>
       )}
     </div>
   );
 }
 
-// ── Toggle row helper ─────────────────────────────────────────────────────
-
-function ToggleRow({
-  icon,
-  label,
-  description,
-  value,
-  onChange,
-  compact,
+function RuleForm({
+  rule,
+  onSave,
+  onCancel,
 }: {
-  icon?: React.ReactNode;
-  label: string;
-  description?: string;
-  value: boolean;
-  onChange: (value: boolean) => void;
-  compact?: boolean;
+  rule: Rule;
+  onSave: (r: Rule) => void;
+  onCancel: () => void;
 }) {
+  const { currentStation } = useStations();
+  const [r, setR] = useState(rule);
+  const { data: hooksRaw } = useCloudKV<unknown[]>(
+    HOOKS_KEY,
+    currentStation?.id,
+    [],
+  );
+  const { data: comm } = useCloudKV<Partial<CommConfig>>(
+    "comm_integration_config",
+    currentStation?.id,
+    {},
+  );
+  const hooks = readHooks(hooksRaw);
+  const setWhen = (w: Partial<When>) =>
+    setR((x) => ({ ...x, when: { ...x.when, ...w } as When }));
+  const setThen = (t: Partial<Then>) =>
+    setR((x) => ({ ...x, then: { ...x.then, ...t } as Then }));
+  const old = r.then.kind === "hook" ? "" : r.then.text;
+  const missing =
+    r.then.kind === "send" ? missingFor(comm, r.then.channel) : [];
   return (
-    <div
-      className={`bg-white/5 border border-white/10 rounded-xl ${compact ? "p-3" : "p-4"} flex items-center justify-between`}
+    <form
+      className={`${box} grid gap-3 sm:grid-cols-2`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const wrong = wrongRule(r);
+        if (wrong) return toastError(wrong);
+        onSave(r);
+      }}
     >
-      <div className="flex items-center gap-3">
-        {icon && !compact && (
-          <div className="w-8 h-8 bg-white/5 rounded-lg flex items-center justify-center text-gray-400">
-            {icon}
-          </div>
-        )}
-        <div>
-          <p className="text-white text-sm font-medium">{label}</p>
-          {description && !compact && (
-            <p className="text-gray-400 text-xs mt-0.5">{description}</p>
+      <Field label="Name of the rule" className="sm:col-span-2">
+        <input
+          className={inputClass}
+          value={r.name}
+          onChange={(e) => setR({ ...r, name: e.target.value })}
+        />
+      </Field>
+      <Field label="When">
+        <select
+          className={inputClass}
+          value={r.when.kind}
+          onChange={(e) =>
+            setR({
+              ...r,
+              when:
+                e.target.value === "time"
+                  ? { kind: "time", days: [0, 1, 2, 3, 4, 5, 6], at: "18:00" }
+                  : { kind: "change", tab: "expenses", action: "added" },
+            })
+          }
+        >
+          <option value="change">Something changes</option>
+          <option value="time">At a set time</option>
+        </select>
+      </Field>
+      {r.when.kind === "change" ? (
+        <>
+          <Field label="Where">
+            <select
+              className={inputClass}
+              value={r.when.tab}
+              onChange={(e) => setWhen({ tab: e.target.value })}
+            >
+              <option value="*">Anywhere</option>
+              {FOLLOWABLE.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="What happens">
+            <select
+              className={inputClass}
+              value={r.when.action}
+              onChange={(e) =>
+                setWhen({ action: e.target.value as "any" | "added" })
+              }
+            >
+              <option value="added">It is added</option>
+              <option value="changed">It is changed</option>
+              <option value="deleted">It is deleted</option>
+              <option value="any">Any of these</option>
+            </select>
+          </Field>
+          <Field
+            label="Only when it says"
+            hint="For example a name, or “price”. Leave it empty for all."
+          >
+            <input
+              className={inputClass}
+              value={r.when.word || ""}
+              onChange={(e) => setWhen({ word: e.target.value })}
+            />
+          </Field>
+        </>
+      ) : (
+        <>
+          <Field label="Time">
+            <input
+              type="time"
+              className={inputClass}
+              value={r.when.at}
+              onChange={(e) => setWhen({ at: e.target.value })}
+            />
+          </Field>
+          <fieldset className="text-sm sm:col-span-2">
+            <legend className="mb-1 font-medium text-gray-700 dark:text-gray-200">
+              Days
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              {DAYS.map((d, i) => {
+                const days = r.when.kind === "time" ? r.when.days : [];
+                return (
+                  <label
+                    key={d}
+                    className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-gray-900 dark:border-gray-600 dark:text-white"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={days.includes(i)}
+                      onChange={(e) =>
+                        setWhen({
+                          days: e.target.checked
+                            ? [...days, i].sort()
+                            : days.filter((x) => x !== i),
+                        })
+                      }
+                    />
+                    {d}
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        </>
+      )}
+      <Field label="Then">
+        <select
+          className={inputClass}
+          value={r.then.kind}
+          onChange={(e) =>
+            setR({
+              ...r,
+              then:
+                e.target.value === "hook"
+                  ? { kind: "hook", hookId: hooks[0]?.id || "" }
+                  : e.target.value === "send"
+                    ? { kind: "send", channel: "sms", to: "", text: old }
+                    : { kind: "show", text: old },
+            })
+          }
+        >
+          <option value="show">Show a note in the app</option>
+          <option value="send">Send a message</option>
+          <option value="hook">Tell another system (webhook)</option>
+        </select>
+      </Field>
+      {r.then.kind === "send" && (
+        <>
+          <Field label="By">
+            <select
+              className={inputClass}
+              value={r.then.channel}
+              onChange={(e) => setThen({ channel: e.target.value as "sms" })}
+            >
+              <option value="sms">SMS</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="email">Email</option>
+            </select>
+          </Field>
+          <Field label="To">
+            <input
+              className={inputClass}
+              value={r.then.to}
+              placeholder={
+                r.then.channel === "email" ? "name@example.com" : "0712 345 678"
+              }
+              onChange={(e) => setThen({ to: e.target.value })}
+            />
+          </Field>
+          {missing.length > 0 && (
+            <div className={`${text} sm:col-span-2`}>
+              This is not set up yet ({missing.join(", ")}).{" "}
+              <button
+                type="button"
+                className="font-medium underline"
+                onClick={() =>
+                  navigateToTab("communication", { subTab: "settings" })
+                }
+              >
+                Set it up in Communication
+              </button>
+            </div>
           )}
-        </div>
+        </>
+      )}
+      {r.then.kind === "hook" ? (
+        <Field
+          label="Webhook"
+          hint={
+            hooks.length ? undefined : "Add one in Integration Hub, Webhooks."
+          }
+        >
+          <select
+            className={inputClass}
+            value={r.then.hookId}
+            onChange={(e) => setThen({ hookId: e.target.value })}
+          >
+            <option value="">Choose…</option>
+            {hooks.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : (
+        <Field
+          label="Text"
+          className="sm:col-span-2"
+          hint={
+            <span className="flex flex-wrap gap-1.5">
+              {WORDS.filter(
+                ([k]) =>
+                  r.when.kind === "change" ||
+                  !["what", "details", "who"].includes(k),
+              ).map(([k, what]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className="rounded-md border border-gray-300 px-2 py-1 dark:border-gray-600"
+                  onClick={() => setThen({ text: `${old} {${k}}`.trim() })}
+                >
+                  {what}
+                </button>
+              ))}
+            </span>
+          }
+        >
+          <textarea
+            className={inputClass}
+            rows={3}
+            value={old}
+            onChange={(e) => setThen({ text: e.target.value })}
+          />
+        </Field>
+      )}
+      <div className="flex gap-2 sm:col-span-2">
+        <button type="submit" className="btn btn-primary">
+          Save the rule
+        </button>
+        <button type="button" className="btn btn-outline" onClick={onCancel}>
+          Cancel
+        </button>
       </div>
+    </form>
+  );
+}
+
+function Ordering() {
+  const { currentStation } = useStations();
+  const [prefs, setPrefs] = useState<AutomationPreferences | null>(null);
+  const [list, setList] = useState<any[] | null>(null);
+  const [got, setGot] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState("");
+  const load = async () =>
+    setList(
+      (await getAutoReorders()).filter(
+        (r) => r.status === "pending" && r.stationId === currentStation?.id,
+      ),
+    );
+  useEffect(() => {
+    void getAutomationPrefs().then(setPrefs);
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentStation?.id]);
+  const change = (c: Partial<AutomationPreferences>) => {
+    if (!prefs) return;
+    const next = { ...prefs, ...c };
+    setPrefs(next);
+    void saveAutomationPrefs(next);
+  };
+  if (!prefs || !list) return <p className={text}>One moment…</p>;
+  return (
+    <div className="space-y-4">
+      <section className={`${box} space-y-3`}>
+        {(
+          [
+            [
+              "Tell me when shop stock is low",
+              prefs.autoReorderEnabled,
+              (v: boolean) => change({ autoReorderEnabled: v }),
+            ],
+            [
+              "Show a note when that happens",
+              prefs.notifications.reorderCreated,
+              (v: boolean) => change({ notifications: { reorderCreated: v } }),
+            ],
+            [
+              "Write a stock movement when stock is changed on the product itself",
+              prefs.autoRecordStockOnProductEdit,
+              (v: boolean) => change({ autoRecordStockOnProductEdit: v }),
+            ],
+          ] as Array<[string, boolean, (v: boolean) => void]>
+        ).map(([label, on, set]) => (
+          <label
+            key={label}
+            className="flex items-center gap-3 text-sm text-gray-900 dark:text-white"
+          >
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={on}
+              onChange={(e) => set(e.target.checked)}
+            />
+            {label}
+          </label>
+        ))}
+        <Field
+          label="How early"
+          className="max-w-xs"
+          hint="Each product has its own reorder level in Stock Management."
+        >
+          <select
+            className={inputClass}
+            value={prefs.autoReorderThresholdMultiplier}
+            onChange={(e) =>
+              change({ autoReorderThresholdMultiplier: Number(e.target.value) })
+            }
+          >
+            {[
+              ...new Set([
+                0.5,
+                1,
+                1.5,
+                2,
+                prefs.autoReorderThresholdMultiplier,
+              ]),
+            ]
+              .sort()
+              .map((n) => (
+                <option key={n} value={n}>
+                  {n === 1
+                    ? "At the reorder level"
+                    : n < 1
+                      ? `Later, at ${Math.round(n * 100)}% of it`
+                      : `Earlier, at ${Math.round(n * 100)}% of it`}
+                </option>
+              ))}
+          </select>
+        </Field>
+      </section>
+      <h3 className="font-semibold text-gray-900 dark:text-white">To order</h3>
+      {!list.length && <Empty>Nothing has to be ordered now.</Empty>}
+      <ul className="space-y-2">
+        {list.map((r) => {
+          const qty = got[r.id] ?? String(r.suggestedQty);
+          return (
+            <li
+              key={r.id}
+              className={`${box} flex flex-wrap items-end gap-3 p-3`}
+            >
+              <div className="min-w-0 flex-1 basis-44">
+                <p className="break-words font-medium text-gray-900 dark:text-white">
+                  {r.productName}
+                </p>
+                <p className="text-sm text-gray-600 dark:text-gray-300">
+                  {r.currentStock} left, reorder level {r.reorderLevel}
+                </p>
+              </div>
+              <Field label="Came in" className="w-24">
+                <input
+                  className={inputClass}
+                  inputMode="numeric"
+                  aria-label={`Came in: ${r.productName}`}
+                  value={qty}
+                  onChange={(e) => setGot({ ...got, [r.id]: e.target.value })}
+                />
+              </Field>
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!!busy}
+                  onClick={async () => {
+                    const n = Number(qty);
+                    if (!(n > 0)) return toastError("Write how many came in.");
+                    setBusy(r.id);
+                    const done = await fulfillReorder(r.id, n);
+                    setBusy("");
+                    if (!done.success)
+                      return toastError(
+                        done.error || "The stock was not changed.",
+                      );
+                    toastSuccess(`${n} added to the stock.`);
+                    await load();
+                  }}
+                >
+                  <Package size={16} /> Add to stock
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() =>
+                    navigateToTab("suppliers", { subTab: "purchases" })
+                  }
+                >
+                  Order it
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={`Not now: ${r.productName}`}
+                  onClick={async () => {
+                    await dismissReorder(r.id);
+                    await load();
+                  }}
+                >
+                  Not now
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function WhatRan() {
+  const { currentStation } = useStations();
+  const { data, setData } = useCloudKV<Run[]>(RUNS_KEY, currentStation?.id, []);
+  const runs = (Array.isArray(data) ? data : []).filter((r) => r.text);
+  const [ask, setAsk] = useState(false);
+  if (!runs.length) return <Empty>No rule has run yet.</Empty>;
+  return (
+    <div className="space-y-2">
       <button
-        onClick={() => onChange(!value)}
-        className="flex-shrink-0"
-        title={value ? "Enabled" : "Disabled"}
+        type="button"
+        className="btn btn-outline"
+        onClick={() => setAsk(true)}
       >
-        {value ? (
-          <ToggleRight className="w-10 h-10 text-amber-400" />
-        ) : (
-          <ToggleLeft className="w-10 h-10 text-gray-600" />
-        )}
+        <Trash2 size={16} /> Empty the list
       </button>
+      <ul className={`${box} divide-y divide-gray-100 dark:divide-gray-700`}>
+        {runs.slice(0, 100).map((r) => (
+          <li key={r.id} className="py-2 text-sm">
+            <p className="flex flex-wrap justify-between gap-x-3">
+              <span
+                className={`font-medium ${r.ok ? "text-gray-900 dark:text-white" : "text-red-700 dark:text-red-300"}`}
+              >
+                {r.name}
+                {r.ok ? "" : ": did not work"}
+              </span>
+              <span className="text-gray-600 dark:text-gray-300">
+                {new Date(r.at).toLocaleString()}
+              </span>
+            </p>
+            <p className="whitespace-pre-line break-words text-gray-700 dark:text-gray-200">
+              {r.text}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {ask && (
+        <Ask
+          title="Empty this list?"
+          yes="Empty it"
+          onNo={() => setAsk(false)}
+          onYes={() => {
+            // Today's timed rules stay, or they would run again.
+            const day = Date.now() - 36 * 3_600_000;
+            setData((l) =>
+              (l || [])
+                .filter((r) => r.day && new Date(r.at).getTime() > day)
+                .map((r) => ({ ...r, text: "" })),
+            );
+            setAsk(false);
+          }}
+        >
+          The rules themselves stay.
+        </Ask>
+      )}
     </div>
   );
 }

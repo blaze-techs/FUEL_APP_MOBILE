@@ -81,25 +81,42 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "settings",
     kind: "subtabbar",
     subTabs: [
-      { id: "general", label: "General", keywords: "station name timezone" },
-      { id: "company", label: "Company Profile", keywords: "logo bank tax" },
-      { id: "finance", label: "Tax & Finance", keywords: "currency vat" },
-      { id: "docs", label: "Invoices & Quotes" },
-      { id: "documents", label: "Documents" },
-      { id: "domain", label: "Domain" },
-      { id: "roles", label: "Roles & Access", keywords: "permission" },
-      { id: "security", label: "Security", keywords: "2fa password session" },
-      { id: "notifications", label: "Notifications" },
-      { id: "notify", label: "Notify Customers" },
-      { id: "appearance", label: "Appearance", keywords: "theme zoom colour" },
-      { id: "tabs", label: "Tab Manager", keywords: "layout navigation order" },
-      { id: "modules", label: "Module Behavior" },
-      { id: "features", label: "Features", keywords: "feature flags" },
-      { id: "integrations", label: "Integrations" },
-      { id: "api", label: "API & Backend" },
-      { id: "automation", label: "Automation" },
-      { id: "deployment", label: "Deployment" },
-      { id: "system", label: "System" },
+      {
+        id: "company",
+        label: "Business",
+        keywords: "company profile general station name logo bank kra pin",
+      },
+      {
+        id: "finance",
+        label: "Country and tax",
+        keywords: "currency vat timezone finance",
+      },
+      {
+        id: "documents",
+        label: "Documents",
+        keywords: "invoice quote numbering template terms",
+      },
+      { id: "alerts", label: "Alerts", keywords: "notifications bell" },
+      {
+        id: "security",
+        label: "Security",
+        keywords: "password session sign out devices",
+      },
+      {
+        id: "appearance",
+        label: "Appearance",
+        keywords: "theme dark light zoom size",
+      },
+      {
+        id: "tabs",
+        label: "Tabs",
+        keywords: "tab manager hide order rename landing",
+      },
+      {
+        id: "about",
+        label: "About and help",
+        keywords: "version update support system",
+      },
     ],
   },
   {
@@ -202,34 +219,42 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
   },
   {
     hostTab: "webstudio",
-    kind: "buttons",
+    kind: "subtabbar",
     subTabs: [
       {
         id: "mini",
-        label: "Mini Site",
+        label: "Page and design",
         description: "Publish a public website for this station",
-        keywords: "website public site domain share publish microsite",
-      },
-      {
-        id: "site",
-        label: "Site",
-        description: "Web Studio site configuration",
-        keywords: "branding tagline",
+        keywords:
+          "mini site website public domain share publish branding tagline",
       },
       {
         id: "blog",
-        label: "Blog",
-        description: "Web Studio news posts",
-        keywords: "articles posts",
+        label: "News",
+        description: "News on the station's page",
+        keywords: "blog articles posts offers",
       },
+      { id: "pictures", label: "Pictures", keywords: "gallery portfolio" },
+      { id: "team", label: "Team", keywords: "staff on the web page" },
+      { id: "reviews", label: "Reviews", keywords: "testimonials" },
+      { id: "questions", label: "Questions", keywords: "faq answers" },
+      { id: "jobs", label: "Jobs", keywords: "careers hiring vacancy" },
     ],
   },
   {
     hostTab: "analytics",
     kind: "subtabbar",
     subTabs: [
-      { id: "analytics", label: "Analytics" },
-      { id: "enhanced", label: "Enhanced Dashboard" },
+      {
+        id: "analytics",
+        label: "How it went",
+        keywords: "analytics trend growth best day weekday",
+      },
+      {
+        id: "outlook",
+        label: "The next days",
+        keywords: "forecast prediction enhanced dashboard",
+      },
     ],
   },
   {
@@ -244,19 +269,30 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "team",
     kind: "subtabbar",
     subTabs: [
-      { id: "team", label: "Team Access", keywords: "members invites" },
-      { id: "roles", label: "Roles & Permissions" },
+      { id: "team", label: "People", keywords: "members staff workers" },
       { id: "teams", label: "Teams" },
-      { id: "shifts", label: "Shifts", keywords: "roster schedule" },
-      { id: "leave", label: "Leave", keywords: "absence holiday" },
-      { id: "performance", label: "Performance", keywords: "kpi attendant" },
-      { id: "activity", label: "Activity & Health" },
+      { id: "shifts", label: "Shifts", keywords: "roster schedule rota" },
+      { id: "leave", label: "Leave", keywords: "absence holiday sick" },
+      { id: "performance", label: "Results", keywords: "kpi performance" },
+      {
+        id: "access",
+        label: "Who can sign in",
+        keywords: "invite access code password",
+      },
+      { id: "roles", label: "Roles & Permissions" },
+      { id: "activity", label: "What was done", keywords: "activity audit" },
     ],
   },
   {
     hostTab: "regional",
     kind: "subtabbar",
     subTabs: [
+      { id: "today", label: "To do", keywords: "compliance missing late" },
+      {
+        id: "deadlines",
+        label: "Deadlines",
+        keywords: "vat paye nssf kra due date tax",
+      },
       { id: "rules", label: "Country Rules", keywords: "regulation permit" },
       { id: "documents", label: "My Documents", keywords: "upload expiry" },
       {
@@ -311,6 +347,16 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
+    hostTab: "projtime",
+    kind: "subtabbar",
+    subTabs: [
+      { id: "projects", label: "Projects", keywords: "tasks job" },
+      { id: "times", label: "Hours", keywords: "timer timesheet" },
+      { id: "week", label: "Week", keywords: "timesheet" },
+      { id: "summary", label: "Summary", keywords: "budget cost" },
+    ],
+  },
+  {
     hostTab: "communication",
     kind: "buttons",
     subTabs: [
@@ -324,7 +370,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
   },
   {
     hostTab: "integration",
-    kind: "buttons",
+    kind: "subtabbar",
     subTabs: [
       { id: "payment-setup", label: "Payment Setup", keywords: "mpesa" },
       { id: "connectors", label: "Connectors" },
@@ -335,16 +381,35 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
-    hostTab: "data",
-    kind: "buttons",
+    hostTab: "automation",
+    kind: "subtabbar",
     subTabs: [
-      { id: "overview", label: "Overview" },
-      { id: "backup", label: "Backup" },
-      { id: "sync", label: "Cross-Device" },
-      { id: "cloud", label: "Cloud Sync" },
-      { id: "storage", label: "Storage & Egress", keywords: "compression" },
-      { id: "recovery", label: "Recovery", keywords: "restore" },
-      { id: "diagnostics", label: "Cloud Diagnostics" },
+      {
+        id: "rules",
+        label: "Rules",
+        keywords: "alert notify when schedule daily summary",
+      },
+      { id: "reorders", label: "Ordering", keywords: "low stock reorder" },
+      { id: "log", label: "What ran", keywords: "history log" },
+    ],
+  },
+  {
+    hostTab: "data",
+    kind: "subtabbar",
+    subTabs: [
+      { id: "overview", label: "What is stored", keywords: "storage size" },
+      {
+        id: "backup",
+        label: "Backup and restore",
+        keywords: "recovery export import delete records",
+      },
+      { id: "records", label: "Records", keywords: "csv export browse data" },
+      {
+        id: "device",
+        label: "This device",
+        keywords: "sync cloud offline connection diagnostics mobile data",
+      },
+      { id: "password", label: "Password", keywords: "lock security" },
     ],
   },
 ];

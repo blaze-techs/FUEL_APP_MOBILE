@@ -1,1001 +1,805 @@
-import { useState, useMemo, useEffect } from "react";
+/* Compliance: what the station has to have, send in and check, and what is
+ * missing today. Permits are in `compliance_documents`, deadlines that were met
+ * in `compliance_done`, safety rounds in `safety_inspections`. */
 import {
-  Globe,
-  Shield,
-  Receipt,
-  Fuel,
-  FileCheck,
-  AlertTriangle,
-  CheckCircle2,
-  Building,
-  Landmark,
-  Calendar,
-  Scale,
-  ChevronDown,
-  FileText,
-  Printer,
-  Upload,
+  CalendarClock,
+  Check,
   Download,
-  Info,
+  FileCheck,
+  ListChecks,
+  Pencil,
+  Plus,
+  Scale,
   ShieldCheck,
-  X,
+  Trash2,
+  Upload,
 } from "lucide-react";
-import SafetyInspectionLog from "@/react-app/components/SafetyInspectionLog";
-import HsePermitToWorkLog from "@/react-app/components/HsePermitToWorkLog";
+import { useMemo, useState } from "react";
 import ComplianceDocuments from "@/react-app/components/ComplianceDocuments";
+import HsePermitToWorkLog from "@/react-app/components/HsePermitToWorkLog";
+import SafetyInspectionLog from "@/react-app/components/SafetyInspectionLog";
+import SearchableCountryDropdown from "@/react-app/components/SearchableCountryDropdown";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
+import { getComplianceConfig } from "@/react-app/config/compliance";
+import { useAuth } from "@/react-app/context/AuthContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import {
-  getComplianceConfig,
-  type ComplianceConfig,
-} from "@/react-app/config/compliance";
+  doneKey,
+  dueList,
+  standardDeadlines,
+  type Deadline,
+  type Done,
+  type Due,
+} from "@/react-app/lib/compliance-deadlines";
 import {
-  CUSTOM_REQUIRED_PERMITS_KEY,
   addCustomRequiredPermit,
+  checkRequiredCoverage,
+  COMPLIANCE_DOCS_KEY,
+  CUSTOM_REQUIRED_PERMITS_KEY,
+  computeDocStatus,
+  daysUntilExpiry,
   mergeRequiredPermits,
   removeCustomRequiredPermit,
+  type ComplianceDocument,
 } from "@/react-app/lib/compliance-documents";
-import { toastSuccess } from "@/react-app/lib/toast";
-import SearchableCountryDropdown from "@/react-app/components/SearchableCountryDropdown";
-import { useFuel } from "@/react-app/context/FuelContext";
-import { useStations } from "@/react-app/context/StationContext";
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
-import cloudStorageService from "@/react-app/lib/cloud-storage-service";
-import { saveJson } from "@/react-app/lib/file-save";
-import { printElement } from "@/react-app/lib/unified-print";
-import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+
+type View = "today" | "deadlines" | "documents" | "safety" | "rules";
+interface Saved {
+  done?: Record<string, Done>;
+  custom?: Deadline[];
+  hidden?: string[];
+}
+const list = <T,>(v: T[] | null | undefined): T[] =>
+  Array.isArray(v) ? v.filter(Boolean) : [];
+const nice = (d: string) =>
+  new Date(`${d}T12:00:00`).toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+const inDays = (n: number) =>
+  n === 0
+    ? "today"
+    : n === 1
+      ? "tomorrow"
+      : n > 0
+        ? `in ${n} days`
+        : n === -1
+          ? "1 day late"
+          : `${-n} days late`;
 
 export default function Compliance() {
-  const { state } = useFuel();
+  const { user } = useAuth();
   const { currentStation } = useStations();
-  const companyLogo = state?.companyData?.logo;
-  const companyName = state?.companyData?.name;
-  const [selectedCountryCode, setSelectedCountryCode] = useState(() => {
-    // Prefer the station's explicit country, then the unified detector, then a
-    // localStorage hint, then timezone — never hard-default to Kenya.
-    const stationCountry =
-      (currentStation as any)?.country ||
-      (state?.companyData as any)?.country ||
-      (state?.companyData as any)?.companyCountry;
-    if (stationCountry && stationCountry.length === 2) {
-      return stationCountry.toUpperCase();
-    }
-    const detected = getDetectedCountryCode();
-    if (detected) return detected.toUpperCase();
-    try {
-      const saved = localStorage.getItem("fuelpro_location_country");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return (parsed.currentCountry || parsed.country || "US").toUpperCase();
-      }
-    } catch {}
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz.includes("Nairobi")) return "KE";
-    if (tz.includes("Lagos")) return "NG";
-    if (tz.includes("Johannesburg")) return "ZA";
-    if (tz.includes("Dar")) return "TZ";
-    if (tz.includes("Kampala")) return "UG";
-    if (tz.includes("Accra")) return "GH";
-    return "US";
-  });
-
-  const [expandedSection, setExpandedSection] = useState<string | null>(
-    "overview",
+  const stationId = currentStation?.id;
+  const home = (
+    currentStation?.country ||
+    getDetectedCountryCode() ||
+    "KE"
+  ).toUpperCase();
+  const [view, setView] = useState<View>("today");
+  useSubTabDeepLink("regional", setView);
+  const [chosen, setChosen] = useState("");
+  const country = chosen || home;
+  const rules = useMemo(() => getComplianceConfig(country), [country]);
+  const homeRules = useMemo(() => getComplianceConfig(home), [home]);
+  const { data: rawDocs } = useCloudKV<ComplianceDocument[]>(
+    COMPLIANCE_DOCS_KEY,
+    stationId,
+    [],
   );
-  const [activeSubTab, setActiveSubTab] = useState("rules");
-  useSubTabDeepLink("regional", setActiveSubTab);
-
-  const config = useMemo(
-    () => getComplianceConfig(selectedCountryCode),
-    [selectedCountryCode],
+  const { data: extra, setData: setExtra } = useCloudKV<string[]>(
+    `${CUSTOM_REQUIRED_PERMITS_KEY}_${home.toLowerCase()}`,
+    stationId,
+    [],
   );
+  const { data: saved, setData: setSaved } = useCloudKV<Saved>(
+    "compliance_done",
+    stationId,
+    {},
+  );
+  const { data: rounds } = useCloudKV<
+    Array<{ date: string; needsAction: boolean; resolved: boolean }>
+  >("safety_inspections", stationId, []);
+  const docs = list(rawDocs);
+  const today = todayLocalISO();
+  const required = useMemo(
+    () => mergeRequiredPermits(homeRules.requiredPermits, list(extra)),
+    [homeRules, extra],
+  );
+  const { missing } = checkRequiredCoverage(docs, required);
+  const expired = docs.filter((d) => computeDocStatus(d).status === "expired");
+  const soon = docs.filter((d) => computeDocStatus(d).status === "expiring");
+  const deadlines = useMemo(
+    () => [
+      ...standardDeadlines(home).filter(
+        (d) => !list(saved?.hidden).includes(d.id),
+      ),
+      ...list(saved?.custom),
+    ],
+    [home, saved],
+  );
+  const due = dueList(deadlines, saved?.done || {}, today);
+  const openDue = due.filter((d) => !d.done);
+  const late = openDue.filter((d) => d.days < 0);
+  const near = openDue.filter((d) => d.days >= 0 && d.days <= 14);
+  const safety = list(rounds).filter((r) => r.needsAction && !r.resolved);
+  const lastRound = list(rounds)
+    .map((r) => r.date)
+    .sort()
+    .pop();
 
-  // ── Custom required compliance documents ─────────────────────────────────
-  // Uploaded documents that don't match a country default are NEVER dismissed
-  // — their type is registered here so it becomes part of the station's
-  // required compliance set. Cloud-synced per station + country.
-  const customPermitsKey = `${CUSTOM_REQUIRED_PERMITS_KEY}_${selectedCountryCode.toLowerCase()}`;
-  const [customPermits, setCustomPermits] = useState<string[]>(() => {
-    const cached = cloudStorageService.getCached<string[]>(
-      customPermitsKey,
-      currentStation?.id,
-    );
-    return Array.isArray(cached) ? cached : [];
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    let unsub: (() => void) | undefined;
-    (async () => {
-      const cloud = await cloudStorageService.get<string[]>(
-        customPermitsKey,
-        currentStation?.id,
-      );
-      if (!cancelled && Array.isArray(cloud)) setCustomPermits(cloud);
-      unsub = cloudStorageService.subscribe<string[]>(
-        customPermitsKey,
-        currentStation?.id,
-        (val) => {
-          if (Array.isArray(val)) setCustomPermits(val);
+  const finish = (d: Due, ref: string) =>
+    setSaved((s) => ({
+      ...(s || {}),
+      done: {
+        ...s?.done,
+        [doneKey(d.deadline.id, d.at)]: {
+          on: today,
+          by: user?.name || user?.email || "",
+          ...(ref.trim() && { ref: ref.trim() }),
         },
-      );
-    })();
-    return () => {
-      cancelled = true;
-      unsub?.();
-    };
-  }, [customPermitsKey, currentStation?.id]);
-
-  const persistCustomPermits = (list: string[]) => {
-    setCustomPermits(list);
-    cloudStorageService
-      .set(customPermitsKey, list, currentStation?.id)
-      .catch(() => {});
-  };
-
-  const handleAddCustomPermit = (permit: string) => {
-    const { list, added } = addCustomRequiredPermit(customPermits, permit);
-    if (added) {
-      persistCustomPermits(list);
-      toastSuccess(`"${permit}" added to your required compliance documents.`);
-    }
-  };
-
-  const handleRemoveCustomPermit = (permit: string) => {
-    persistCustomPermits(removeCustomRequiredPermit(customPermits, permit));
-  };
-
-  const requiredPermits = useMemo(
-    () => mergeRequiredPermits(config.requiredPermits, customPermits),
-    [config, customPermits],
-  );
-
-  const subTabs = [
-    { id: "rules", label: "Country Rules", icon: Globe },
-    { id: "documents", label: "My Documents", icon: Upload },
-    { id: "safety", label: "Safety & HSSE", icon: ShieldCheck },
-  ];
-
-  const sections = [
-    { id: "overview", label: "Compliance Overview", icon: Globe },
-    { id: "tax", label: "Tax & Revenue", icon: Shield },
-    { id: "fuel", label: "Fuel Regulation", icon: Fuel },
-    { id: "permits", label: "Required Permits & Licenses", icon: FileCheck },
-    { id: "receipts", label: "Receipt & Invoice Rules", icon: Receipt },
-    { id: "features", label: "Compliance Features", icon: CheckCircle2 },
-    { id: "payments", label: "Payment Compliance", icon: Landmark },
-    { id: "template", label: "Compliance Template", icon: FileText },
-  ];
-
-  const handlePrint = () => {
-    // `window.print()` is not implemented reliably in the Android WebView, so
-    // route through the shared printer (native PrintManager on Android).
-    const root = document.getElementById("compliance-print-surface");
-    const target = root ?? document.querySelector("main") ?? document.body;
-    void printElement(target as HTMLElement, {
-      title: "FuelPro Compliance Report",
+      },
+    }));
+  const undo = (d: Due) =>
+    setSaved((s) => {
+      const done = { ...s?.done };
+      delete done[doneKey(d.deadline.id, d.at)];
+      return { ...(s || {}), done };
     });
-  };
 
-  const handleExport = () => {
-    void saveJson(
-      JSON.stringify(config, null, 2),
-      `compliance_${config.countryCode}_${Date.now()}.json`,
-    );
-  };
+  const todo: Array<{
+    key: string;
+    bad: boolean;
+    text: string;
+    act: string;
+    go: () => void;
+  }> = [
+    ...late.map((d) => ({
+      key: doneKey(d.deadline.id, d.at),
+      bad: true,
+      text: `${d.deadline.name} was due on ${nice(d.at)}, ${inDays(d.days)}`,
+      act: "Deadlines",
+      go: () => setView("deadlines"),
+    })),
+    ...expired.map((d) => ({
+      key: d.id,
+      bad: true,
+      text: `${d.name || d.permitType} ran out on ${nice(d.expiryDate)}`,
+      act: "Renew",
+      go: () => setView("documents"),
+    })),
+    ...missing.map((p) => ({
+      key: p,
+      bad: true,
+      text: `No copy of: ${p}`,
+      act: "Add it",
+      go: () => setView("documents"),
+    })),
+    ...near.map((d) => ({
+      key: doneKey(d.deadline.id, d.at),
+      bad: false,
+      text: `${d.deadline.name} is due ${inDays(d.days)}, ${nice(d.at)}`,
+      act: d.deadline.tab && d.deadline.tab !== "regional" ? "Figures" : "Open",
+      go: () =>
+        d.deadline.tab && d.deadline.tab !== "regional"
+          ? switchToTab(d.deadline.tab)
+          : setView("deadlines"),
+    })),
+    ...soon.map((d) => ({
+      key: d.id,
+      bad: false,
+      text: `${d.name || d.permitType} runs out ${inDays(daysUntilExpiry(d) ?? 0)}`,
+      act: "Renew",
+      go: () => setView("documents"),
+    })),
+    ...(safety.length
+      ? [
+          {
+            key: "safety",
+            bad: true,
+            text: `${safety.length} safety ${safety.length === 1 ? "finding" : "findings"} to put right`,
+            act: "Safety",
+            go: () => setView("safety"),
+          },
+        ]
+      : []),
+    ...(!lastRound || lastRound < today.slice(0, 7)
+      ? [
+          {
+            key: "round",
+            bad: false,
+            text: lastRound
+              ? `Last safety round was on ${nice(lastRound)}`
+              : "No safety round written down yet",
+            act: "Safety",
+            go: () => setView("safety"),
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Print-only header with logo */}
-      <div className="hidden print:block text-center mb-4">
-        {companyLogo && (
-          <img
-            src={companyLogo}
-            alt={companyName ? `${companyName} logo` : "Company logo"}
-            className="mx-auto mb-2 max-h-20 max-w-[150px] object-contain"
-            crossOrigin="anonymous"
-          />
-        )}
-        {companyName && <h1 className="text-xl font-bold">{companyName}</h1>}
-      </div>
-
-      {/* Header */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="p-2.5 bg-blue-100 dark:bg-blue-900/30 rounded-xl">
-          <Globe size={24} className="text-blue-600 dark:text-blue-400" />
-        </div>
-        <div className="flex-1">
-          <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
+    <div className="space-y-5" data-ux-surface="compliance">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-2xl font-bold">
+            <ShieldCheck
+              size={24}
+              className="text-amber-600 dark:text-amber-400"
+            />
             Compliance
           </h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400">
-            Country-specific regulations, permits, tax rules, and compliance
-            requirements for every nation
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {homeRules.country}
           </p>
         </div>
-        <div className="flex items-center gap-2 print:hidden">
-          <button
-            onClick={handlePrint}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 transition-all"
-            title="Print"
-          >
-            <Printer size={18} />
-          </button>
-          <button
-            onClick={handleExport}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-500 transition-all"
-            title="Export JSON"
-          >
-            <Download size={18} />
-          </button>
-          <button
-            onClick={() => switchToTab("reports")}
-            className="px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-900/30 dark:hover:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 text-sm font-medium transition-all"
-            title="Open Reports Center"
-          >
-            <FileText size={16} className="inline mr-1" />
-            Reports
-          </button>
-          <button
-            onClick={() => switchToTab("integration")}
-            className="px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 text-sm font-medium transition-all"
-            title="Open Integration Hub (ETR / tax devices)"
-          >
-            <Landmark size={16} className="inline mr-1" />
-            Integrations
-          </button>
-          <button
-            onClick={() => switchToTab("pos")}
-            className="px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/30 dark:hover:bg-amber-900/50 text-amber-600 dark:text-amber-400 text-sm font-medium transition-all"
-            title="Open Point of Sale"
-          >
-            <Receipt size={16} className="inline mr-1" />
-            POS
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn btn-outline"
+          onClick={() =>
+            downloadCsv(`compliance-${today}.csv`, [
+              ["Kind", "What", "Status", "Date", "Number or issuer"],
+              ...required.map((p) => [
+                "Needed",
+                p,
+                missing.includes(p) ? "Missing" : "There",
+              ]),
+              ...docs.map((d) => [
+                "Document",
+                d.name || d.permitType,
+                computeDocStatus(d).status,
+                d.expiryDate,
+                d.issuer,
+              ]),
+              ...due.map((d) => [
+                "Deadline",
+                d.deadline.name,
+                d.done ? `Done on ${d.done.on}` : inDays(d.days),
+                d.at,
+                d.done?.ref,
+              ]),
+            ])
+          }
+        >
+          <Download size={16} /> Everything as CSV
+        </button>
       </div>
-
-      {/* Country Selector */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-        <div className="w-full max-w-md">
-          <label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1 block">
-            Select Country
-          </label>
-          <SearchableCountryDropdown
-            value={selectedCountryCode}
-            onChange={setSelectedCountryCode}
-          />
-        </div>
-        <p className="text-xs text-gray-500 mt-2 flex items-center gap-1">
-          <Info size={12} />
-          Compliance rules automatically adjust based on your selected country.
-          Choose a country above or let us detect it from your location.
-        </p>
-      </div>
-
-      {/* Country Overview Card */}
-      <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/10 dark:to-indigo-900/10 rounded-xl border border-blue-200 dark:border-blue-800 p-4">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <OverviewItem icon={Globe} label="Country" value={config.country} />
-          <OverviewItem
-            icon={Receipt}
-            label="VAT/GST Rate"
-            value={`${(config.vatRate * 100).toFixed(1)}% ${config.vatName}`}
-          />
-          <OverviewItem
-            icon={Shield}
-            label="Tax Authority"
-            value={config.taxAuthorityShort}
-          />
-          <OverviewItem
-            icon={Fuel}
-            label="Fuel Regulator"
-            value={config.fuelRegulatorShort}
-          />
-          <OverviewItem
-            icon={Building}
-            label="Currency"
-            value={`${config.currencySymbol} ${config.currency}`}
-          />
-          <OverviewItem
-            icon={Calendar}
-            label="Reporting"
-            value={config.reportingFrequency}
-          />
-          <OverviewItem
-            icon={Scale}
-            label={config.hasETR ? "ETR Required" : "Invoice Std"}
-            value={config.hasETR ? config.etrName : "Standard"}
-          />
-          <OverviewItem
-            icon={FileCheck}
-            label="Permits"
-            value={`${config.requiredPermits.length} required`}
-          />
-        </div>
-      </div>
-
-      {/* Sub-tab navigation */}
       <SubTabBar
-        tabs={subTabs}
-        active={activeSubTab}
-        onChange={setActiveSubTab}
+        tabs={[
+          { id: "today", label: "To do", icon: ListChecks },
+          {
+            id: "deadlines",
+            label: late.length
+              ? `Deadlines (${late.length} late)`
+              : "Deadlines",
+            icon: CalendarClock,
+          },
+          { id: "documents", label: "My Documents", icon: Upload },
+          { id: "safety", label: "Safety & HSSE", icon: ShieldCheck },
+          { id: "rules", label: "Country Rules", icon: Scale },
+        ]}
+        active={view}
+        onChange={(id) => setView(id as View)}
       />
 
-      {activeSubTab === "rules" && (
-        <>
-          {/* Expandable country-rule sections */}
-          <div className="space-y-3">
-            {sections.map((section) => {
-              const isExpanded = expandedSection === section.id;
-              const SectionIcon = section.icon;
-              return (
-                <div
-                  key={section.id}
-                  className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
-                >
-                  <button
-                    onClick={() =>
-                      setExpandedSection(isExpanded ? null : section.id)
-                    }
-                    className="w-full flex items-center gap-3 p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-all"
-                  >
-                    <SectionIcon size={18} className="text-blue-500" />
-                    <span className="text-sm font-semibold text-gray-900 dark:text-white flex-1 text-left">
-                      {section.label}
-                    </span>
-                    <ChevronDown
-                      size={16}
-                      className={`text-gray-500 dark:text-gray-400 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+      {view === "today" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat
+              label="Documents there"
+              value={`${required.length - missing.length} of ${required.length}`}
+              tone={missing.length ? "warn" : "good"}
+            />
+            <Stat
+              label="Ran out"
+              value={expired.length}
+              note={soon.length ? `${soon.length} soon` : undefined}
+              tone={expired.length ? "bad" : "good"}
+            />
+            <Stat
+              label="Deadlines late"
+              value={late.length}
+              note={near.length ? `${near.length} in 14 days` : undefined}
+              tone={late.length ? "bad" : "good"}
+            />
+            <Stat
+              label="Safety findings open"
+              value={safety.length}
+              tone={safety.length ? "bad" : "good"}
+            />
+          </div>
+          <div className="card">
+            {todo.length === 0 ? (
+              <Empty>Nothing to do. All documents are there and valid.</Empty>
+            ) : (
+              <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+                {todo.map((t) => (
+                  <li key={t.key} className="flex items-center gap-3 py-2">
+                    <span
+                      aria-label={t.bad ? "Now" : "Soon"}
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${t.bad ? "bg-red-600" : "bg-amber-500"}`}
                     />
-                  </button>
-
-                  {isExpanded && (
-                    <div className="border-t border-gray-100 dark:border-gray-700 p-4">
-                      {section.id === "overview" && (
-                        <OverviewSection config={config} />
-                      )}
-                      {section.id === "tax" && <TaxSection config={config} />}
-                      {section.id === "fuel" && <FuelSection config={config} />}
-                      {section.id === "permits" && (
-                        <PermitsSection
-                          config={config}
-                          customPermits={customPermits}
-                          onRemoveCustom={handleRemoveCustomPermit}
-                        />
-                      )}
-                      {section.id === "receipts" && (
-                        <ReceiptsSection config={config} />
-                      )}
-                      {section.id === "features" && (
-                        <FeaturesSection config={config} />
-                      )}
-                      {section.id === "payments" && (
-                        <PaymentsSection config={config} />
-                      )}
-                      {section.id === "template" && (
-                        <TemplateSection config={config} />
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    <span className="min-w-0 flex-1 text-sm">{t.text}</span>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={t.go}
+                    >
+                      {t.act}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-
-          {/* ETR Info Banner */}
-          {config.hasETR && (
-            <div className="bg-amber-50 dark:bg-amber-900/10 rounded-xl border border-amber-200 dark:border-amber-800 p-4">
-              <div className="flex items-start gap-3">
-                <AlertTriangle
-                  size={18}
-                  className="text-amber-500 flex-shrink-0 mt-0.5"
-                />
-                <div>
-                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
-                    {config.etrName} Compliance Required
-                  </p>
-                  <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-                    All fuel sales in {config.country} must be invoiced through
-                    the {config.taxAuthorityShort} registered
-                    {config.etrName} system. Format: {config.etrFormat}. Ensure
-                    your ETR device is connected via the Integration Hub.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Data Residency Banner */}
-          <div className="bg-indigo-50 dark:bg-indigo-900/10 rounded-xl border border-indigo-200 dark:border-indigo-800 p-4">
-            <div className="flex items-start gap-3">
-              <Shield
-                size={18}
-                className="text-indigo-500 flex-shrink-0 mt-0.5"
-              />
-              <div>
-                <p className="text-sm font-semibold text-indigo-800 dark:text-indigo-300">
-                  Data Residency: {config.country}
-                </p>
-                <p className="text-xs text-indigo-700 dark:text-indigo-400 mt-1">
-                  Per {config.country}&apos;s data protection regulations, all
-                  transaction data, audit logs, and customer records are stored
-                  and processed within {config.country}&apos;s jurisdiction.
-                  Cross-border data transfers require explicit consent and
-                  follow {config.taxAuthorityShort} guidelines.
-                </p>
-              </div>
-            </div>
-          </div>
-        </>
+        </div>
       )}
 
-      {activeSubTab === "documents" && (
-        <ComplianceDocuments
-          requiredPermits={requiredPermits}
-          onAddRequiredPermit={handleAddCustomPermit}
+      {view === "deadlines" && (
+        <Deadlines
+          due={due}
+          hidden={standardDeadlines(home).filter((d) =>
+            list(saved?.hidden).includes(d.id),
+          )}
+          onDone={finish}
+          onUndo={undo}
+          onHide={(d) =>
+            setSaved((s) =>
+              d.custom
+                ? {
+                    ...(s || {}),
+                    custom: list(s?.custom).filter((x) => x.id !== d.id),
+                  }
+                : { ...(s || {}), hidden: [...list(s?.hidden), d.id] },
+            )
+          }
+          onShow={(id) =>
+            setSaved((s) => ({
+              ...(s || {}),
+              hidden: list(s?.hidden).filter((x) => x !== id),
+            }))
+          }
+          onSave={(d) =>
+            setSaved((s) => ({
+              ...(s || {}),
+              custom: list(s?.custom).some((x) => x.id === d.id)
+                ? list(s?.custom).map((x) => (x.id === d.id ? d : x))
+                : [...list(s?.custom), d],
+            }))
+          }
         />
       )}
 
-      {activeSubTab === "safety" && (
-        <div className="space-y-6">
+      {view === "documents" && (
+        <>
+          <RequiredList
+            required={required}
+            missing={missing}
+            extra={list(extra)}
+            onAdd={(p) => {
+              const r = addCustomRequiredPermit(list(extra), p);
+              if (!r.added) return toastError("It is in the list already.");
+              setExtra(r.list);
+            }}
+            onRemove={(p) =>
+              setExtra(removeCustomRequiredPermit(list(extra), p))
+            }
+          />
+          <ComplianceDocuments
+            requiredPermits={required}
+            onAddRequiredPermit={(p) => {
+              const r = addCustomRequiredPermit(list(extra), p);
+              if (r.added) setExtra(r.list);
+            }}
+          />
+        </>
+      )}
+
+      {view === "safety" && (
+        <div className="space-y-4">
           <SafetyInspectionLog />
           <HsePermitToWorkLog />
         </div>
       )}
-    </div>
-  );
-}
 
-function OverviewItem({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: any;
-  label: string;
-  value: string;
-}) {
-  return (
-    <div>
-      <div className="flex items-center gap-1.5 mb-1">
-        <Icon size={12} className="text-blue-400" />
-        <p className="text-[10px] text-gray-500 uppercase tracking-wider">
-          {label}
-        </p>
-      </div>
-      <p className="text-sm font-semibold text-gray-900 dark:text-white">
-        {value}
-      </p>
-    </div>
-  );
-}
-
-function OverviewSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <InfoCard
-          title="Country Code"
-          value={config.countryCode}
-          desc={`Timezone: ${config.timeZone}`}
-        />
-        <InfoCard
-          title="Currency"
-          value={`${config.currency} (${config.currencySymbol})`}
-          desc={`Decimal: "${config.decimalSeparator}" | Thousands: "${config.thousandSeparator}"`}
-        />
-        <InfoCard
-          title="Reporting"
-          value={config.reportingFrequency}
-          desc={`Date Format: ${config.dateFormat}`}
-        />
-        <InfoCard
-          title="Units"
-          value={`${config.units.volume} / ${config.units.distance}`}
-          desc={`Temperature: ${config.units.temperature}`}
-        />
-        <InfoCard
-          title="Languages"
-          value={config.languages.join(", ")}
-          desc={`Phone: ${config.phoneCode}`}
-        />
-        <InfoCard
-          title="Public Holidays"
-          value={`${config.holidays.length} recognized`}
-          desc={config.holidays.slice(0, 3).join(", ")}
-        />
-      </div>
-      <div className="p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-        <p className="text-xs font-medium text-blue-700 dark:text-blue-300">
-          Compliance Summary for {config.country}
-        </p>
-        <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">
-          Operating a fuel station in {config.country} requires{" "}
-          {config.requiredPermits.length} permits, compliance with{" "}
-          {config.taxAuthorityShort} regulations, and adherence to{" "}
-          {config.fuelRegulatorShort}
-          fuel quality standards.{" "}
-          {config.hasETR
-            ? `All sales must use ${config.etrName} for invoicing.`
-            : "Standard invoicing applies."}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function TaxSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <InfoCard
-          title="Tax Authority"
-          value={config.taxAuthority}
-          desc={`Short: ${config.taxAuthorityShort}`}
-        />
-        <InfoCard
-          title="VAT/GST Rate"
-          value={`${(config.vatRate * 100).toFixed(1)}%`}
-          desc={config.vatName}
-        />
-        <InfoCard
-          title="Reporting Frequency"
-          value={config.reportingFrequency}
-          desc="VAT returns due"
-        />
-        <InfoCard
-          title="Date Format"
-          value={config.dateFormat}
-          desc={`Timezone: ${config.timeZone}`}
-        />
-      </div>
-      {config.hasETR && (
-        <div className="p-3 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg">
-          <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
-            {config.etrName}
-          </p>
-          <p className="text-xs text-indigo-600 dark:text-indigo-400">
-            Format: {config.etrFormat}
-          </p>
-          <p className="text-xs text-indigo-600 dark:text-indigo-400 mt-1">
-            Integration required for all fuel sales. Connect via Integration Hub
-            → ETR Settings.
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FuelSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-gray-500">
-        Regulated by: <strong>{config.fuelRegulator}</strong> (
-        {config.fuelRegulatorShort})
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        {config.fuelTypes.map((ft) => (
-          <div
-            key={ft.code}
-            className="p-3 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-gray-900 dark:text-white">
-                {ft.localName}
-              </p>
-              <span className="text-[10px] px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full">
-                {ft.code}
-              </span>
-            </div>
-            <p className="text-xs text-gray-500">{ft.name}</p>
-            {ft.taxRate > 0 && (
-              <p className="text-xs text-amber-600 mt-1">Tax: {ft.taxRate}%</p>
-            )}
-            {ft.levyRate > 0 && (
-              <p className="text-xs text-amber-600">Levy: {ft.levyRate}%</p>
-            )}
-            <p className="text-[10px] text-gray-500 dark:text-gray-400 mt-1">
-              Body: {ft.regulatoryBody}
-            </p>
+      {view === "rules" && (
+        <div className="space-y-4">
+          <div className="max-w-md">
+            <Field label="Country">
+              <SearchableCountryDropdown value={country} onChange={setChosen} />
+            </Field>
           </div>
-        ))}
-      </div>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat
+              label="Tax office"
+              value={rules.taxAuthorityShort}
+              note={rules.taxAuthority}
+            />
+            <Stat
+              label={rules.vatName}
+              value={`${(rules.vatRate * 100).toFixed(1).replace(/\.0$/, "")}%`}
+            />
+            <Stat
+              label="Fuel regulator"
+              value={rules.fuelRegulatorShort}
+              note={rules.fuelRegulator}
+            />
+            <Stat
+              label="Tax receipts"
+              value={rules.hasETR ? rules.etrName : "No machine needed"}
+            />
+          </div>
+          <div className="grid items-start gap-4 md:grid-cols-2">
+            <RuleList
+              title="Documents a station needs"
+              items={rules.requiredPermits}
+            />
+            <RuleList
+              title="Every receipt shows"
+              items={rules.receiptRequirements}
+            />
+            <RuleList
+              title="Tax on fuel"
+              items={rules.fuelTypes.map(
+                (f) =>
+                  `${f.localName}: ${f.taxRate ? `${(f.taxRate * 100).toFixed(1).replace(/\.0$/, "")}% ${rules.vatName}` : `no ${rules.vatName}`}`,
+              )}
+            />
+            <RuleList
+              title="Systems and filings"
+              items={rules.complianceFeatures.map(
+                (f) =>
+                  `${f.name}: ${f.description}${f.required ? "" : " (not a must)"}`,
+              )}
+            />
+          </div>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            For your information. Ask {rules.taxAuthorityShort} or{" "}
+            {rules.fuelRegulatorShort} before you act on it: rules change.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
 
-function PermitsSection({
-  config,
-  customPermits = [],
-  onRemoveCustom,
-}: {
-  config: ComplianceConfig;
-  customPermits?: string[];
-  onRemoveCustom?: (permit: string) => void;
-}) {
-  const storageKey = `compliance_permits_${config.countryCode}`;
-  const [obtained, setObtained] = useState<Set<string>>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) return new Set<string>(JSON.parse(saved));
-    } catch {
-      /* */
-    }
-    return new Set<string>();
-  });
-  const [loaded, setLoaded] = useState(false);
-
-  // Load from cloud (cross-device) + realtime
-  useEffect(() => {
-    let cancelled = false;
-    let unsub: (() => void) | undefined;
-    (async () => {
-      const cloud = await cloudStorageService.get<string[]>(storageKey);
-      if (!cancelled && Array.isArray(cloud)) {
-        setObtained(new Set<string>(cloud));
-      }
-      setLoaded(true);
-      unsub = cloudStorageService.subscribe<string[]>(
-        storageKey,
-        undefined,
-        (val) => {
-          if (Array.isArray(val)) setObtained(new Set<string>(val));
-        },
-      );
-    })();
-    return () => {
-      cancelled = true;
-      unsub?.();
-    };
-  }, [storageKey]);
-
-  const toggle = (permit: string) => {
-    const next = new Set<string>(obtained);
-    if (next.has(permit)) next.delete(permit);
-    else next.add(permit);
-    setObtained(next);
-    const arr = Array.from(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(arr));
-    } catch {
-      /* */
-    }
-    cloudStorageService.set(storageKey, arr).catch(() => {});
-  };
-
-  const obtainedCount = obtained.size;
-  const total = config.requiredPermits.length + customPermits.length;
-  const pct = total > 0 ? Math.round((obtainedCount / total) * 100) : 0;
-
+function RuleList({ title, items }: { title: string; items: string[] }) {
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between mb-2">
-        <p className="text-xs text-gray-500">
-          {total} permits/licenses required to operate a fuel station:
-        </p>
-        {loaded && (
-          <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-            {obtainedCount}/{total} obtained ({pct}%)
-          </span>
-        )}
-      </div>
-      {total > 0 && (
-        <div className="h-1.5 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden mb-2">
-          <div
-            className="h-full bg-green-500 rounded-full transition-all"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      )}
-      {config.requiredPermits.map((permit, i) => {
-        const isObtained = obtained.has(permit);
-        return (
-          <button
-            key={i}
-            onClick={() => toggle(permit)}
-            className="w-full flex items-center gap-2 p-2 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg hover:bg-gray-100 dark:hover:bg-white dark:bg-gray-800 transition-all text-left"
-          >
-            <div
-              className={`w-4 h-4 rounded border flex items-center justify-center flex-shrink-0 ${isObtained ? "bg-green-500 border-green-500" : "border-gray-300 dark:border-gray-600"}`}
-            >
-              {isObtained && (
-                <CheckCircle2
-                  size={12}
-                  className="text-gray-900 dark:text-white"
-                />
-              )}
-            </div>
-            <span
-              className={`text-xs ${isObtained ? "text-gray-500 line-through" : "text-gray-700 dark:text-gray-300"}`}
-            >
-              {permit}
-            </span>
-          </button>
-        );
-      })}
-      {customPermits.length > 0 && (
-        <div className="pt-2 mt-1 border-t border-dashed border-gray-200 dark:border-gray-700">
-          <p className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 mb-1.5">
-            Added from your uploaded documents:
-          </p>
-          {customPermits.map((permit) => {
-            const isObtained = obtained.has(permit);
-            return (
-              <div
-                key={permit}
-                className="w-full flex items-center gap-2 p-2 mb-1 bg-indigo-50/60 dark:bg-indigo-900/10 rounded-lg text-left"
+    <section className="card">
+      <h3 className="mb-2 font-semibold">{title}</h3>
+      <ul className="list-disc space-y-1 pl-5 text-sm">
+        {items.map((i) => (
+          <li key={i}>{i}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function RequiredList({
+  required,
+  missing,
+  extra,
+  onAdd,
+  onRemove,
+}: {
+  required: string[];
+  missing: string[];
+  extra: string[];
+  onAdd: (p: string) => void;
+  onRemove: (p: string) => void;
+}) {
+  const [name, setName] = useState("");
+  return (
+    <section className="card space-y-3">
+      <h3 className="flex items-center gap-2 font-semibold">
+        <FileCheck size={18} /> What the station needs (
+        {required.length - missing.length} of {required.length})
+      </h3>
+      <ul className="grid gap-2 text-sm sm:grid-cols-2">
+        {required.map((p) => (
+          <li key={p} className="flex items-center gap-2">
+            {missing.includes(p) ? (
+              <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-900">
+                Missing
+              </span>
+            ) : (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900">
+                There
+              </span>
+            )}
+            <span className="flex-1">{p}</span>
+            {extra.includes(p) && (
+              <button
+                type="button"
+                className="p-1 text-red-600"
+                aria-label={`Take ${p} off the list`}
+                onClick={() => onRemove(p)}
               >
-                <button
-                  onClick={() => toggle(permit)}
-                  className={`w-4 h-4 rounded border flex items-center justify-center flex-shrink-0 ${isObtained ? "bg-green-500 border-green-500" : "border-gray-300 dark:border-gray-600"}`}
-                  aria-label={
-                    isObtained ? "Mark not obtained" : "Mark obtained"
+                <Trash2 size={14} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) return;
+          onAdd(name.trim());
+          setName("");
+        }}
+      >
+        <input
+          aria-label="Another document that is needed"
+          placeholder="Another document that is needed"
+          className={inputClass}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <button type="submit" className="btn btn-outline">
+          Add
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function Deadlines({
+  due,
+  hidden,
+  onDone,
+  onUndo,
+  onHide,
+  onShow,
+  onSave,
+}: {
+  due: Due[];
+  hidden: Deadline[];
+  onDone: (d: Due, ref: string) => void;
+  onUndo: (d: Due) => void;
+  onHide: (d: Deadline) => void;
+  onShow: (id: string) => void;
+  onSave: (d: Deadline) => void;
+}) {
+  const [ref, setRef] = useState<Record<string, string>>({});
+  const [form, setForm] = useState<Partial<Deadline> | null>(null);
+  const open = due.filter((d) => !d.done);
+  const done = due.filter((d) => d.done).reverse();
+  return (
+    <div className="space-y-4">
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={() =>
+          setForm(form ? null : { every: "month", day: 9, months: [12] })
+        }
+      >
+        <Plus size={16} /> Add deadline
+      </button>
+      {form && (
+        <form
+          className="card space-y-3"
+          aria-label="Deadline"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!form.name?.trim()) return toastError("Enter what it is.");
+            const day = Number(form.day);
+            if (!(day >= 1 && day <= 31))
+              return toastError("Enter a day from 1 to 31.");
+            onSave({
+              every: "month",
+              to: "",
+              ...form,
+              id: form.id || `own_${Date.now()}`,
+              name: form.name.trim(),
+              day,
+              custom: true,
+            });
+            setForm(null);
+            toastSuccess("Deadline saved.");
+          }}
+        >
+          <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <Field label="What">
+              <input
+                className={inputClass}
+                value={form.name || ""}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </Field>
+            <Field label="Goes to">
+              <input
+                className={inputClass}
+                value={form.to || ""}
+                onChange={(e) => setForm({ ...form, to: e.target.value })}
+              />
+            </Field>
+            <Field label="How often">
+              <select
+                className={inputClass}
+                value={form.every}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    every: e.target.value as Deadline["every"],
+                    months: e.target.value === "quarter" ? [3, 6, 9, 12] : [12],
+                  })
+                }
+              >
+                <option value="month">Every month</option>
+                <option value="quarter">Every three months</option>
+                <option value="year">Every year</option>
+              </select>
+            </Field>
+            {form.every === "year" && (
+              <Field label="Month">
+                <select
+                  className={inputClass}
+                  value={form.months?.[0]}
+                  onChange={(e) =>
+                    setForm({ ...form, months: [Number(e.target.value)] })
                   }
                 >
-                  {isObtained && (
-                    <CheckCircle2
-                      size={12}
-                      className="text-gray-900 dark:text-white"
-                    />
-                  )}
-                </button>
-                <span
-                  className={`text-xs flex-1 ${isObtained ? "text-gray-500 line-through" : "text-gray-700 dark:text-gray-300"}`}
-                >
-                  {permit}
-                </span>
-                {onRemoveCustom && (
-                  <button
-                    onClick={() => onRemoveCustom(permit)}
-                    className="text-gray-400 hover:text-red-500 p-0.5"
-                    title={`Remove "${permit}" from required documents`}
-                    aria-label={`Remove ${permit}`}
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className="mt-3 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-        <p className="text-xs text-amber-700 dark:text-amber-400">
-          <AlertTriangle size={12} className="inline mr-1" />
-          Operating without these permits may result in fines, license
-          revocation, or legal action by {config.fuelRegulatorShort}. Tick each
-          permit as you obtain it — your checklist syncs across devices.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function ReceiptsSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-2">
-      <p className="text-xs text-gray-500 mb-2">
-        Every receipt/invoice must include:
-      </p>
-      {config.receiptRequirements.map((req, i) => (
-        <div
-          key={i}
-          className="flex items-center gap-2 p-2 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg"
-        >
-          <Receipt size={14} className="text-blue-500 flex-shrink-0" />
-          <span className="text-xs text-gray-700 dark:text-gray-300">
-            {req}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function FeaturesSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-2">
-      {config.complianceFeatures.map((f) => (
-        <div
-          key={f.id}
-          className="flex items-start gap-3 p-3 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg"
-        >
-          <div
-            className={`w-2 h-2 rounded-full mt-1 flex-shrink-0 ${f.required ? "bg-red-500" : "bg-gray-400"}`}
-          />
-          <div>
-            <p className="text-xs font-medium text-gray-900 dark:text-white">
-              {f.name}
-              {f.required && (
-                <span className="ml-2 text-[9px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full">
-                  Required
-                </span>
-              )}
-              {!f.required && (
-                <span className="ml-2 text-[9px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-full">
-                  Recommended
-                </span>
-              )}
-            </p>
-            <p className="text-xs text-gray-500">{f.description}</p>
-            <span className="text-[10px] text-gray-500 dark:text-gray-400">
-              {f.category}
-            </span>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function PaymentsSection({ config }: { config: ComplianceConfig }) {
-  return (
-    <div className="space-y-2">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        {config.paymentMethods.map((pm) => (
-          <div
-            key={pm.id}
-            className="p-3 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-medium text-gray-900 dark:text-white">
-                {pm.name}
-              </p>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded-full ${
-                  pm.type === "mobile"
-                    ? "bg-green-100 text-green-700"
-                    : pm.type === "card"
-                      ? "bg-blue-100 text-blue-700"
-                      : pm.type === "bank"
-                        ? "bg-purple-100 text-purple-700"
-                        : "bg-gray-100 text-gray-700"
-                }`}
-              >
-                {pm.type}
-              </span>
-            </div>
-            {pm.provider && (
-              <p className="text-xs text-gray-500">{pm.provider}</p>
+                  {Array.from({ length: 12 }, (_, i) => (
+                    <option key={i} value={i + 1}>
+                      {new Date(2027, i, 1).toLocaleDateString("en-GB", {
+                        month: "long",
+                      })}
+                    </option>
+                  ))}
+                </select>
+              </Field>
             )}
-            {pm.chargeRate > 0 && (
-              <p className="text-xs text-amber-600">Fee: {pm.chargeRate}%</p>
-            )}
+            <Field label="Day of the month">
+              <input
+                inputMode="numeric"
+                className={inputClass}
+                value={String(form.day ?? "")}
+                onChange={(e) =>
+                  setForm({ ...form, day: Number(e.target.value) || 0 })
+                }
+              />
+            </Field>
           </div>
-        ))}
-      </div>
-      <div className="mt-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-        <p className="text-xs text-blue-700 dark:text-blue-300 font-medium">
-          Supported Banks
-        </p>
-        <div className="flex flex-wrap gap-2 mt-1">
-          {config.bankSupport.map((b) => (
-            <span
-              key={b.code}
-              className="text-[10px] px-2 py-1 bg-white dark:bg-gray-800 rounded border border-gray-200 dark:border-gray-700"
+          <div className="flex gap-2">
+            <button type="submit" className="btn btn-primary">
+              Save deadline
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setForm(null)}
             >
-              {b.name}{" "}
-              {b.supportsApi && <span className="text-green-500">API</span>}
-            </span>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      <div className="card">
+        {open.length === 0 ? (
+          <Empty>No open deadlines. Add the ones your station has.</Empty>
+        ) : (
+          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+            {open.map((d) => {
+              const key = doneKey(d.deadline.id, d.at);
+              return (
+                <li
+                  key={key}
+                  className="flex flex-wrap items-center gap-3 py-2"
+                >
+                  <span className="min-w-[12rem] flex-1">
+                    <span className="font-medium">{d.deadline.name}</span>
+                    <span className="block text-sm text-gray-600 dark:text-gray-300">
+                      {[d.deadline.to, d.deadline.note]
+                        .filter(Boolean)
+                        .join(". ")}
+                    </span>
+                  </span>
+                  <span
+                    className={`text-sm ${d.days < 0 ? "font-semibold text-red-700 dark:text-red-400" : d.days <= 7 ? "font-semibold text-amber-800 dark:text-amber-300" : ""}`}
+                  >
+                    {nice(d.at)}, {inDays(d.days)}
+                  </span>
+                  {d.days <= 31 && (
+                    <>
+                      <input
+                        aria-label={`Receipt number of ${d.deadline.name}`}
+                        placeholder="Receipt no."
+                        className={`${inputClass} !w-32`}
+                        value={ref[key] || ""}
+                        onChange={(e) =>
+                          setRef({ ...ref, [key]: e.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        aria-label={`${d.deadline.name} of ${d.at} is done`}
+                        onClick={() => onDone(d, ref[key] || "")}
+                      >
+                        <Check size={14} /> Done
+                      </button>
+                    </>
+                  )}
+                  {d.deadline.custom && (
+                    <button
+                      type="button"
+                      className="p-2"
+                      aria-label={`Change ${d.deadline.name}`}
+                      onClick={() => setForm(d.deadline)}
+                    >
+                      <Pencil size={16} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="p-2 text-red-600"
+                    aria-label={`${d.deadline.name} is not for this station`}
+                    title="Not for this station"
+                    onClick={() => onHide(d.deadline)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      {done.length > 0 && (
+        <section className="card">
+          <h3 className="mb-2 font-semibold">Done</h3>
+          <ul className="divide-y divide-gray-200 text-sm dark:divide-gray-700">
+            {done.map((d) => (
+              <li
+                key={doneKey(d.deadline.id, d.at)}
+                className="flex items-center gap-3 py-2"
+              >
+                <span className="flex-1">
+                  {d.deadline.name}, due {nice(d.at)}: done on{" "}
+                  {nice(d.done!.on)}
+                  {d.done!.ref && `, no. ${d.done!.ref}`}
+                  {d.done!.by && `, by ${d.done!.by}`}
+                </span>
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => onUndo(d)}
+                >
+                  Not done
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {hidden.length > 0 && (
+        <p className="text-sm">
+          Left out:{" "}
+          {hidden.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              className="mr-3 underline"
+              onClick={() => onShow(d.id)}
+            >
+              {d.name}, put back
+            </button>
           ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function TemplateSection({ config }: { config: ComplianceConfig }) {
-  const template = generateComplianceTemplate(config);
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-gray-500">
-          Example compliance template for {config.country}:
         </p>
-        <button
-          onClick={() => {
-            const blob = new Blob([JSON.stringify(template, null, 2)], {
-              type: "application/json",
-            });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `compliance_template_${config.countryCode.toLowerCase()}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
-          }}
-          className="text-xs flex items-center gap-1 text-blue-600 hover:text-blue-700"
-        >
-          <Download size={12} /> Download Template
-        </button>
-      </div>
-      <div className="p-4 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg font-mono text-xs text-gray-700 dark:text-gray-300 overflow-x-auto">
-        <pre>{JSON.stringify(template, null, 2)}</pre>
-      </div>
-    </div>
-  );
-}
-
-function InfoCard({
-  title,
-  value,
-  desc,
-}: {
-  title: string;
-  value: string;
-  desc?: string;
-}) {
-  return (
-    <div className="p-3 bg-gray-50 dark:bg-white dark:bg-gray-900 rounded-lg">
-      <p className="text-[10px] text-gray-500 uppercase tracking-wider">
-        {title}
-      </p>
-      <p className="text-sm font-bold text-gray-900 dark:text-white">{value}</p>
-      {desc && (
-        <p className="text-[10px] text-gray-500 dark:text-gray-400">{desc}</p>
       )}
     </div>
   );
-}
-
-function generateComplianceTemplate(config: ComplianceConfig) {
-  return {
-    template_id: `compliance_${config.countryCode.toLowerCase()}_v1`,
-    version: "1.0",
-    region: config.countryCode,
-    country: config.country,
-    generated_at: new Date().toISOString(),
-    fuel_station_compliance: {
-      registration: {
-        business_name: `[Your Business Name]`,
-        trading_name: `[Trading Name]`,
-        tax_id: `[${config.taxAuthorityShort} Registration Number]`,
-        fuel_license: `[${config.fuelRegulatorShort} License Number]`,
-        vat_number: `[VAT Registration Number]`,
-        date_format: config.dateFormat,
-        currency: config.currency,
-      },
-      permits: config.requiredPermits.map((p) => ({
-        name: p,
-        status: "pending",
-        issued_by: config.fuelRegulatorShort,
-        valid_until: `[YYYY-MM-DD]`,
-      })),
-      fuel_operations: config.fuelTypes.map((ft) => ({
-        type: ft.code,
-        name: ft.localName,
-        tax_rate: ft.taxRate,
-        levy_rate: ft.levyRate,
-        max_retail_price: `[${config.currencySymbol} XX.XX]`,
-        current_stock_litres: `[Volume]`,
-      })),
-      reporting_schedule: {
-        frequency: config.reportingFrequency,
-        next_due: `[YYYY-MM-DD]`,
-        tax_authority: config.taxAuthority,
-        etr_system: config.hasETR ? config.etrName : "Not Required",
-      },
-      receipt_template: {
-        required_fields: config.receiptRequirements,
-        etr_format: config.etrFormat,
-        sample_receipt_number: `[AUTO-GENERATED]`,
-      },
-      payment_methods: config.paymentMethods.map((pm) => ({
-        id: pm.id,
-        name: pm.name,
-        type: pm.type,
-        provider: pm.provider,
-        charge_rate: pm.chargeRate,
-        enabled: true,
-      })),
-      data_retention: {
-        transaction_records: "7 years",
-        audit_logs: "10 years",
-        customer_data: config.isEU ? "GDPR compliant" : "Per local regulations",
-        jurisdiction: config.country,
-      },
-    },
-  };
 }

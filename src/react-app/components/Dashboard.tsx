@@ -4,7 +4,6 @@ import { useStations } from "@/react-app/context/StationContext";
 import { useAutoSync } from "@/react-app/hooks/useAutoSync";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import RegulatoryAlerts from "@/react-app/components/RegulatoryAlerts";
-import OperationsIntegrityPanel from "@/react-app/components/OperationsIntegrityPanel";
 import SyncStatusIndicator from "@/react-app/components/SyncStatusIndicator";
 import WeatherWidget from "@/react-app/components/WeatherWidget";
 import {
@@ -1155,7 +1154,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <OperationsIntegrityPanel />
       <BackupStatus onlyWhenDue />
 
       {/* KPI Cards — calm financial-grade cards (reference rule 5):

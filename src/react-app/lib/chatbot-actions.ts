@@ -4,6 +4,7 @@
 // gateways, and client-side export/print helpers). No new endpoints, no
 // credentials in code, and nothing leaves the device except through the
 // gateways the station owner explicitly configured.
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import { saveAs } from "file-saver";
 import {
   listDocuments,
@@ -18,7 +19,6 @@ import {
 } from "@/react-app/lib/payslip-delivery";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { formatNumber } from "@/react-app/utils/formatUtils";
-import { todayLocalISO } from "@/react-app/lib/dates";
 import { shiftTotals } from "@/react-app/lib/shift-totals";
 
 export interface ActionResult {
@@ -121,37 +121,14 @@ export async function downloadDocumentByName(
 // Full data extraction (every cloud key the user owns)
 // ---------------------------------------------------------------------------
 
+/** Backups hold everything, so they are made where the password is asked. */
 export async function exportAllUserData(): Promise<ActionResult> {
-  try {
-    const all = await cloudStorageService.getAll();
-    const keys = Object.keys(all);
-    if (keys.length === 0) {
-      return {
-        ok: false,
-        message: "No cloud data found for your account yet.",
-      };
-    }
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      source: "FuelPro AI Assistant",
-      keys: keys.length,
-      data: all,
-    };
-    const json = JSON.stringify(payload, null, 2);
-    saveAs(
-      new Blob([json], { type: "application/json" }),
-      `fuelpro-data-export-${todayLocalISO()}.json`,
-    );
-    return {
-      ok: true,
-      message: `Exported **${keys.length} data collections** (${(json.length / 1024).toFixed(0)} KB) as a JSON backup. This includes your sales history, invoices, contacts, settings, and every other synced dataset.`,
-    };
-  } catch (e) {
-    return {
-      ok: false,
-      message: `Data export failed: ${(e as Error).message}`,
-    };
-  }
+  navigateToTab("data", { subTab: "backup" });
+  return {
+    ok: true,
+    message:
+      "I opened **Data Management, Backup and restore**. Type your password there, then choose **Everything** to save a copy of all your records.",
+  };
 }
 
 // ---------------------------------------------------------------------------

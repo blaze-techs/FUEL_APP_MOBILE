@@ -285,6 +285,98 @@ RULES
 8. appearance: the words used, such as "Clear and bright" or "Hazy". verdict: "pass" when the paper says the sample passes, meets or conforms, "fail" when it says it does not, otherwise null.
 9. Anything that is not on the paper is null. If a digit is doubtful, give your best reading and add that field's name to "uncertain".
 Return JSON only.`;
+const AGREEMENT_SCHEMA = {
+  type: "object",
+  properties: {
+    is_agreement: { type: "boolean" },
+    title: nullableText,
+    kind: {
+      type: "string",
+      enum: [
+        "supply",
+        "lease",
+        "employment",
+        "service",
+        "credit",
+        "loan",
+        "insurance",
+        "partnership",
+        "other",
+      ],
+    },
+    reference: nullableText,
+    parties: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          role: nullableText,
+          phone: nullableText,
+          email: nullableText,
+          address: nullableText,
+          id_number: nullableText,
+        },
+        required: ["name", "role", "phone", "email", "address", "id_number"],
+      },
+    },
+    agreement_date: nullableText,
+    start_date: nullableText,
+    end_date: nullableText,
+    term_months: nullableNumber,
+    value: nullableNumber,
+    currency: nullableText,
+    value_per: {
+      type: "string",
+      enum: ["once", "month", "quarter", "year", "litre", "unknown"],
+    },
+    payment_terms: nullableText,
+    notice_days: nullableNumber,
+    renews_by_itself: { type: "boolean", nullable: true },
+    signed: { type: "boolean" },
+    signed_by: { type: "array", items: { type: "string" } },
+    signed_date: nullableText,
+    key_points: { type: "array", items: { type: "string" } },
+    uncertain: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "is_agreement",
+    "title",
+    "kind",
+    "reference",
+    "parties",
+    "agreement_date",
+    "start_date",
+    "end_date",
+    "term_months",
+    "value",
+    "currency",
+    "value_per",
+    "payment_terms",
+    "notice_days",
+    "renews_by_itself",
+    "signed",
+    "signed_by",
+    "signed_date",
+    "key_points",
+    "uncertain",
+  ],
+};
+const AGREEMENT_PROMPT = `Read this agreement: a contract, lease, supply or service agreement, employment letter, loan or insurance paper, printed or handwritten, possibly several pages. Copy what is written. Never guess.
+
+RULES
+1. is_agreement is false when the paper is something else, such as an invoice or a permit. Then leave the rest empty.
+2. title: the heading as printed. reference: a contract, policy or file number.
+3. parties: everyone the agreement is between, with the full legal name and the role it gives them (Landlord, Supplier, Employer, Borrower). Witnesses and advocates are not parties.
+4. Dates as YYYY-MM-DD. Kenyan papers write the day first. agreement_date: the date it was made. start_date: when it takes effect; null when it is not said. end_date only when it is printed; otherwise null.
+5. term_months: the length when it is written as a period ("two (2) years" is 24). Do not work it out from dates.
+6. value: the main amount to be paid as a number, and value_per how often it is paid. A deposit or a penalty is not the main amount.
+7. payment_terms: how and when it is paid, in the words of the paper, at most 200 letters.
+8. notice_days: the notice for ending it, in days (one month is 30, three months is 90).
+9. signed: true only when you see signatures, not empty signature lines. signed_by: the names beside the signatures. signed_date: the date written there.
+10. key_points: up to eight short sentences on what each side must do, limits, penalties and how it ends. Nothing that is not in the paper.
+11. Anything that is not on the paper is null. When a word or digit is doubtful, give your best reading and add that field's name to "uncertain".
+Return JSON only.`;
 const MPESA_SCHEMA = {
   type: "object",
   properties: {
@@ -386,6 +478,8 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     return { schema: NOTEBOOK_SCHEMA, text: NOTEBOOK_PROMPT };
   if (task === "fuel_quality")
     return { schema: QUALITY_SCHEMA, text: QUALITY_PROMPT };
+  if (task === "agreement")
+    return { schema: AGREEMENT_SCHEMA, text: AGREEMENT_PROMPT };
   if (task === "document_intake")
     return { schema: INTAKE_SCHEMA, text: INTAKE_PROMPT };
   const ctx = context ? JSON.stringify(context).slice(0, 30000) : "{}";
@@ -404,6 +498,14 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     text: `You are FuelPro's precision fuel-sales vision/OCR specialist. Visually inspect the ENTIRE supplied handwritten or printed fuel sales sheet. Read every number from the document itself; never guess from row order, common prices or prior examples. A pump block normally contains opening KSh totalizer, opening litres, closing KSh totalizer, closing litres and possibly handwritten sales. Preserve every visible number exactly. Calculate meter deltas internally and compare with written sales. If unclear, return null instead of inventing a digit. Do not create absent pumps. Only return fuel type or pump ID when explicitly visible or uniquely supported by context. Also inspect the entire page for deepstick/tank readings: identify Petrol/Diesel (and any other explicitly labelled fuel), preserve previous/opening and current/closing levels only when the labels or layout support that meaning, and return null for an absent side. Do not treat pump litres as tank dips. For every pump, expense and tank reading include the literal visible evidence and a confidence rating. Extract each separate till amount individually into tillAmounts, then return their visible total as tillAmount when the page provides it. Do not split a single printed till total into invented components. Extract cash and written total sales only when visibly labelled. A page with any unresolved arithmetic discrepancy must not be high confidence. Missing date/shift may be medium confidence. Never silently correct handwritten values; report discrepancies in notes. Return ONLY JSON. Context: ${ctx}`,
   };
 }
+
+// What answered last time is asked first. Before, a refused model was asked
+// again for every document, up to nine times, before the one that works.
+let worked: { model: string; form: number } | null = null;
+/** Handwriting needs some thought; printed paper is read straight off. */
+const CAREFUL = new Set(["shift_notebook", "fuel_sales"]);
+const ONE_TRY_MS = 32_000;
+const ALL_TRIES_MS = 55_000;
 
 export default async function handler(req: RequestLike, res: ResponseLike) {
   const originHeader = req.headers.origin;
@@ -537,6 +639,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       "shift_notebook",
       "fuel_quality",
       "document_intake",
+      "agreement",
     ].includes(task)
   )
     return json(
@@ -549,11 +652,13 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
   const callGemini = (
     model: string,
     generationConfig: Record<string, unknown>,
+    ms: number,
   ) =>
     fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(ms),
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,
@@ -602,35 +707,64 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     // rejection (404 unknown model, 400 unsupported thinking/schema option, 429
     // quota, 5xx overload) moves to the next candidate instead of failing the
     // whole scan; only an exhausted chain returns an error.
-    const candidates: Array<[string, Record<string, unknown>]> = [];
     const base = {
       responseMimeType: "application/json",
       responseSchema: schema,
     };
-    for (const m of [requestedModel, "gemini-3.6-flash", "gemini-2.5-flash"]) {
-      if (candidates.some(([name]) => name === m)) continue;
-      candidates.push([
-        m,
-        {
-          ...base,
-          thinkingConfig: m.includes("2.5")
-            ? { thinkingBudget: 8192 }
-            : { thinkingLevel: "medium" },
-        },
-      ]);
-      candidates.push([m, { ...base }]);
+    const careful = CAREFUL.has(task);
+    const forms = (m: string): Record<string, unknown>[] => [
+      {
+        ...base,
+        thinkingConfig: m.includes("2.5")
+          ? { thinkingBudget: careful ? 4096 : 0 }
+          : { thinkingLevel: careful ? "medium" : "low" },
+      },
+      base,
       // Plain JSON, should a model refuse the schema itself.
-      candidates.push([m, { responseMimeType: "application/json" }]);
+      { responseMimeType: "application/json" },
+    ];
+    const models = [
+      ...new Set([requestedModel, "gemini-3.6-flash", "gemini-2.5-flash"]),
+    ];
+    const order = models.flatMap((m) =>
+      forms(m).map((config, form) => ({ model: m, form, config })),
+    );
+    if (worked) {
+      const w = worked;
+      const at = order.findIndex(
+        (c) => c.model === w.model && c.form === w.form,
+      );
+      if (at > 0) order.unshift(...order.splice(at, 1));
     }
+    const until = Date.now() + ALL_TRIES_MS;
+    const skip = new Set<string>();
     let model = requestedModel;
     let upstream: Response | undefined;
-    for (const [candidate, config] of candidates) {
-      model = candidate;
-      upstream = await callGemini(candidate, config);
-      if (upstream.ok) break;
+    let failure = "";
+    for (const c of order) {
+      const left = until - Date.now();
+      if (skip.has(c.model) || left < 4_000) continue;
+      model = c.model;
+      try {
+        upstream = await callGemini(
+          c.model,
+          c.config,
+          Math.min(ONE_TRY_MS, left),
+        );
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+        skip.add(c.model);
+        continue;
+      }
+      if (upstream.ok) {
+        worked = { model: c.model, form: c.form };
+        break;
+      }
       if (upstream.status === 401 || upstream.status === 403) break;
+      // Only a refused option is worth asking the same model again without it.
+      if (upstream.status !== 400) skip.add(c.model);
     }
-    if (!upstream) throw new Error("No Gemini model available.");
+    if (!upstream) return others(failure || "No Gemini model available.");
     const raw = await upstream.text();
     if (!upstream.ok) return others(`Gemini upstream ${upstream.status}`);
     const response = JSON.parse(raw);

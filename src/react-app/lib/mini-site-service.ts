@@ -38,6 +38,7 @@
  * just hiding it behind a flag an anonymous client could ignore.
  */
 
+import { readSharedJson } from "@/react-app/lib/private-files";
 import { getSupabaseClient } from "@/supabase/client";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import { grantApiBase } from "@/react-app/lib/company-grant-service";
@@ -97,27 +98,27 @@ export const MINI_SITE_SECTIONS: MiniSiteSectionToggle[] = [
   {
     key: "testimonials",
     label: "Testimonials",
-    description: "From Web Studio → Testimonials",
+    description: "From Web Studio → Reviews",
   },
   {
     key: "faqs",
     label: "FAQs",
-    description: "From Web Studio → FAQs",
+    description: "From Web Studio → Questions",
   },
   {
     key: "gallery",
     label: "Gallery",
-    description: "From Web Studio → Portfolio",
+    description: "From Web Studio → Pictures",
   },
   {
     key: "blog",
     label: "News / blog",
-    description: "Published posts from Web Studio → Blog",
+    description: "Web Studio → News",
   },
   {
     key: "careers",
     label: "Careers",
-    description: "Open roles from Web Studio → Careers",
+    description: "Open jobs from Web Studio → Jobs",
   },
   {
     key: "contact",
@@ -227,6 +228,10 @@ export interface MiniSiteConfig {
   allowIndexing: boolean;
   /** Free-text footer note. */
   footerNote: string;
+  /** News at the top of the page, such as "Diesel back at 2 pm". */
+  notice: string;
+  /** Last day that the notice shows, YYYY-MM-DD; empty shows it always. */
+  noticeUntil: string;
   analytics: MiniSiteAnalytics;
   updatedAt: number;
   createdAt: number;
@@ -299,6 +304,8 @@ export const DEFAULT_MINI_SITE_CONFIG: MiniSiteConfig = {
   showPricesInHero: true,
   allowIndexing: true,
   footerNote: "",
+  notice: "",
+  noticeUntil: "",
   analytics: {
     views: 0,
     countries: [],
@@ -404,18 +411,6 @@ export function miniSiteShortLabel(slug: string): string {
   return miniSitePath(slug);
 }
 
-/**
- * The public Storage URL for a published mini-site. Cache-busted so a fresh
- * publish is visible immediately (the CDN otherwise serves the old copy).
- */
-export function miniSiteObjectUrl(slug: string, bust = true): string {
-  const url =
-    (import.meta as unknown as { env?: Record<string, string> })?.env
-      ?.VITE_SUPABASE_URL || "https://ojjscjwatikixlpshmub.supabase.co";
-  const base = `${url}/storage/v1/object/public/${BUCKET}/${MINI_SITE_PATH(slug)}`;
-  return bust ? `${base}?t=${Date.now()}` : base;
-}
-
 // ── published document shape ──────────────────────────────────────────────
 
 export interface PublishedMiniSitePrice {
@@ -449,6 +444,8 @@ export interface PublishedMiniSite {
   showPricesInHero: boolean;
   allowIndexing: boolean;
   footerNote?: string;
+  notice?: string;
+  noticeUntil?: string;
   prices: PublishedMiniSitePrice[];
   team: Array<{ name: string; role: string; bio?: string; photoUrl?: string }>;
   testimonials: Array<{
@@ -463,6 +460,8 @@ export interface PublishedMiniSite {
     title: string;
     slug?: string;
     excerpt?: string;
+    /** The whole text, when there is more of it than the excerpt. */
+    body?: string;
     author?: string;
     publishedAt?: string;
     imageUrl?: string;
@@ -570,6 +569,8 @@ export function normalizeMiniSiteConfig(
     showPricesInHero: d.showPricesInHero !== false,
     allowIndexing: d.allowIndexing !== false,
     footerNote: str(d.footerNote),
+    notice: str(d.notice).slice(0, 200),
+    noticeUntil: str(d.noticeUntil),
     analytics: {
       views: Math.max(0, Math.round(num(anaRaw.views))),
       countries: Array.isArray(anaRaw.countries)
@@ -782,6 +783,10 @@ export function buildPublishedMiniSite(
           title: str(b.title),
           slug: str(b.slug) || undefined,
           excerpt: str(b.excerpt) || undefined,
+          body:
+            str(b.body).trim() !== str(b.excerpt).trim()
+              ? str(b.body).slice(0, 6000) || undefined
+              : undefined,
           author: str(b.author) || undefined,
           publishedAt: str(b.publishedAt) || undefined,
           imageUrl: str(b.imageUrl) || undefined,
@@ -844,6 +849,8 @@ export function buildPublishedMiniSite(
     showPricesInHero: cfg.showPricesInHero,
     allowIndexing: cfg.allowIndexing,
     footerNote: cfg.footerNote || undefined,
+    notice: cfg.notice || undefined,
+    noticeUntil: cfg.noticeUntil || undefined,
     prices,
     team,
     testimonials,
@@ -891,6 +898,20 @@ export async function claimMiniSiteSlug(slug: string): Promise<boolean> {
   }
 }
 
+/** Lets the server do it when the storage rules do not let the browser. */
+async function putOnServer(
+  slug: string,
+  doc: PublishedMiniSite | null,
+): Promise<boolean> {
+  const { callIntegration } =
+    await import("@/react-app/lib/integrations-client");
+  const r = await callIntegration(
+    "mini-site-put",
+    doc ? { slug, doc } : { slug, remove: true },
+  ).catch(() => null);
+  return r?.success === true;
+}
+
 export async function publishMiniSite(
   slug: string,
   doc: PublishedMiniSite,
@@ -913,39 +934,25 @@ export async function publishMiniSite(
         upsert: true,
         contentType: "application/json",
       });
-    if (error) {
-      console.error("[mini-site] publish failed:", error.message);
-      return false;
-    }
-    return true;
+    return !error || (await putOnServer(slug, doc));
   } catch (err) {
     console.error("[mini-site] publish threw:", err);
-    return false;
+    return putOnServer(slug, doc);
   }
 }
 
 /**
- * Remove the published document. Used by "Unpublish" so the public URL
- * genuinely 404s instead of serving a stale copy.
+ * Takes the page offline. Storage answers "done" also when its rules did not
+ * let the browser remove anything, so the page is looked for afterwards.
  */
 export async function unpublishMiniSite(slug: string): Promise<boolean> {
   if (!isValidMiniSiteSlug(slug)) return false;
-  try {
-    const supabase = getSupabaseClient();
-    const { error } = await supabase.storage
-      .from(BUCKET)
-      .remove([MINI_SITE_PATH(slug)]);
-    if (error) {
-      // A missing object is not an error for our purposes.
-      if (!/not found/i.test(error.message)) {
-        console.warn("[mini-site] unpublish:", error.message);
-      }
-    }
-    return true;
-  } catch (err) {
-    console.warn("[mini-site] unpublish threw:", err);
-    return false;
-  }
+  await getSupabaseClient()
+    .storage.from(BUCKET)
+    .remove([MINI_SITE_PATH(slug)])
+    .catch(() => null);
+  if (!(await fetchPublishedMiniSite(slug))) return true;
+  return putOnServer(slug, null);
 }
 
 /** Fetch the published document (public, anonymous — no Authorization). */
@@ -953,16 +960,12 @@ export async function fetchPublishedMiniSite(
   slug: string,
 ): Promise<PublishedMiniSite | null> {
   if (!isValidMiniSiteSlug(slug)) return null;
-  try {
-    const res = await fetch(miniSiteObjectUrl(slug, false));
-    if (!res.ok) return null;
-    const data = (await res.json()) as Partial<PublishedMiniSite>;
-    if (!data || typeof data !== "object" || !data.slug) return null;
-    return data as PublishedMiniSite;
-  } catch (err) {
-    console.warn("[mini-site] fetch failed:", err);
-    return null;
-  }
+  const data = await readSharedJson<Partial<PublishedMiniSite>>(
+    MINI_SITE_PATH(slug),
+  );
+  return data && typeof data === "object" && data.slug
+    ? (data as PublishedMiniSite)
+    : null;
 }
 
 /**

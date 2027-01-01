@@ -13,12 +13,41 @@
  * vendors later.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import cloudStorageService from "@/react-app/lib/cloud-storage-service";
+import { useCallback, useMemo } from "react";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 
 export const AGREEMENTS_KEY = "agreements";
 
-export type AgreementStatus = "draft" | "sent" | "signed";
+export type AgreementStatus = "draft" | "sent" | "signed" | "ended";
+export type AgreementKind =
+  | "supply"
+  | "lease"
+  | "employment"
+  | "service"
+  | "credit"
+  | "loan"
+  | "insurance"
+  | "partnership"
+  | "other";
+export const AGREEMENT_KINDS: Record<AgreementKind, string> = {
+  supply: "Supply",
+  lease: "Lease",
+  employment: "Employment",
+  service: "Service",
+  credit: "Customer credit",
+  loan: "Loan",
+  insurance: "Insurance",
+  partnership: "Partnership",
+  other: "Other",
+};
+export interface AgreementParty {
+  name: string;
+  role?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  idNumber?: string;
+}
 
 export interface Agreement {
   id: string;
@@ -35,6 +64,24 @@ export interface Agreement {
   sentBy: string | null;
   createdAt: string;
   updatedAt: string;
+  kind?: AgreementKind;
+  /** Contract, policy or file number. */
+  reference?: string;
+  clientPhone?: string;
+  parties?: AgreementParty[];
+  value?: number | null;
+  currency?: string;
+  valuePer?: "once" | "month" | "quarter" | "year" | "litre";
+  paymentTerms?: string;
+  noticeDays?: number | null;
+  /** Goes on by itself when nobody ends it. */
+  renews?: boolean;
+  /** The paper itself, in the private files of the account. */
+  fileUrl?: string;
+  fileName?: string;
+  /** Signed on the screen, as a small picture. */
+  signature?: string;
+  endedOn?: string;
 }
 
 /**
@@ -73,6 +120,7 @@ export function normalizeAgreements(v: unknown): Agreement[] {
     .map((a) => {
       const o = a as Partial<Agreement>;
       return {
+        ...o,
         id:
           typeof o.id === "string"
             ? o.id
@@ -83,7 +131,9 @@ export function normalizeAgreements(v: unknown): Agreement[] {
         terms: typeof o.terms === "string" ? o.terms : "",
         startDate: typeof o.startDate === "string" ? o.startDate : null,
         endDate: typeof o.endDate === "string" ? o.endDate : null,
-        status: ["draft", "sent", "signed"].includes(o.status as string)
+        status: ["draft", "sent", "signed", "ended"].includes(
+          o.status as string,
+        )
           ? (o.status as AgreementStatus)
           : "draft",
         signerName: typeof o.signerName === "string" ? o.signerName : null,
@@ -102,164 +152,113 @@ export function normalizeAgreements(v: unknown): Agreement[] {
     });
 }
 
-export function useAgreements(
-  stationId?: string,
-  userId?: string,
-): {
-  agreements: Agreement[];
-  loading: boolean;
-  addAgreement: (
-    a: Omit<
-      Agreement,
-      | "id"
-      | "createdAt"
-      | "updatedAt"
-      | "status"
-      | "signerName"
-      | "signedAt"
-      | "sentAt"
-      | "sentBy"
-    >,
-  ) => Promise<Agreement>;
-  updateAgreement: (id: string, patch: Partial<Agreement>) => Promise<void>;
-  deleteAgreement: (id: string) => Promise<void>;
-  sendForSignature: (id: string) => Promise<void>;
-  signAgreement: (id: string, signerName: string) => Promise<void>;
-} {
-  const [agreements, setAgreements] = useState<Agreement[]>([]);
-  const [loading, setLoading] = useState(true);
-  const cloudLoadCompleteRef = useRef(false);
-  const localModifiedRef = useRef(false);
-  const agreementsRef = useRef<Agreement[]>([]);
-  agreementsRef.current = agreements;
-
-  const persist = useCallback(
-    async (next: Agreement[]) => {
-      setAgreements(next);
-      localModifiedRef.current = true;
-      try {
-        await cloudStorageService.set(AGREEMENTS_KEY, next, stationId);
-      } finally {
-        localModifiedRef.current = false;
-      }
-    },
-    [stationId],
+export type AgreementState =
+  "draft" | "sent" | "active" | "soon" | "over" | "ended";
+export const STATE_LABELS: Record<AgreementState, string> = {
+  draft: "Draft",
+  sent: "Waiting for signature",
+  active: "Running",
+  soon: "Ends soon",
+  over: "Ran out",
+  ended: "Ended",
+};
+const daysTo = (day: string, today: string) =>
+  Math.round(
+    (new Date(`${day}T12:00:00`).getTime() -
+      new Date(`${today}T12:00:00`).getTime()) /
+      86_400_000,
   );
+/** The day to have said no by: the end, less the notice. */
+export function noticeBy(
+  a: Pick<Agreement, "endDate" | "noticeDays">,
+): string | null {
+  if (!a.endDate) return null;
+  const d = new Date(`${a.endDate}T12:00:00`);
+  d.setDate(d.getDate() - (a.noticeDays || 0));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+export function agreementState(a: Agreement, today: string): AgreementState {
+  if (a.status === "ended") return "ended";
+  if (a.status !== "signed") return a.status;
+  if (!a.endDate) return "active";
+  if (a.endDate < today) return a.renews ? "active" : "over";
+  // Two months ahead, or earlier when the notice is longer.
+  return daysTo(noticeBy(a)!, today) <= 60 ? "soon" : "active";
+}
+/** What it comes to in a year. */
+export function yearlyValue(a: Agreement): number {
+  const v = Number(a.value) || 0;
+  return a.valuePer === "month"
+    ? v * 12
+    : a.valuePer === "quarter"
+      ? v * 4
+      : a.valuePer === "year"
+        ? v
+        : 0;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    cloudLoadCompleteRef.current = false;
-    (async () => {
-      const cached = cloudStorageService.getCached<unknown>(
-        AGREEMENTS_KEY,
-        stationId,
-      );
-      // Start from this station's own copy, never the previous station's list.
-      setAgreements(normalizeAgreements(cached));
-      setLoading(!cached);
-      try {
-        const cloud = await cloudStorageService.get<unknown>(
-          AGREEMENTS_KEY,
-          stationId,
-        );
-        if (cancelled) return;
-        if (cloud && !localModifiedRef.current)
-          setAgreements(normalizeAgreements(cloud));
-      } finally {
-        if (!cancelled) {
-          cloudLoadCompleteRef.current = true;
-          setLoading(false);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [stationId]);
-
+/** Changes build on each other, and reach other devices at once. */
+export function useAgreements(stationId?: string, userId?: string) {
+  const { data, setData, loading } = useCloudKV<Agreement[]>(
+    AGREEMENTS_KEY,
+    stationId,
+    [],
+  );
+  const agreements = useMemo(() => normalizeAgreements(data), [data]);
+  const change = useCallback(
+    (id: string, patch: Partial<Agreement>) =>
+      setData((l) =>
+        normalizeAgreements(l).map((a) =>
+          a.id === id
+            ? { ...a, ...patch, updatedAt: new Date().toISOString() }
+            : a,
+        ),
+      ),
+    [setData],
+  );
   return {
     agreements,
     loading,
     addAgreement: useCallback(
-      async (a) => {
+      (a: Partial<Agreement>): Agreement => {
         const now = new Date().toISOString();
-        const rec: Agreement = {
-          id: `agr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          title: a.title,
-          clientName: a.clientName,
-          clientEmail: a.clientEmail,
-          terms: a.terms,
-          startDate: a.startDate,
-          endDate: a.endDate,
-          status: "draft",
-          signerName: null,
-          signedAt: null,
-          sentAt: null,
-          sentBy: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const next = [rec, ...agreementsRef.current];
-        await persist(next);
+        const [rec] = normalizeAgreements([
+          {
+            ...a,
+            id: `agr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]);
+        setData((l) => [rec, ...normalizeAgreements(l)]);
         return rec;
       },
-      [persist],
+      [setData],
     ),
-    updateAgreement: useCallback(
-      async (id, patch) => {
-        await persist(
-          agreementsRef.current.map((a) =>
-            a.id === id
-              ? { ...a, ...patch, updatedAt: new Date().toISOString() }
-              : a,
-          ),
-        );
-      },
-      [persist],
-    ),
+    updateAgreement: change,
     deleteAgreement: useCallback(
-      async (id) => {
-        await persist(agreementsRef.current.filter((a) => a.id !== id));
-      },
-      [persist],
+      (id: string) =>
+        setData((l) => normalizeAgreements(l).filter((a) => a.id !== id)),
+      [setData],
     ),
     sendForSignature: useCallback(
-      async (id) => {
-        const now = new Date().toISOString();
-        await persist(
-          agreementsRef.current.map((a) =>
-            a.id === id
-              ? {
-                  ...a,
-                  status: "sent" as AgreementStatus,
-                  sentAt: now,
-                  sentBy: userId ?? "owner",
-                  updatedAt: now,
-                }
-              : a,
-          ),
-        );
-      },
-      [persist, userId],
+      (id: string) =>
+        change(id, {
+          status: "sent",
+          sentAt: new Date().toISOString(),
+          sentBy: userId ?? "owner",
+        }),
+      [change, userId],
     ),
     signAgreement: useCallback(
-      async (id, signerName) => {
-        const now = new Date().toISOString();
-        await persist(
-          agreementsRef.current.map((a) =>
-            a.id === id
-              ? {
-                  ...a,
-                  status: "signed" as AgreementStatus,
-                  signerName: signerName.trim() || a.signerName,
-                  signedAt: now,
-                  updatedAt: now,
-                }
-              : a,
-          ),
-        );
-      },
-      [persist],
+      (id: string, signerName: string, more: Partial<Agreement> = {}) =>
+        change(id, {
+          status: "signed",
+          signerName: signerName.trim() || null,
+          signedAt: new Date().toISOString(),
+          ...more,
+        }),
+      [change],
     ),
   };
 }
