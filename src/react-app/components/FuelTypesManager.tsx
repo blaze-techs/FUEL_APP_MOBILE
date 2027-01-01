@@ -30,6 +30,7 @@ import {
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import { withEpra } from "@/react-app/lib/epra-guard";
 import { recordPriceChange } from "@/react-app/lib/price-history";
 import PriceBoard from "@/react-app/components/PriceBoard";
 import PriceScheduler from "@/react-app/components/PriceScheduler";
@@ -88,6 +89,8 @@ export interface CustomFuelType {
   name: string;
   localName: string;
   price: number;
+  /** The owner agreed to sell below EPRA's price until this day. */
+  keptUntil?: string;
   costPrice: number;
   taxRate: number;
   levyRate: number;
@@ -428,7 +431,9 @@ export default function FuelTypesManager() {
     };
   }, [qualityTests]);
 
-  const persist = (types: CustomFuelType[]) => {
+  const persist = async (wanted: CustomFuelType[]): Promise<boolean> => {
+    const types = await withEpra(fuelTypesRef.current, wanted, stationId);
+    if (!types) return false;
     localModifiedRef.current = true;
     // Record genuine price changes into the shared price-history trail
     // (Rate History sub-tab) so edits made HERE appear alongside changes
@@ -479,6 +484,7 @@ export default function FuelTypesManager() {
         source: "FuelTypesManager.persist",
       });
     }
+    return true;
   };
 
   // Pricing Mode is one station-scoped source of truth across Fuel Type
@@ -649,7 +655,7 @@ export default function FuelTypesManager() {
     setFormDesc("");
   };
 
-  const handleAdd = () => {
+  const handleAdd = async () => {
     if (!formCode.trim() || !formName.trim()) {
       toastError("Enter a code and a name for the fuel.");
       return;
@@ -677,14 +683,14 @@ export default function FuelTypesManager() {
       description: formDesc,
       source: "user",
     };
-    persist([...fuelTypes, newFuel]);
+    if (!(await persist([...fuelTypes, newFuel]))) return;
     resetForm();
     setShowAddForm(false);
   };
 
   const handleDelete = (id: string) => {
     if (!confirm("Delete this fuel type?")) return;
-    persist(fuelTypes.filter((f) => f.id !== id));
+    void persist(fuelTypes.filter((f) => f.id !== id));
   };
 
   // ---- Per-fuel-type "Number of Pumps" action (merged Pump Settings) ----
@@ -696,7 +702,7 @@ export default function FuelTypesManager() {
     const count = Math.max(0, Math.min(99, nextCount));
     const canonical = normalizeFuelType(ft.name);
     // 1. Persist the pumpCount into the fuel_types_config catalog.
-    persist(
+    void persist(
       fuelTypes.map((f) => (f.id === ft.id ? { ...f, pumpCount: count } : f)),
     );
     // 2. Sync the FuelContext pump store so the whole site picks it up.
@@ -778,7 +784,7 @@ export default function FuelTypesManager() {
       const confirmed = await ensurePriceChangeAAL2();
       if (!confirmed) return;
     }
-    persist(
+    const saved = await persist(
       fuelTypes.map((f) =>
         f.id === ft.id
           ? {
@@ -792,6 +798,7 @@ export default function FuelTypesManager() {
           : f,
       ),
     );
+    if (!saved) return;
     cancelInlineEdit();
     toastSuccess(`Price for ${ft.name || ft.localName} updated`);
   };
@@ -844,7 +851,7 @@ export default function FuelTypesManager() {
   };
 
   const handleToggleActive = (id: string) => {
-    persist(
+    void persist(
       fuelTypes.map((f) => (f.id === id ? { ...f, active: !f.active } : f)),
     );
   };
@@ -857,7 +864,7 @@ export default function FuelTypesManager() {
       toastError(`${preset.name} already exists!`);
       return;
     }
-    persist([...fuelTypes, { ...preset, id: `fuel_${Date.now()}` }]);
+    void persist([...fuelTypes, { ...preset, id: `fuel_${Date.now()}` }]);
   };
 
   // Share of the selling price, as in Price Scheduler's margin table.

@@ -1,6 +1,6 @@
 /**
- * Applies scheduled prices and, in Auto mode, EPRA's prices. It shows nothing
- * and runs on every screen while somebody is signed in.
+ * Applies scheduled prices and, in Auto mode, EPRA's prices. Runs on every
+ * screen while somebody is signed in, and asks about a price that differs.
  */
 import { useEffect, useRef } from "react";
 import { useAuth } from "@/react-app/context/AuthContext";
@@ -17,9 +17,17 @@ import {
   getDuePriceSchedules,
 } from "@/react-app/lib/price-schedule";
 import { recordPriceChange } from "@/react-app/lib/price-history";
-import { getPricingMode } from "@/react-app/lib/pricing-mode";
+import { getPricingMode, setPricingMode } from "@/react-app/lib/pricing-mode";
 import { withRegulatorPrices } from "@/react-app/lib/regulator-price";
-import { toastSuccess, toastWarning } from "@/react-app/lib/toast";
+import {
+  cappedAtEpra,
+  epraNow,
+  followsEpra,
+  notEpra,
+  setEpraNow,
+} from "@/react-app/lib/epra-guard";
+import { PriceGuard } from "@/react-app/components/PriceGuard";
+import { toastError, toastSuccess, toastWarning } from "@/react-app/lib/toast";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
 
 const CHECK_MS = 30_000;
@@ -36,6 +44,7 @@ async function savePrices(
     stationId,
     (list) => change((before = list)),
     "PriceAutomation",
+    false,
   );
   const changed = after.filter((ft) => {
     const old = before.find((b) => b.id === ft.id);
@@ -66,13 +75,23 @@ export async function runDueSchedules(
     return;
   let outcome = applyDueSchedules(schedules, [], now);
   let sawList = false;
+  let capped: string[] = [];
   const changed = await savePrices(
     stationId,
     (list) => {
       if (!list.length) return list;
       sawList = true;
       outcome = applyDueSchedules(schedules, list, now);
-      return outcome.list;
+      const epra = epraNow(stationId);
+      if (!epra) return outcome.list;
+      const safe = cappedAtEpra(outcome.list, epra.prices);
+      capped = safe.capped;
+      // Planned by a person, so it is theirs until EPRA's next prices.
+      return safe.list.map((f) =>
+        f.source === "scheduled" && f !== list.find((o) => o.id === f.id)
+          ? { ...f, keptUntil: epra.validTo }
+          : f,
+      );
     },
     "Price Scheduler",
   );
@@ -86,18 +105,32 @@ export async function runDueSchedules(
   );
   if (changed.length)
     toastSuccess(`Scheduled price now in use: ${changed.join(", ")}`);
+  if (capped.length)
+    toastWarning(
+      `The planned price of ${capped.join(", ")} was above EPRA's. EPRA's price is in use.`,
+    );
   if (outcome.missed.length)
     toastWarning(
       "A scheduled price was not applied. See Fuel Type Manager, Price Scheduler.",
     );
 }
 
-export function PriceAutomation(): null {
+export function PriceAutomation() {
   const { user } = useAuth();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
   const userId = user?.id;
-  const { official, match } = useStationRegulator();
+  const regulator = useStationRegulator();
+  const { official, match } = regulator;
+  const from = match?.from;
+  // A device's own position is not proof of where the station is.
+  useEffect(() => {
+    setEpraNow(
+      official && stationId && from !== "device"
+        ? { ...official, stationId }
+        : null,
+    );
+  }, [official, stationId, from]);
   const officialRef = useRef({ official, from: match?.from });
   officialRef.current = { official, from: match?.from };
 
@@ -129,7 +162,19 @@ export function PriceAutomation(): null {
         ) {
           const changed = await savePrices(
             stationId,
-            (list) => withRegulatorPrices(list, epra.prices),
+            (list) =>
+              withRegulatorPrices(
+                list,
+                epra.prices,
+                notEpra(list, epra.prices)
+                  .filter((r) =>
+                    followsEpra(
+                      list.find((f) => f.id === r.id)!,
+                      r.official,
+                    ),
+                  )
+                  .map((r) => r.id),
+              ),
             `EPRA, ${epra.town}`,
           );
           if (changed.length)
@@ -157,5 +202,40 @@ export function PriceAutomation(): null {
     };
   }, [userId, stationId, official]);
 
-  return null;
+  if (!userId || !stationId) return null;
+  const now = regulator.official;
+  return (
+    <PriceGuard
+      key={stationId}
+      stationId={stationId}
+      regulator={regulator}
+      onUse={(ids) => {
+        if (!now) return;
+        savePrices(
+          stationId,
+          (list) => withRegulatorPrices(list, now.prices, ids),
+          `EPRA, ${now.town}`,
+        )
+          .then(async (changed) => {
+            await setPricingMode("auto", stationId);
+            toastSuccess(`EPRA prices for ${now.town}: ${changed.join(", ")}`);
+          })
+          .catch(() => toastError("The prices were not saved. Try again."));
+      }}
+      onKeep={(ids) => {
+        if (!now) return;
+        changeFuelList(
+          stationId,
+          (list) =>
+            list.map((f) =>
+              ids.includes(f.id)
+                ? { ...f, source: "user", keptUntil: now.validTo }
+                : f,
+            ),
+          "PriceAutomation",
+          false,
+        ).catch(() => toastError("This was not saved. Try again."));
+      }}
+    />
+  );
 }

@@ -1,13 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
-  Lock,
-  User,
-  LogIn,
-  Shield,
-  AlertCircle,
-  Search,
   Building2,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Fuel,
+  Loader2,
+  LogIn,
 } from "lucide-react";
 import {
   loginWithAccessCode,
@@ -24,6 +23,7 @@ import {
   grantRedeemFailureMessage,
   GrantRedeemError,
 } from "@/react-app/lib/company-grant-service";
+import { Field, inputClass } from "@/react-app/components/ui/Bits";
 import { isWindowVisible } from "@/react-app/lib/visibility";
 import {
   fetchMemberData,
@@ -58,7 +58,7 @@ export default function StationAccess() {
     [],
   );
   const [stationSearching, setStationSearching] = useState(false);
-  const [showManualIds, setShowManualIds] = useState(false);
+  const [noStation, setNoStation] = useState(false);
   // The station name the member explicitly picked from the results. Used to
   // tell a real selection apart from a half-typed query, so the "selected"
   // confirmation never echoes arbitrary search text as a station name.
@@ -67,6 +67,8 @@ export default function StationAccess() {
   const [grantCode, setGrantCode] = useState("");
   const [grantRedeeming, setGrantRedeeming] = useState(false);
   const grantedRef = useRef(false);
+  const [tries, setTries] = useState(0);
+  const [showPass, setShowPass] = useState(false);
 
   const applyHashParams = useCallback(() => {
     const params = new URLSearchParams(
@@ -81,7 +83,7 @@ export default function StationAccess() {
     // hash). Trusting the once-on-mount read alone kept the FIRST member's
     // session, so the page rendered one member's identity and prices under the
     // other member's link. Re-read the hash whenever it changes.
-    if (grant !== undefined) setGrantCode(grant);
+    setGrantCode(grant || "");
   }, []);
 
   useEffect(() => {
@@ -144,6 +146,7 @@ export default function StationAccess() {
           stationOwnerId: res.stationOwnerId,
           loginTime: Date.now(),
           grantCode,
+          grantId: String(res.grantId),
           grantExpiresAt: res.expiresAt
             ? new Date(res.expiresAt).getTime()
             : null,
@@ -164,36 +167,35 @@ export default function StationAccess() {
         );
       })
       .finally(() => setGrantRedeeming(false));
-  }, [grantCode, setGrantRedeeming, setError, setSession]);
+  }, [grantCode, tries]);
 
-  // Debounced station search by name or code.
-  const handleStationSearch = useCallback((value: string) => {
+  // Station search, a moment after the last key. An answer to an older search
+  // must not replace a newer one.
+  const searchTurn = useRef(0);
+  const handleStationSearch = (value: string) => {
     setStationQuery(value);
-    // Only drop the carried/selected station when the search box is actually
-    // CLEARED. The shared link arrives with the station pre-filled and the box
-    // empty; clearing it on every keystroke silently discarded the URL's
-    // owner/station, so the submit then failed with "Please search for and
-    // select your station" even though the link already identified one.
-    if (!value.trim()) {
+    setSelectedStationName("");
+    const turn = ++searchTurn.current;
+    const q = value.trim();
+    if (!q) {
       setStationOwnerId("");
       setStationId("");
-      setSelectedStationName("");
     }
-    const q = value.trim();
     if (q.length < 2) {
       setStationResults([]);
+      setStationSearching(false);
       return;
     }
     setStationSearching(true);
-    const t = setTimeout(async () => {
-      const results = await lookupStation(q);
+    window.setTimeout(async () => {
+      if (turn !== searchTurn.current) return;
+      const results = await lookupStation(q).catch(() => []);
+      if (turn !== searchTurn.current) return;
       setStationResults(results);
       setStationSearching(false);
-      if (results.length === 0) setShowManualIds(true);
-      else setShowManualIds(false);
+      setNoStation(!results.length);
     }, 400);
-    return () => clearTimeout(t);
-  }, []);
+  };
 
   const handleSelectStation = (s: StationLookupResult) => {
     setStationOwnerId(s.ownerId);
@@ -207,12 +209,12 @@ export default function StationAccess() {
     e.preventDefault();
     setError("");
     if (!username.trim() || !password.trim()) {
-      setError("Please enter both username and password.");
+      setError("Enter the name and the password the station gave you.");
       return;
     }
     if (!stationOwnerId.trim() || !stationId.trim()) {
       setError(
-        "Please search for and select your station, or enter the IDs manually.",
+        "Choose your station first. Type its name or code and press it in the list.",
       );
       return;
     }
@@ -259,6 +261,7 @@ export default function StationAccess() {
   const [dataSource, setDataSource] = useState<"live" | "snapshot" | "none">(
     "none",
   );
+  const lastPass = useRef("");
   /** Set when the grant itself was refused (revoked/expired/used up). */
   const [deniedReason, setDeniedReason] = useState<string>("");
 
@@ -267,7 +270,10 @@ export default function StationAccess() {
       setSnapshotLoading(true);
       try {
         if (session?.grantCode) {
-          const outcome = await fetchGrantStationDataOutcome(session.grantCode);
+          const outcome = await fetchGrantStationDataOutcome(
+            session.grantCode,
+            session.grantId || session.accessCodeId.replace(/^grant_/, ""),
+          );
           if (outcome.state === "ok") {
             setSnapshot({
               ...(outcome.snapshot as unknown as StationSnapshot),
@@ -289,11 +295,18 @@ export default function StationAccess() {
           }
         }
         const data = session?.pass
-          ? await fetchMemberData({ pass: session.pass })
+          ? await fetchMemberData({ pass: lastPass.current || session.pass })
           : session?.grantCode
             ? ({ state: "unavailable" } as const)
             : ({ state: "signed-out" } as const);
         if (data.state === "ok") {
+          // Each answer brings a new pass, so that nobody is signed out while
+          // the page is open.
+          const was = getAccessSession();
+          if (was && data.pass && was.accessCodeId === session?.accessCodeId) {
+            saveAccessSession({ ...was, pass: data.pass });
+            lastPass.current = data.pass;
+          }
           setSnapshot({ ...data.snapshot, stationId: sid });
           setDataSource("live");
           setDeniedReason("");
@@ -311,7 +324,12 @@ export default function StationAccess() {
         setSnapshotLoading(false);
       }
     },
-    [session?.grantCode, session?.pass],
+    [
+      session?.grantCode,
+      session?.grantId,
+      session?.accessCodeId,
+      session?.pass,
+    ],
   );
 
   useEffect(() => {
@@ -321,7 +339,16 @@ export default function StationAccess() {
       // Skip the refresh (network read) while the member tab is hidden.
       if (isWindowVisible()) loadSnapshot(session.stationId);
     }, 30000);
-    return () => clearInterval(interval);
+    const back = () => {
+      if (isWindowVisible()) loadSnapshot(session.stationId);
+    };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("online", back);
+    };
   }, [session?.stationId, loadSnapshot]);
 
   const handleLogout = () => {
@@ -330,6 +357,12 @@ export default function StationAccess() {
     setSnapshot(null);
     setUsername("");
     setPassword("");
+    lastPass.current = "";
+    grantedRef.current = false;
+    setDeniedReason("");
+    setGrantCode("");
+    // Or the link would sign in again at once.
+    history.replaceState(null, "", "#/station-access");
   };
 
   if (session) {
@@ -346,255 +379,181 @@ export default function StationAccess() {
     );
   }
 
+  const fromLink = !!stationId && !selectedStationName;
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white dark:bg-gray-900 rounded-2xl shadow-xl p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-12 h-12 bg-blue-500/10 rounded-full flex items-center justify-center">
-            <Lock className="text-blue-600" size={24} />
-          </div>
+    <main className="flex min-h-screen items-center justify-center bg-gray-100 p-4 text-gray-900 dark:bg-gray-950 dark:text-white">
+      <div className="w-full max-w-md space-y-5 rounded-2xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-900">
+        <div className="flex items-center gap-3">
+          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
+            <Fuel size={24} />
+          </span>
           <div>
-            <h1 className="text-xl font-bold dark:text-white">
-              Station Access
-            </h1>
-            <p className="text-sm text-gray-500">
-              Team member login — no signup needed
+            <h1 className="text-xl font-bold">Station Access</h1>
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              Open your station with the name it gave you. No account needed.
             </p>
           </div>
         </div>
 
-        {/* QR-grant redemption (a shared Company QR link carries ?grant=) */}
-        {grantCode && !session && (
-          <div className="mb-4 px-3 py-3 rounded-lg bg-blue-500/10 border border-blue-500/30">
-            <p className="text-xs text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
-              <Shield size={13} className="shrink-0" />
-              {grantRedeeming
-                ? "Verifying your access link…"
-                : "You've been granted access via a secure QR link."}
-            </p>
-            {grantRedeeming && (
-              <span className="mt-2 block w-5 h-5 border-2 border-blue-300 border-t-blue-600 rounded-full animate-spin" />
+        {grantCode && (grantRedeeming || error) ? (
+          <div className="space-y-3 text-sm">
+            {grantRedeeming ? (
+              <p role="status" className="flex items-center gap-2">
+                <Loader2 size={18} className="animate-spin" /> Opening the
+                station.
+              </p>
+            ) : (
+              <>
+                <p role="alert" className="text-red-700 dark:text-red-400">
+                  {error}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setTries((n) => n + 1)}
+                  >
+                    Try again
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      setError("");
+                      setGrantCode("");
+                      history.replaceState(null, "", "#/station-access");
+                    }}
+                  >
+                    Sign in with a name instead
+                  </button>
+                </div>
+              </>
             )}
-            {error && !grantRedeeming && (
-              <p className="text-[11px] text-red-600 dark:text-red-400 mt-2">
+          </div>
+        ) : (
+          <form onSubmit={handleLogin} className="space-y-4">
+            {fromLink ? (
+              <p className="flex items-center justify-between gap-2 rounded-lg bg-gray-100 px-3 py-2 text-sm dark:bg-gray-800">
+                <span className="flex items-center gap-2">
+                  <Building2 size={16} /> Your link says which station.
+                </span>
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    setStationOwnerId("");
+                    setStationId("");
+                  }}
+                >
+                  Another one
+                </button>
+              </p>
+            ) : (
+              <div>
+                <Field label="Your station">
+                  <input
+                    className={inputClass}
+                    value={stationQuery}
+                    onChange={(e) => handleStationSearch(e.target.value)}
+                    placeholder="Name or code"
+                    autoComplete="off"
+                  />
+                </Field>
+                {stationSearching && (
+                  <p role="status" className="mt-1 text-sm">
+                    Looking.
+                  </p>
+                )}
+                {stationResults.length > 0 && (
+                  <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                    {stationResults.map((s) => (
+                      <li key={s.stationId}>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectStation(s)}
+                          className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-gray-200 px-3 text-left text-sm hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-gray-800"
+                        >
+                          <Building2 size={16} className="shrink-0" />
+                          <span className="min-w-0 break-words">
+                            {s.stationName}
+                            {s.code && (
+                              <span className="text-gray-600 dark:text-gray-300">
+                                , {s.code}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {selectedStationName && (
+                  <p className="mt-1 flex items-center gap-1 text-sm text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 size={15} /> {selectedStationName}
+                  </p>
+                )}
+                {noStation &&
+                  !stationSearching &&
+                  !stationResults.length &&
+                  !selectedStationName &&
+                  stationQuery.trim().length >= 2 && (
+                    <p className="mt-1 text-sm">
+                      No station has this name. Ask the station for its link or
+                      code.
+                    </p>
+                  )}
+              </div>
+            )}
+            <Field label="Your name for signing in">
+              <input
+                className={inputClass}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
+                autoCapitalize="none"
+              />
+            </Field>
+            <Field label="Password">
+              <div className="flex gap-2">
+                <input
+                  type={showPass ? "text" : "password"}
+                  className={`${inputClass} min-w-0 flex-1`}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline !w-auto"
+                  aria-label={showPass ? "Hide password" : "Show password"}
+                  onClick={() => setShowPass((v) => !v)}
+                >
+                  {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </Field>
+            {error && (
+              <p
+                role="alert"
+                className="text-sm text-red-700 dark:text-red-400"
+              >
                 {error}
               </p>
             )}
-            {!grantRedeeming && error && (
-              <button
-                type="button"
-                onClick={() => {
-                  setError("");
-                  setGrantCode("");
-                }}
-                className="mt-1 text-[11px] underline text-gray-500"
-              >
-                Clear link and sign in with a username instead
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* The shared link carried a station, but the search box is empty on
-            arrival. Show which station will be used so the member knows their
-            credentials will be checked against it, and can change it if the
-            link pointed at the wrong one. It stays visible while the member
-            types a search, because the carried station is still the active one
-            until they pick a different result. */}
-        {stationOwnerId && stationId && !selectedStationName && !grantCode && (
-          <div className="mb-4 px-3 py-2.5 rounded-lg bg-green-500/10 border border-green-500/30 flex items-center gap-2">
-            <Building2 size={14} className="text-green-600 shrink-0" />
-            <span className="text-xs text-green-700 dark:text-green-400 font-medium truncate flex-1">
-              Station selected from your access link
-            </span>
             <button
-              type="button"
-              onClick={() => {
-                setStationOwnerId("");
-                setStationId("");
-                setStationQuery("");
-                setSelectedStationName("");
-              }}
-              className="text-[10px] text-gray-400 hover:text-gray-600"
+              type="submit"
+              disabled={loading}
+              className="btn btn-primary w-full"
             >
-              Change
+              <LogIn size={18} /> {loading ? "Opening…" : "Open the station"}
             </button>
-          </div>
+          </form>
         )}
-
-        <form onSubmit={handleLogin} className="space-y-4">
-          {/* Station search (by name or code) — replaces manual UUID entry */}
-          <div>
-            <label className="text-xs text-gray-500 mb-1 block">
-              Find Your Station
-            </label>
-            <div className="relative">
-              <Search
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-              />
-              <input
-                type="text"
-                value={stationQuery}
-                onChange={(e) => handleStationSearch(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-white"
-                placeholder="Station name or code"
-                autoFocus
-              />
-              {stationSearching && (
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" />
-              )}
-            </div>
-            {/* Search results */}
-            {stationResults.length > 0 && (
-              <div className="mt-2 space-y-1 max-h-40 overflow-y-auto">
-                {stationResults.map((s) => (
-                  <button
-                    key={s.stationId}
-                    type="button"
-                    onClick={() => handleSelectStation(s)}
-                    className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center gap-2 transition-colors ${stationOwnerId === s.ownerId ? "bg-green-500/10 border border-green-500/30" : "bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-700"}`}
-                  >
-                    <Building2
-                      size={14}
-                      className="text-green-600 flex-shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium dark:text-white truncate">
-                        {s.stationName}
-                      </p>
-                      {s.code && (
-                        <p className="text-[10px] text-gray-500 truncate">
-                          Code: {s.code}
-                        </p>
-                      )}
-                    </div>
-                    {stationOwnerId === s.ownerId && (
-                      <CheckCircle2
-                        size={14}
-                        className="text-green-600 flex-shrink-0"
-                      />
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-            {/* Selected station confirmation — only for a station the member
-                actually picked from the results, so a half-typed query is not
-                echoed back as a station name. */}
-            {stationOwnerId &&
-              selectedStationName &&
-              stationResults.length === 0 && (
-                <div className="mt-2 px-3 py-2 rounded-lg bg-green-500/10 border border-green-500/30 flex items-center gap-2">
-                  <CheckCircle2
-                    size={14}
-                    className="text-green-600 flex-shrink-0"
-                  />
-                  <span className="text-xs text-green-700 dark:text-green-400 truncate">
-                    {selectedStationName}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStationQuery("");
-                      setSelectedStationName("");
-                      setStationOwnerId("");
-                      setStationId("");
-                    }}
-                    className="ml-auto text-[10px] text-gray-400 hover:text-gray-600"
-                  >
-                    Change
-                  </button>
-                </div>
-              )}
-            {/* Manual ID entry fallback */}
-            {showManualIds &&
-              !stationOwnerId &&
-              stationQuery.length >= 2 &&
-              !stationSearching && (
-                <div className="mt-2 px-3 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 space-y-2">
-                  <p className="text-[11px] text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
-                    <AlertCircle size={14} />
-                    No stations found by search. Enter the IDs from your access
-                    link.
-                  </p>
-                  <input
-                    type="text"
-                    value={stationOwnerId}
-                    onChange={(e) => setStationOwnerId(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white"
-                    placeholder="Station Owner ID"
-                  />
-                  <input
-                    type="text"
-                    value={stationId}
-                    onChange={(e) => setStationId(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white"
-                    placeholder="Station ID"
-                  />
-                </div>
-              )}
-          </div>
-
-          <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
-            <label className="text-xs text-gray-500 mb-1 block">Username</label>
-            <div className="relative">
-              <User
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-              />
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-white"
-                placeholder="Enter your username"
-                autoComplete="username"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="text-xs text-gray-500 mb-1 block">Password</label>
-            <div className="relative">
-              <Lock
-                size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-              />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-white"
-                placeholder="Enter your password"
-                autoComplete="current-password"
-              />
-            </div>
-          </div>
-
-          {error && (
-            <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-medium flex items-center justify-center gap-2 disabled:opacity-50"
-            title="Sign in"
-            aria-label="Sign in"
-          >
-            <LogIn size={18} />
-            {loading ? "Logging in…" : "Access Station"}
-          </button>
-        </form>
-
-        <p className="text-xs text-gray-400 text-center mt-4">
-          Enter the credentials provided by your station owner. If you don't
-          have them, ask the owner to create an access code for you in the Team
-          Manager tab.
+        <p className="text-sm text-gray-700 dark:text-gray-300">
+          You see the station&apos;s own records as they are now. What you want
+          changed is asked for, and the station approves it first.
         </p>
       </div>
-    </div>
+    </main>
   );
 }

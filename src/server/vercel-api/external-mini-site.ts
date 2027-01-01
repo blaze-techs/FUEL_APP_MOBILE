@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import zlib from "node:zlib";
 import customerMiniSiteHandler from "./customer-mini-site.js";
+import { livePartnerPage, type PartnerDoc } from "./_lib/partner-page.js";
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
@@ -116,14 +117,14 @@ export default async function handler(
     }
 
     const rows = (await response.json()) as { id: string; data: unknown }[];
-    let doc: { token?: string; expiresAt?: string } | null = null;
+    let doc: PartnerDoc | null = null;
+    let owner = "";
+    let station = "";
     for (const row of rows) {
-      const candidate = decode(row.data) as {
-        token?: string;
-        expiresAt?: string;
-      } | null;
+      const candidate = decode(row.data) as PartnerDoc | null;
       if (candidate?.token === token) {
         doc = candidate;
+        [, owner = "", station = ""] = row.id.split("__");
         break;
       }
     }
@@ -135,7 +136,20 @@ export default async function handler(
       json(res, 410, { success: false, reason: "expired" });
       return;
     }
-    json(res, 200, { success: true, document: doc });
+    // The link says who it is for. What they see is read from the station's
+    // books now, never from a copy made when the link was sent.
+    const live = await livePartnerPage(
+      doc,
+      owner,
+      station || doc.stationId || "",
+      SUPABASE_URL,
+      SERVICE_KEY,
+    );
+    if (!live) {
+      miss(res);
+      return;
+    }
+    json(res, 200, { success: true, document: live });
   } catch {
     json(res, 500, { success: false, reason: "error" });
   }

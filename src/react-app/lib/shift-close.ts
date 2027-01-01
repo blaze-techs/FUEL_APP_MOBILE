@@ -11,6 +11,7 @@
 import {
   shiftFuelTotals,
   shiftPumpsByFuel,
+  shiftOrder,
 } from "@/react-app/lib/shift-totals";
 
 export type Num = number | null;
@@ -118,9 +119,7 @@ const num = (v: unknown): Num => {
 /* Shifts                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Sorts shifts in the order they happened. "Night" follows "Day". */
-export const shiftOrder = (key: string): string =>
-  key.replace(/_day$/i, "_0").replace(/_night$/i, "_1");
+export { shiftOrder };
 
 const isShiftKey = (key: string) =>
   /^\d{4}-\d{2}-\d{2}_(day|night)$/i.test(key);

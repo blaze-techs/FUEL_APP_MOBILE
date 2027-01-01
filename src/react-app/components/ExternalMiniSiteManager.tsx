@@ -1,150 +1,61 @@
-import { useEffect, useMemo, useState } from "react";
+/**
+ * Pages for partners: customers, drivers, suppliers and others. A link only
+ * says who it is for; what they see is read from the records here each time.
+ */
 import {
-  Ban,
   Copy,
   ExternalLink,
+  Eye,
+  FileText,
   Link2,
-  Loader2,
   MessageCircle,
-  RefreshCw,
+  Trash2,
 } from "lucide-react";
+import QRCode from "qrcode";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Ask, Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import {
-  CLOUD_KEYS,
-  type FleetCard,
-  type FleetUsage,
-} from "@/react-app/lib/forecourt-features";
+  createExternalMiniSiteLink,
+  EXTERNAL_PORTAL_LABELS,
+  externalMiniSiteShareLine,
+  externalMiniSiteUrl,
+  listCustomerMiniSiteFiles,
+  listExternalMiniSiteLinks,
+  revokeExternalMiniSiteLink,
+  type CustomerMiniSiteFile,
+  type ExternalMiniSiteKind,
+  type ExternalMiniSiteLinkRecord,
+} from "@/react-app/lib/external-mini-site-service";
 import {
-  loadMiniSiteConfig,
+  whatsappLink,
   type MiniSiteConfig,
 } from "@/react-app/lib/mini-site-service";
 import {
-  EXTERNAL_PORTAL_LABELS,
-  createExternalMiniSiteLink,
-  externalMiniSiteShareLine,
-  externalMiniSiteUrl,
-  customerMiniSiteShareLine,
-  customerMiniSiteUrl,
-  listExternalMiniSiteLinks,
-  revokeExternalMiniSiteLink,
-  type ExternalMiniSiteKind,
-  type ExternalMiniSiteLinkRecord,
-  type ExternalMiniSiteSection,
-} from "@/react-app/lib/external-mini-site-service";
+  filled,
+  partnerView,
+  type PartnerBooks,
+} from "@/react-app/lib/partner-sections";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
-import { creditBalance } from "@/react-app/lib/record-fields";
 
-type Account = {
-  id: string;
-  customerName?: string;
-  name?: string;
-  balance?: number;
-  creditLimit?: number;
-  status?: string;
-  phone?: string;
-  email?: string;
-  paymentInstructions?: string;
+type Row = Record<string, any>;
+type Link = ExternalMiniSiteLinkRecord & { expired: boolean };
+const box =
+  "rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
+const KINDS: Record<ExternalMiniSiteKind, string> = {
+  customer: "Customer",
+  "fleet-customer": "Fuel card customer",
+  driver: "Driver",
+  supplier: "Supplier",
+  invoice: "One invoice",
+  communication: "Contact",
+  support: "Complaint",
+  loyalty: "Loyalty member",
+  service: "Station services",
 };
-
-type CreditTransaction = {
-  id: string;
-  accountId: string;
-  type?: string;
-  amount?: number;
-  description?: string;
-  date?: string;
-  createdAt?: string;
-};
-
-type Supplier = {
-  id: string;
-  name: string;
-  phone?: string;
-  email?: string;
-  contactPerson?: string;
-  status?: string;
-  creditLimit?: number;
-  currentBalance?: number;
-  fuelTypes?: string[];
-  notes?: string;
-};
-
-type PurchaseOrder = {
-  id: string;
-  supplierId?: string;
-  supplierName?: string;
-  date?: string;
-  createdAt?: string;
-  liters?: number;
-  pricePerLiter?: number;
-  amount?: number;
-  totalAmount?: number;
-  status?: string;
-  [key: string]: unknown;
-};
-
-type LoyaltyCustomer = {
-  id: string;
-  name?: string;
-  phone?: string;
-  email?: string;
-  loyaltyPoints?: number;
-  tier?: string;
-  totalSpent?: number;
-};
-
-type CommContact = {
-  id: string;
-  name?: string;
-  phone?: string;
-  email?: string;
-  company?: string;
-  tags?: string[];
-  balance?: number;
-  lastContact?: string;
-};
-
-type CommMessage = {
-  id: string;
-  contactId: string;
-  type?: string;
-  content?: string;
-  subject?: string;
-  status?: string;
-  timestamp?: string;
-  sentBy?: string;
-};
-
-type Complaint = {
-  id: string;
-  date?: string;
-  customer?: string;
-  subject?: string;
-  severity?: string;
-  resolved?: boolean;
-};
-
-function titleFor(kind: ExternalMiniSiteKind, name: string) {
-  return name
-    ? `${EXTERNAL_PORTAL_LABELS[kind]} · ${name}`
-    : EXTERNAL_PORTAL_LABELS[kind];
-}
-
-function portalCell(value: unknown): string | number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") return value;
-  if (value == null) return "—";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  try {
-    const json = JSON.stringify(value);
-    return json.length <= 180 ? json : json.slice(0, 177) + "…";
-  } catch {
-    return String(value);
-  }
-}
 
 export default function ExternalMiniSiteManager({
   stationIdOverride,
@@ -156,760 +67,425 @@ export default function ExternalMiniSiteManager({
   const { currentStation } = useStations();
   const { state } = useFuel();
   const stationId = stationIdOverride || currentStation?.id;
-  const currencySymbol = resolveCurrencySymbol(
-    state.companyData?.currency,
-    currentStation?.currency,
-  );
-
-  const { data: accounts } = useCloudKV<Account[]>(
-    "credit_accounts",
-    stationId,
-    [],
-  );
-  const { data: creditTx } = useCloudKV<CreditTransaction[]>(
-    "credit_transactions",
-    stationId,
-    [],
-  );
-  const { data: suppliers } = useCloudKV<Supplier[]>(
-    "suppliers_data",
-    stationId,
-    [],
-  );
-  const { data: orders } = useCloudKV<PurchaseOrder[]>(
-    "purchase_orders",
-    stationId,
-    [],
-  );
-  const { data: fleetCards } = useCloudKV<FleetCard[]>(
-    CLOUD_KEYS.fleetCards,
-    stationId,
-    [],
-  );
-  const { data: fleetUsage } = useCloudKV<FleetUsage[]>(
-    CLOUD_KEYS.fleetUsage,
-    stationId,
-    [],
-  );
-  const { data: loyaltyCustomers } = useCloudKV<LoyaltyCustomer[]>(
-    "loyalty_customers",
-    stationId,
-    [],
-  );
-  const { data: contacts } = useCloudKV<CommContact[]>(
-    "comm_contacts",
-    stationId,
-    [],
-  );
-  const { data: messages } = useCloudKV<CommMessage[]>(
-    "comm_messages",
-    stationId,
-    [],
-  );
-  const { data: complaints } = useCloudKV<Complaint[]>(
-    "customer_complaints",
-    stationId,
-    [],
-  );
-
-  const [miniConfig, setMiniConfig] = useState<MiniSiteConfig | null>(
-    stationConfig || null,
+  const accounts = useList("credit_accounts", stationId);
+  const moves = useList("credit_transactions", stationId);
+  const suppliers = useList("suppliers_data", stationId);
+  const orders = useList("purchase_orders", stationId);
+  const cards = useList("fleet_cards", stationId);
+  const use = useList("fleet_card_usage", stationId);
+  const members = useList("loyalty_customers", stationId);
+  const contacts = useList("comm_contacts", stationId);
+  const messages = useList("comm_messages", stationId);
+  const cases = useList("customer_complaints", stationId);
+  const books = useMemo<PartnerBooks>(
+    () => ({
+      compact: {
+        invoices: state.invoices,
+        clients: state.clients,
+        deliveredTo: state.deliveredTo,
+        deliveryData: state.deliveryData,
+      },
+      credit_accounts: accounts,
+      credit_transactions: moves,
+      suppliers_data: suppliers,
+      purchase_orders: orders,
+      fleet_cards: cards,
+      fleet_card_usage: use,
+      loyalty_customers: members,
+      comm_contacts: contacts,
+      comm_messages: messages,
+      customer_complaints: cases,
+      mini_site_config: stationConfig,
+      station: currentStation as unknown as Row,
+    }),
+    [
+      state.invoices,
+      state.clients,
+      state.deliveredTo,
+      state.deliveryData,
+      accounts,
+      moves,
+      suppliers,
+      orders,
+      cards,
+      use,
+      members,
+      contacts,
+      messages,
+      cases,
+      stationConfig,
+      currentStation,
+    ],
   );
   const [kind, setKind] = useState<ExternalMiniSiteKind>("customer");
-  const [entityId, setEntityId] = useState("");
-  const [expiryDays, setExpiryDays] = useState(30);
+  const [id, setId] = useState("");
+  const [days, setDays] = useState(30);
   const [busy, setBusy] = useState(false);
-  const [links, setLinks] = useState<
-    Array<ExternalMiniSiteLinkRecord & { expired: boolean }>
-  >([]);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [see, setSee] = useState(false);
+  const [links, setLinks] = useState<Link[] | null>(null);
+  const [code, setCode] = useState<{ token: string; picture: string } | null>(
+    null,
+  );
+  const [taking, setTaking] = useState<Link | null>(null);
+  const [papers, setPapers] = useState<Record<string, CustomerMiniSiteFile[]>>(
+    {},
+  );
 
-  useEffect(() => {
-    if (stationConfig) {
-      setMiniConfig(stationConfig);
-      return;
-    }
-    let cancelled = false;
-    void loadMiniSiteConfig(stationId).then((value) => {
-      if (!cancelled) setMiniConfig(value);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [stationConfig, stationId]);
-
-  const entities = useMemo(() => {
+  const who = useMemo<Array<{ id: string; name: string }>>(() => {
+    const from = (rows: Row[]) =>
+      rows
+        .map((r) => ({
+          id: String(r.id),
+          name: partnerView(kind, String(r.id), books).name,
+        }))
+        .filter((r) => r.name)
+        .sort((a, b) => a.name.localeCompare(b.name));
     switch (kind) {
       case "customer":
-        return (accounts || []).map((x) => ({
-          id: x.id,
-          label: x.customerName || x.name || x.id,
-        }));
+        return from(accounts);
       case "fleet-customer":
       case "driver":
-        return (fleetCards || []).map((x) => ({
-          id: x.id,
-          label:
-            kind === "driver"
-              ? x.driver
-                ? `${x.driver} · ${x.cardNumber}`
-                : x.cardNumber
-              : x.accountName || x.cardNumber,
-        }));
+        return from(cards);
       case "supplier":
-        return (suppliers || []).map((x) => ({
-          id: x.id,
-          label: x.name || x.id,
+        return from(suppliers);
+      case "loyalty":
+        return from(members);
+      case "communication":
+        return from(contacts);
+      case "support":
+        return from(cases).map((x) => ({
+          ...x,
+          name: `${x.name}, ${cases.find((c) => c.id === x.id)?.subject || ""}`,
         }));
       case "invoice":
-        return Object.entries(state.invoices || {}).map(([id, x]) => {
-          const inv = x as Record<string, unknown>;
-          return {
-            id,
-            label: `${id} · ${String(inv.customerName || (inv.customer as { name?: string } | undefined)?.name || "Invoice")}`,
-          };
-        });
-      case "communication":
-        return (contacts || []).map((x) => ({
-          id: x.id,
-          label: x.name || x.id,
-        }));
-      case "support":
-        return (complaints || []).map((x) => ({
-          id: x.id,
-          label: `${x.customer || "Customer"} · ${x.subject || "Complaint"}`,
-        }));
-      case "loyalty":
-        return (loyaltyCustomers || []).map((x) => ({
-          id: x.id,
-          label: x.name || x.id,
-        }));
+        return Object.keys(state.invoices || {})
+          .map((k) => ({
+            id: k,
+            name: `${k}, ${partnerView(kind, k, books).name}`,
+          }))
+          .reverse();
       case "service":
         return stationId
-          ? [
-              {
-                id: stationId,
-                label: currentStation?.name || "Station services",
-              },
-            ]
+          ? [{ id: stationId, name: currentStation?.name || "Station" }]
           : [];
-      default:
-        return [];
     }
   }, [
     kind,
+    books,
     accounts,
-    fleetCards,
+    cards,
     suppliers,
-    state.invoices,
+    members,
     contacts,
-    complaints,
-    loyaltyCustomers,
+    cases,
+    state.invoices,
     stationId,
     currentStation?.name,
   ]);
+  const chosen = who.find((w) => w.id === id) || who[0];
+  const view = chosen ? partnerView(kind, chosen.id, books) : null;
 
-  useEffect(() => {
-    if (entities.length === 0) {
-      setEntityId(kind === "service" ? stationId || "" : "");
-      return;
-    }
-    if (!entities.some((x) => x.id === entityId)) setEntityId(entities[0].id);
-  }, [entities, entityId, kind, stationId]);
+  const load = useCallback(async () => {
+    setLinks(await listExternalMiniSiteLinks({ stationId }));
+  }, [stationId]);
+  useEffect(() => void load(), [load]);
 
-  const selected = useMemo(() => {
-    switch (kind) {
-      case "customer":
-        return (accounts || []).find((x) => x.id === entityId);
-      case "fleet-customer":
-      case "driver":
-        return (fleetCards || []).find((x) => x.id === entityId);
-      case "supplier":
-        return (suppliers || []).find((x) => x.id === entityId);
-      case "invoice":
-        return (state.invoices || {})[entityId] as
-          Record<string, unknown> | undefined;
-      case "communication":
-        return (contacts || []).find((x) => x.id === entityId);
-      case "support":
-        return (complaints || []).find((x) => x.id === entityId);
-      case "loyalty":
-        return (loyaltyCustomers || []).find((x) => x.id === entityId);
-      case "service":
-        return miniConfig;
-      default:
-        return null;
-    }
-  }, [
-    kind,
-    accounts,
-    fleetCards,
-    suppliers,
-    state.invoices,
-    contacts,
-    complaints,
-    loyaltyCustomers,
-    entityId,
-    miniConfig,
-  ]);
-
-  const entityName = useMemo(() => {
-    if (kind === "invoice")
-      return String(
-        (selected as Record<string, unknown> | undefined)?.customerName ||
-          (selected as Record<string, unknown> | undefined)?.customer ||
-          "Invoice",
-      );
-    if (kind === "service") return currentStation?.name || "Station services";
-    if (kind === "support")
-      return `${(selected as Complaint | undefined)?.customer || "Customer"} · ${(selected as Complaint | undefined)?.subject || "Complaint"}`;
-    const x = selected as Record<string, unknown> | null;
-    if (!x) return "";
-    return String(
-      x.customerName ||
-        x.name ||
-        x.accountName ||
-        x.driver ||
-        x.cardNumber ||
-        "Portal",
-    );
-  }, [kind, selected, currentStation?.name]);
-
-  const refreshLinks = async () => {
-    if (!entityId) {
-      setLinks([]);
-      return;
-    }
-    setLinks(await listExternalMiniSiteLinks({ kind, entityId, stationId }));
-  };
-
-  useEffect(() => {
-    void refreshLinks();
-  }, [kind, entityId, stationId]);
-
-  const buildSections = (): ExternalMiniSiteSection[] => {
-    const sections: ExternalMiniSiteSection[] = [];
-
-    if (kind === "customer") {
-      const account = selected as Account | undefined;
-      const tx = (creditTx || [])
-        .filter((x) => x.accountId === entityId)
-        .sort((a, b) =>
-          String(b.date || b.createdAt || "").localeCompare(
-            String(a.date || a.createdAt || ""),
-          ),
-        )
-        .slice(0, 30);
-      const invoiceRows = Object.entries(state.invoices || {})
-        .filter(([, v]) => {
-          const inv = v as Record<string, unknown>;
-          const customer = String(
-            inv.customerName ||
-              (inv.customer as { name?: string } | undefined)?.name ||
-              "",
-          )
-            .trim()
-            .toLowerCase();
-          return (
-            customer &&
-            customer ===
-              String(account?.customerName || account?.name || "")
-                .trim()
-                .toLowerCase()
-          );
-        })
-        .slice(0, 30);
-      sections.push({
-        key: "overview",
-        title: "Account overview",
-        rows: [
-          { label: "Balance", value: account ? creditBalance(account) : "—" },
-          { label: "Credit limit", value: account?.creditLimit ?? "—" },
-          { label: "Status", value: account?.status || "—" },
-          { label: "Phone", value: account?.phone || "—" },
-          { label: "Email", value: account?.email || "—" },
-        ],
-      });
-      sections.push({
-        key: "statement",
-        title: "Statement / activity",
-        columns: ["Date", "Type", "Amount", "Description"],
-        data: tx.map((x) => [
-          x.date || x.createdAt || "—",
-          x.type || "—",
-          x.amount ?? "—",
-          x.description || "—",
-        ]),
-      });
-      sections.push({
-        key: "invoices",
-        title: "Invoices",
-        columns: ["Invoice", "Date", "Amount", "Status"],
-        data: invoiceRows.map(([id, v]) => {
-          const x = v as Record<string, unknown>;
-          return [
-            id,
-            String(x.date || "—"),
-            portalCell(x.totalAmount ?? x.total),
-            String(x.status || "unpaid"),
-          ];
-        }),
-      });
-    }
-
-    if (kind === "fleet-customer" || kind === "driver") {
-      const card = selected as FleetCard | undefined;
-      const usage = (fleetUsage || [])
-        .filter((x) => x.cardId === entityId)
-        .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-        .slice(0, 30);
-      const driver = card?.driver || "";
-      sections.push({
-        key: "fleet",
-        title: "Fleet account",
-        rows: [
-          { label: "Card", value: card?.cardNumber || "—" },
-          { label: "Vehicle", value: card?.plate || "—" },
-          { label: "Driver", value: driver || "—" },
-          { label: "Fuel product", value: card?.fuelProduct || "All fuels" },
-          {
-            label: "Transaction limit (L)",
-            value: card?.txnLimitLitres ?? "—",
-          },
-          { label: "Daily spend limit", value: card?.dailyLimitAmount ?? "—" },
-          { label: "Status", value: card?.status || "—" },
-        ],
-      });
-      sections.push({
-        key: "fuel-activity",
-        title: "Fuel activity",
-        columns: ["Date", "Fuel", "Litres", "Amount"],
-        data: usage.map((x) => [x.date, x.fuelType, x.litres, x.amount]),
-      });
-    }
-
-    if (kind === "supplier") {
-      const s = selected as Supplier | undefined;
-      const rows = (orders || [])
-        .filter(
-          (x) =>
-            String(x.supplierId || "") === entityId ||
-            String(x.supplierName || "") === String(s?.name || ""),
-        )
-        .slice(0, 30);
-      sections.push({
-        key: "supplier",
-        title: "Supplier account",
-        rows: [
-          { label: "Contact", value: s?.contactPerson || "—" },
-          { label: "Phone", value: s?.phone || "—" },
-          { label: "Email", value: s?.email || "—" },
-          { label: "Status", value: s?.status || "—" },
-          { label: "Credit limit", value: s?.creditLimit ?? "—" },
-          { label: "Current balance", value: s?.currentBalance ?? "—" },
-          {
-            label: "Fuel types",
-            value: (s?.fuelTypes || []).join(", ") || "—",
-          },
-        ],
-      });
-      sections.push({
-        key: "orders",
-        title: "Purchase orders / deliveries",
-        columns: ["Date", "Fuel", "Litres", "Rate", "Amount", "Status"],
-        data: rows.map((x) => [
-          x.date || x.createdAt || "—",
-          String(x.fuelType || "Fuel"),
-          x.liters ?? "—",
-          x.pricePerLiter ?? "—",
-          x.amount ?? x.totalAmount ?? "—",
-          x.status || "—",
-        ]),
-      });
-      if (s?.notes)
-        sections.push({
-          key: "notes",
-          title: "Notes",
-          rows: [{ label: "Station note", value: s.notes }],
-        });
-    }
-
-    if (kind === "invoice") {
-      const x = selected as Record<string, unknown> | undefined;
-      const items = Array.isArray(x?.items)
-        ? (x.items as Array<Record<string, unknown>>)
-        : [];
-      sections.push({
-        key: "invoice",
-        title: "Invoice",
-        rows: [
-          { label: "Invoice", value: entityId },
-          {
-            label: "Customer",
-            value: String(
-              x?.customerName ||
-                (x?.customer as { name?: string } | undefined)?.name ||
-                "—",
-            ),
-          },
-          { label: "Date", value: String(x?.date || "—") },
-          { label: "Total", value: portalCell(x?.totalAmount ?? x?.total) },
-          { label: "Status", value: String(x?.status || "unpaid") },
-        ],
-      });
-      sections.push({
-        key: "items",
-        title: "Line items",
-        columns: ["Description", "Quantity", "Unit price", "Total"],
-        data: items
-          .slice(0, 50)
-          .map((i) => [
-            String(i.description || i.name || "Item"),
-            portalCell(i.quantity),
-            portalCell(i.unitPrice ?? i.price),
-            portalCell(i.total),
-          ]),
-      });
-    }
-
-    if (kind === "communication") {
-      const c = selected as CommContact | undefined;
-      const own = (messages || [])
-        .filter((x) => x.contactId === entityId)
-        .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
-        .slice(0, 40);
-      sections.push({
-        key: "contact",
-        title: "Contact",
-        rows: [
-          { label: "Name", value: c?.name || "—" },
-          { label: "Company", value: c?.company || "—" },
-          { label: "Phone", value: c?.phone || "—" },
-          { label: "Email", value: c?.email || "—" },
-          { label: "Balance", value: c?.balance ?? "—" },
-          { label: "Tags", value: (c?.tags || []).join(", ") || "—" },
-        ],
-      });
-      sections.push({
-        key: "messages",
-        title: "Communication history",
-        columns: ["Date", "Type", "Status", "Message"],
-        data: own.map((x) => [
-          x.timestamp || "—",
-          x.type || "—",
-          x.status || "—",
-          x.content || x.subject || "—",
-        ]),
-      });
-    }
-
-    if (kind === "support") {
-      const c = selected as Complaint | undefined;
-      sections.push({
-        key: "complaint",
-        title: "Support case",
-        rows: [
-          { label: "Customer", value: c?.customer || "—" },
-          { label: "Issue", value: c?.subject || "—" },
-          { label: "Severity", value: c?.severity || "—" },
-          { label: "Opened", value: c?.date || "—" },
-          { label: "Status", value: c?.resolved ? "Resolved" : "Open" },
-        ],
-      });
-      sections.push({
-        key: "communication",
-        title: "Next step",
-        rows: [
-          {
-            label: "Contact station",
-            value: "Use the station call, email or WhatsApp actions below.",
-          },
-        ],
-      });
-    }
-
-    if (kind === "loyalty") {
-      const c = selected as LoyaltyCustomer | undefined;
-      sections.push({
-        key: "loyalty",
-        title: "Loyalty account",
-        rows: [
-          { label: "Customer", value: c?.name || "—" },
-          { label: "Points", value: c?.loyaltyPoints ?? 0 },
-          { label: "Tier", value: c?.tier || "—" },
-          { label: "Total spent", value: c?.totalSpent ?? "—" },
-          { label: "Phone", value: c?.phone || "—" },
-          { label: "Email", value: c?.email || "—" },
-        ],
-      });
-    }
-
-    if (kind === "service") {
-      const cfg = miniConfig;
-      sections.push({
-        key: "services",
-        title: "Station services",
-        data: (cfg?.services || []).map((s) => [s.title, s.description]),
-        columns: ["Service", "Description"],
-      });
-      sections.push({
-        key: "hours",
-        title: "Opening hours",
-        data: (cfg?.hours || []).map((h) => [
-          String(h.day),
-          h.closed ? "Closed" : `${h.open} – ${h.close}`,
-        ]),
-        columns: ["Day", "Hours"],
-      });
-      sections.push({
-        key: "contact",
-        title: "Station",
-        rows: [
-          {
-            label: "Address",
-            value: cfg?.address || currentStation?.location || "—",
-          },
-          { label: "Phone", value: cfg?.phone || currentStation?.phone || "—" },
-          { label: "Email", value: cfg?.email || currentStation?.email || "—" },
-        ],
-      });
-    }
-
-    return sections.filter(
-      (s) => (s.rows && s.rows.length) || (s.data && s.data.length) || s.title,
-    );
-  };
-
-  const issue = async () => {
-    if (!entityId || !entityName) {
-      toastError("Select an entity with real saved data first.");
-      return;
-    }
+  const make = async () => {
+    if (!chosen || !view || busy) return;
     setBusy(true);
-    try {
-      const account =
-        kind === "customer" ? (selected as Account | undefined) : undefined;
-      const created = await createExternalMiniSiteLink({
-        kind,
-        entityId,
-        entityName,
-        stationId,
-        stationName: currentStation?.name || state.companyData?.name || "",
-        stationPhone: currentStation?.phone || state.companyData?.contacts,
-        stationEmail: currentStation?.email || state.companyData?.email,
-        customerPhone:
-          kind === "customer" ? String(account?.phone || "") : undefined,
-        customerEmail:
-          kind === "customer" ? String(account?.email || "") : undefined,
-        currencySymbol,
-        paymentInstructions: account?.paymentInstructions,
-        expiryDays,
-        sections: buildSections(),
-      });
-      if (!created) {
-        toastError("Could not create the portal link.");
-        return;
-      }
-      await refreshLinks();
-      try {
-        await navigator.clipboard.writeText(created.url);
-      } catch {}
-      toastSuccess("Secure portal link created and copied.");
-    } finally {
-      setBusy(false);
-    }
+    const made = await createExternalMiniSiteLink({
+      kind,
+      entityId: chosen.id,
+      entityName: view.name,
+      stationId,
+      stationName: currentStation?.name || state.companyData?.name || "",
+      currencySymbol: resolveCurrencySymbol(
+        state.companyData?.currency,
+        currentStation?.currency,
+      ),
+      paymentMethods: [],
+      expiryDays: days,
+      // Nothing is copied: the page reads the records itself.
+      sections: [],
+    });
+    setBusy(false);
+    if (!made) return toastError("The page was not made. Try again.");
+    toastSuccess(`The page of ${view.name} is ready. Send the link.`);
+    await load();
+    void show(made.token);
   };
-
-  const linkUrl = (token: string) =>
-    kind === "customer"
-      ? customerMiniSiteUrl(token)
-      : externalMiniSiteUrl(token);
-  const shareLineFor = (token: string) =>
-    kind === "customer"
-      ? customerMiniSiteShareLine(
-          token,
-          `Open your ${EXTERNAL_PORTAL_LABELS[kind]}:`,
-        )
-      : externalMiniSiteShareLine(
-          token,
-          `Open your ${EXTERNAL_PORTAL_LABELS[kind]}:`,
-        );
-
-  const copy = async (token: string) => {
-    try {
-      await navigator.clipboard.writeText(externalMiniSiteUrl(token));
-      setCopied(token);
-      window.setTimeout(() => setCopied((x) => (x === token ? null : x)), 1500);
-    } catch {
-      toastError("Could not copy the link.");
-    }
-  };
+  const show = async (token: string) =>
+    setCode({
+      token,
+      picture: await QRCode.toDataURL(externalMiniSiteUrl(token), {
+        width: 240,
+        margin: 1,
+      }).catch(() => ""),
+    });
+  const copy = (token: string) =>
+    void navigator.clipboard.writeText(externalMiniSiteUrl(token)).then(
+      () => toastSuccess("Link copied."),
+      () => toastError("It could not be copied."),
+    );
 
   return (
-    <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-5 dark:border-sky-900/50 dark:bg-sky-900/10 space-y-4">
-      <div>
-        <div className="flex items-center gap-2">
-          <Link2 className="w-5 h-5 text-sky-600" />
-          <h3 className="font-semibold text-gray-900 dark:text-white">
-            External mini-sites / portals
-          </h3>
-        </div>
-        <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
-          Issue a separate, expiring, revocable portal. Customer/organization
-          sites add station-linked document exchange, account exports, payment
-          requests and station communication.
+    <div className="space-y-4">
+      <form
+        aria-label="Make a partner page"
+        className={`${box} space-y-3`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void make();
+        }}
+      >
+        <h3 className="flex items-center gap-2 font-semibold text-gray-900 dark:text-white">
+          <Link2 size={18} /> A page for one partner
+        </h3>
+        <p className="text-sm text-gray-700 dark:text-gray-200">
+          It always shows what is in your records at that moment. They can ask
+          for a change, which waits for your approval.
         </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1.1fr_1fr_auto]">
-        <select
-          value={kind}
-          onChange={(e) => setKind(e.target.value as ExternalMiniSiteKind)}
-          className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-        >
-          {(
-            Object.entries(EXTERNAL_PORTAL_LABELS) as Array<
-              [ExternalMiniSiteKind, string]
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="For a">
+            <select
+              className={inputClass}
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value as ExternalMiniSiteKind);
+                setId("");
+              }}
             >
-          ).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <select
-          value={entityId}
-          onChange={(e) => setEntityId(e.target.value)}
-          disabled={entities.length === 0}
-          className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-        >
-          {entities.length === 0 ? (
-            <option value="">No saved records for this portal type</option>
-          ) : (
-            entities.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.label}
-              </option>
-            ))
-          )}
-        </select>
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            min={1}
-            max={365}
-            value={expiryDays}
-            onChange={(e) =>
-              setExpiryDays(
-                Math.min(365, Math.max(1, Number(e.target.value) || 30)),
-              )
-            }
-            aria-label="Portal expiry days"
-            className="w-24 rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-          />
-          <span className="text-xs text-gray-500">days</span>
+              {Object.entries(KINDS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Who">
+            <select
+              className={inputClass}
+              value={chosen?.id || ""}
+              disabled={!who.length}
+              onChange={(e) => setId(e.target.value)}
+            >
+              {!who.length && <option value="">None is written down</option>}
+              {who.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Stays open for">
+            <select
+              className={inputClass}
+              value={days}
+              onChange={(e) => setDays(Number(e.target.value))}
+            >
+              {[1, 7, 30, 90, 180, 365].map((d) => (
+                <option key={d} value={d}>
+                  {d === 1 ? "1 day" : `${d} days`}
+                </option>
+              ))}
+            </select>
+          </Field>
         </div>
-      </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!chosen || busy}
+          >
+            {busy ? "Making…" : "Make the page"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={!chosen}
+            aria-expanded={see}
+            onClick={() => setSee((v) => !v)}
+          >
+            <Eye size={16} /> What they will see
+          </button>
+        </div>
+        {see && view && (
+          <ul className="space-y-1 text-sm text-gray-800 dark:text-gray-100">
+            {filled(view.sections).map((s) => (
+              <li key={s.key}>
+                <b>{s.title}</b>:{" "}
+                {s.rows
+                  ? s.rows.map((r) => `${r.label} ${r.value}`).join(", ")
+                  : `${s.data?.length} ${s.data?.length === 1 ? "line" : "lines"}`}
+              </li>
+            ))}
+            {!filled(view.sections).length && (
+              <li>Nothing is written down for them yet.</li>
+            )}
+          </ul>
+        )}
+      </form>
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          onClick={issue}
-          disabled={busy || !entityId}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+      {code && (
+        <section
+          aria-label="Link"
+          className={`${box} flex flex-wrap items-center gap-4`}
         >
-          {busy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Link2 className="w-3.5 h-3.5" />
+          {code.picture && (
+            <img
+              src={code.picture}
+              alt="Code of the page, to point a camera at"
+              className="h-36 w-36 rounded bg-white p-1"
+            />
           )}
-          Create secure portal
-        </button>
-        <button
-          onClick={() => void refreshLinks()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh links
-        </button>
-      </div>
-
-      {links.length > 0 && (
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">
-            Issued links for {titleFor(kind, entityName)}
-          </p>
-          {links.map((link) => (
-            <div
-              key={link.token}
-              className="rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-800"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${link.expired ? "bg-gray-100 text-gray-500" : "bg-emerald-100 text-emerald-700"}`}
-                >
-                  {link.expired ? "Expired" : "Active"}
-                </span>
-                <code className="min-w-0 flex-1 truncate text-xs text-gray-600 dark:text-gray-300">
-                  {linkUrl(link.token)}
-                </code>
-              </div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {!link.expired && (
-                  <>
-                    <a
-                      href={linkUrl(link.token)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
-                    >
-                      <ExternalLink className="w-3 h-3" /> Open
-                    </a>
-                    <button
-                      onClick={() => void copy(link.token)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
-                    >
-                      <Copy className="w-3 h-3" />{" "}
-                      {copied === link.token ? "Copied" : "Copy"}
-                    </button>
-                    <button
-                      onClick={() =>
-                        window.open(
-                          `https://wa.me/?text=${encodeURIComponent(shareLineFor(link.token))}`,
-                          "_blank",
-                          "noopener",
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
-                    >
-                      <MessageCircle className="w-3 h-3" /> WhatsApp
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const ok = await revokeExternalMiniSiteLink(
-                          link.token,
-                          stationId,
-                        );
-                        if (ok) {
-                          toastSuccess("Portal link revoked.");
-                          await refreshLinks();
-                        } else toastError("Could not revoke portal link.");
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs text-red-600"
-                    >
-                      <Ban className="w-3 h-3" /> Revoke
-                    </button>
-                  </>
-                )}
-              </div>
+          <div className="min-w-0 flex-1 basis-52 space-y-2 text-sm">
+            <p className="break-all">{externalMiniSiteUrl(code.token)}</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm !w-auto"
+                onClick={() => copy(code.token)}
+              >
+                <Copy size={14} /> Copy
+              </button>
+              <a
+                className="btn btn-outline btn-sm !w-auto"
+                target="_blank"
+                rel="noreferrer"
+                href={
+                  view?.phone
+                    ? whatsappLink(
+                        view.phone,
+                        externalMiniSiteShareLine(
+                          code.token,
+                          "Your page at our station:",
+                        ),
+                      )
+                    : `https://wa.me/?text=${encodeURIComponent(externalMiniSiteShareLine(code.token, "Your page at our station:"))}`
+                }
+              >
+                <MessageCircle size={14} /> WhatsApp
+              </a>
             </div>
-          ))}
-        </div>
+          </div>
+        </section>
       )}
 
-      <p className="text-[11px] text-gray-500">
-        Available portal types are connected to existing Customers/Credit, Fleet
-        &amp; Drivers, Suppliers/Purchases, Invoices, Communication,
-        Complaints/Support, Loyalty and Station Services data.
-      </p>
+      <section aria-label="Pages that were made" className={box}>
+        <h3 className="mb-2 font-semibold text-gray-900 dark:text-white">
+          Pages that were made
+        </h3>
+        {!links ? (
+          <p className="text-sm">Looking.</p>
+        ) : !links.length ? (
+          <Empty>None yet.</Empty>
+        ) : (
+          <ul className="divide-y divide-gray-200 text-sm dark:divide-gray-700">
+            {links.map((l) => (
+              <li key={l.token} className="space-y-2 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 basis-44 break-words text-gray-900 dark:text-white">
+                    <b>{l.entityName}</b>, {KINDS[l.kind]?.toLowerCase()}
+                    <span className="block text-xs text-gray-600 dark:text-gray-300">
+                      {l.expired ? "Ended on " : "Open until "}
+                      {new Date(l.expiresAt).toLocaleDateString("en-GB", {
+                        dateStyle: "medium",
+                      })}
+                    </span>
+                  </span>
+                  {!l.expired && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm !w-auto"
+                        onClick={() => void show(l.token)}
+                      >
+                        Share
+                      </button>
+                      <a
+                        className="btn btn-outline btn-sm !w-auto"
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Open the page of ${l.entityName}`}
+                        href={externalMiniSiteUrl(l.token)}
+                      >
+                        <ExternalLink size={14} />
+                      </a>
+                      {l.kind === "customer" && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm !w-auto"
+                          onClick={() =>
+                            void listCustomerMiniSiteFiles(l.token).then((f) =>
+                              setPapers((p) => ({ ...p, [l.token]: f })),
+                            )
+                          }
+                        >
+                          <FileText size={14} /> Papers
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm !w-auto"
+                    aria-label={`Close the page of ${l.entityName}`}
+                    onClick={() => setTaking(l)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                {papers[l.token] && (
+                  <ul className="space-y-1 pl-3">
+                    {papers[l.token].map((f) => (
+                      <li key={f.id}>
+                        <a
+                          className="underline"
+                          href={f.viewUrl || f.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {f.name}
+                        </a>
+                        , {f.category},{" "}
+                        {new Date(f.uploadedAt).toLocaleDateString("en-GB")}
+                      </li>
+                    ))}
+                    {!papers[l.token].length && <li>They sent no paper.</li>}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {taking && (
+        <Ask
+          title={`Close the page of ${taking.entityName}?`}
+          yes="Close it"
+          onNo={() => setTaking(null)}
+          onYes={() => {
+            const l = taking;
+            setTaking(null);
+            void revokeExternalMiniSiteLink(l.token, stationId).then((ok) => {
+              if (!ok) toastError("It was not closed. Try again.");
+              else toastSuccess("Closed. The link no longer opens.");
+              if (code?.token === l.token) setCode(null);
+              void load();
+            });
+          }}
+        >
+          The link stops working at once. {EXTERNAL_PORTAL_LABELS[taking.kind]}.
+        </Ask>
+      )}
     </div>
+  );
+}
+
+function useList(key: string, stationId: string | undefined): Row[] {
+  const { data } = useCloudKV<Row[]>(key, stationId, []);
+  return useMemo(
+    () => (Array.isArray(data) ? data.filter((x) => x?.id) : []),
+    [data],
   );
 }

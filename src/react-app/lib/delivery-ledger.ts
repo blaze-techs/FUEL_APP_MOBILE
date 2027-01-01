@@ -2,9 +2,9 @@
  * The fuel statement ledger. `debt` is a RUNNING balance, so what is owed is
  * the last row's figure, never the sum of the column.
  */
-import { sameName as sameAs } from "@/react-app/lib/names";
-import { recordDay } from "./record-fields";
-import type { DeliveryData } from "@/react-app/context/FuelContext";
+import { sameName as sameAs } from "./names.js";
+import { recordDay } from "./record-fields.js";
+import type { DeliveryData } from "./delivery-types.js";
 
 /** Rows POS used to add as debt for card/bank sales to a named customer. */
 export const POS_REG = "POS";

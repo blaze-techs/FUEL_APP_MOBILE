@@ -8,7 +8,11 @@
  * litres and profit on the Dashboard and in Reports. Every total goes through
  * here so each litre is counted once.
  */
-import { normalizeFuelType } from "@/react-app/config/pricing";
+import { normalizeFuelType } from "../config/pricing.js";
+
+/** Sorts shifts in the order they happened. "Night" follows "Day". */
+export const shiftOrder = (key: string): string =>
+  key.replace(/_day$/i, "_0").replace(/_night$/i, "_1");
 
 export interface FuelTotal {
   amount: number;

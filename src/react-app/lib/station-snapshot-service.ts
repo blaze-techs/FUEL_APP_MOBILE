@@ -7,6 +7,16 @@
  */
 
 import { grantApiBase } from "@/react-app/lib/company-grant-service";
+import type { BranchFigures } from "@/react-app/lib/branch-figures";
+import type { ChangeKind, ChangeRequest } from "@/react-app/lib/change-kinds";
+
+interface OwnShift {
+  date: string;
+  start: string;
+  end: string;
+  pump: string;
+  status: string;
+}
 
 export interface StationSnapshot {
   stationId: string;
@@ -18,7 +28,44 @@ export interface StationSnapshot {
   // Approved-section data (filtered by allowedTabs on the viewer side)
   fuelPrices: Array<{ label: string; price: number; code?: string }>;
   pumps: Array<{ fuel: string; count: number }>;
-  tankLevels: Array<{ fuel: string; opening: number; closing: number }>;
+  tankLevels: Array<{
+    fuel: string;
+    opening: number;
+    closing: number;
+    date?: string;
+    water?: number;
+  }>;
+  /** Worked out from the saved shifts, as in the main app. */
+  sales?: BranchFigures | null;
+  savedShifts?: Array<{
+    date: string;
+    shift: string;
+    amount: number;
+    litres: number;
+    till: number;
+    cash: number | null;
+    expenses: number;
+  }>;
+  plan?: Array<OwnShift & { name: string }>;
+  /** The person's own shifts. */
+  mine?: OwnShift[];
+  permits?: Array<{ name: string; ends: string }>;
+  requests?: ChangeRequest[];
+  waitMinutes?: number;
+  epra?: {
+    town: string;
+    validTo: string;
+    petrol: number;
+    diesel: number;
+    kerosene: number;
+  } | null;
+  /** Today where the station is. */
+  today?: string;
+  stationPhone?: string;
+  stationEmail?: string;
+  logo?: string;
+  /** The sections this person has, as the server decided. */
+  allowedTabs?: string[];
   recentSales: Array<{
     invoice?: string;
     date?: string;
@@ -38,7 +85,12 @@ export interface StationSnapshot {
     limit: number;
     status?: string;
   }>;
-  expenses: Array<{ category: string; amount: number; date?: string }>;
+  expenses: Array<{
+    category: string;
+    description?: string;
+    amount: number;
+    date?: string;
+  }>;
   invoices: Array<{
     number?: string;
     customer?: string;
@@ -202,6 +254,28 @@ export async function fetchMemberData(
   } catch {
     return { state: "unavailable" };
   }
+}
+
+/** Asks for a change. Returns what was wrong, or "". */
+export async function askChange(
+  proof: { pass: string } | { code: string; grantId: string },
+  kind: ChangeKind,
+  data: Record<string, string>,
+): Promise<string> {
+  const res = await fetch(
+    `${grantApiBase()}/api/integrations?action=member-ask`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...proof, kind, data }),
+    },
+  ).catch(() => null);
+  const json = (await res?.json().catch(() => null)) as {
+    success?: boolean;
+    error?: string;
+  } | null;
+  if (json?.success) return "";
+  return json?.error || "It was not sent. Check your internet and try again.";
 }
 
 /** Takes away the open copy of the figures that older versions made. */

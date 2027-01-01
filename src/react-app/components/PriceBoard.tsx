@@ -363,6 +363,16 @@ export default function PriceBoard() {
         return;
       }
     }
+    // The station's price is saved first: EPRA's may have to take its place.
+    let price = requestedPrice;
+    if (!current || current.price !== requestedPrice) {
+      const saved = await syncPriceToFuelTypes(
+        formData.fuelType,
+        requestedPrice,
+      );
+      if (saved === null) return;
+      price = saved;
+    }
     if (editingId) {
       const old = prices.find((p) => p.id === editingId);
       setPrices((prev) =>
@@ -371,6 +381,7 @@ export default function PriceBoard() {
             ? {
                 ...p,
                 ...(formData as PriceEntry),
+                price,
                 previousPrice: old?.price || p.price,
                 updatedAt: new Date().toISOString(),
                 updatedBy: "Manager",
@@ -382,12 +393,12 @@ export default function PriceBoard() {
         ),
       );
       // Log history
-      if (old && old.price !== formData.price) {
+      if (old && old.price !== price) {
         const newHistory: PriceHistory = {
           id: `ph_${Date.now()}`,
           priceEntryId: editingId,
           oldPrice: old.price,
-          newPrice: formData.price!,
+          newPrice: price,
           changedBy: "Manager",
           reason: changeReason || "Price update",
           changedAt: new Date().toISOString(),
@@ -396,7 +407,7 @@ export default function PriceBoard() {
         void recordPriceChange({
           fuelType: formData.fuelType!,
           oldPrice: old.price,
-          newPrice: Number(formData.price),
+          newPrice: price,
           changedBy: "Manager",
           reason: changeReason || "Price update",
           stationId,
@@ -410,23 +421,16 @@ export default function PriceBoard() {
           type: "price:changed",
           stationId: currentStation?.id || "",
           fuelType: formData.fuelType,
-          newPrice: formData.price!,
+          newPrice: price,
         });
-
-        // AUTOMATICALLY sync the price to Fuel Type Manager (fuel_types_config)
-        // so the two tabs stay fully consistent. Previously this was a manual
-        // "Set as station price" button — the user wants changes in Price Board
-        // to reflect in Fuel Types (and vice versa) automatically.
-        if (formData.price && formData.price > 0) {
-          syncPriceToFuelTypes(formData.fuelType, formData.price);
-        }
       }
       showNotification("Price updated");
     } else {
       const newEntry: PriceEntry = {
         ...(formData as PriceEntry),
+        price,
         id: `pb_${Date.now()}`,
-        previousPrice: formData.price!,
+        previousPrice: price,
         updatedBy: "Manager",
         updatedAt: new Date().toISOString(),
         source: "user",
@@ -438,13 +442,8 @@ export default function PriceBoard() {
         type: "price:changed",
         stationId: currentStation?.id || "",
         fuelType: formData.fuelType,
-        newPrice: formData.price!,
+        newPrice: price,
       });
-
-      // Auto-sync to Fuel Type Manager for consistency.
-      if (formData.price && formData.price > 0) {
-        syncPriceToFuelTypes(formData.fuelType, formData.price);
-      }
       showNotification("Price entry added");
     }
     setShowForm(false);
@@ -739,7 +738,10 @@ export default function PriceBoard() {
                         </button>
                         <button
                           onClick={() =>
-                            syncPriceToFuelTypes(price.fuelType, price.price)
+                            void syncPriceToFuelTypes(
+                              price.fuelType,
+                              price.price,
+                            )
                           }
                           className="p-1.5 bg-green-500/10 hover:bg-green-500/20 text-green-600 rounded-lg transition-colors"
                           title="Set as station price (syncs to FuelContext + Fuel Type Manager)"

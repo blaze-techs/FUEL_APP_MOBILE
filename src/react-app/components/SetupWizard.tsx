@@ -42,10 +42,23 @@ const DEFAULT_CURRENCY = "$ ";
 
 /** Resolve the currency symbol for a country code using the world-wide
  * pricing table (covers all 250+ countries, never defaults to "KSh"). */
+/**
+ * The price a country starts with. Kenya's depends on the town, so it is 0
+ * until EPRA's price for the typed town is known.
+ */
+const startPrice = (cc: string, type: CanonicalFuelType): number =>
+  cc === "KE" ? 0 : getCountryPrice(cc, type).price;
+
 function getCountrySymbol(countryCode: string): string {
   const p = getCountryPrice(countryCode, "petrol");
   return p.symbol;
 }
+
+/** Found prices, only when they are of the chosen country. */
+const withFound = (d: WizardData, p: FuelPrices): WizardData =>
+  p.countryCode === d.countryCode
+    ? { ...d, pmsPrice: p.petrolPrice, agoPrice: p.dieselPrice }
+    : d;
 
 interface WizardData {
   // Step 1: Station Info
@@ -130,8 +143,6 @@ export default function SetupWizard({
     // than Kenya.
     const detectedCc = resolveCountryFromBrowser();
     const cc = detectedCc || "US";
-    const countryPrice = getCountryPrice(cc, "petrol");
-    const dieselPrice = getCountryPrice(cc, "diesel");
     return {
       stationName: "",
       location: "Auto-detected",
@@ -144,8 +155,8 @@ export default function SetupWizard({
       agoTankOpening: 0,
       pmsCount: 2,
       agoCount: 2,
-      pmsPrice: countryPrice.price,
-      agoPrice: dieselPrice.price,
+      pmsPrice: startPrice(cc, "petrol"),
+      agoPrice: startPrice(cc, "diesel"),
       kraPin: "",
       vatRegNo: "",
       physicalAddress: "Auto-detected location",
@@ -160,13 +171,11 @@ export default function SetupWizard({
   // that country so the wizard reflects the correct currency / fuel price.
   const handleCountryChange = (cc: string) => {
     setData((prev) => {
-      const countryPrice = getCountryPrice(cc, "petrol");
-      const dieselPrice = getCountryPrice(cc, "diesel");
       return {
         ...prev,
         countryCode: cc,
-        pmsPrice: countryPrice.price,
-        agoPrice: dieselPrice.price,
+        pmsPrice: startPrice(cc, "petrol"),
+        agoPrice: startPrice(cc, "diesel"),
       };
     });
   };
@@ -182,17 +191,15 @@ export default function SetupWizard({
         setAutoDetectedPrices(prices);
 
         // Update the data state with detected prices
-        setData((prev) => ({
-          ...prev,
-          pmsPrice: prices.petrolPrice,
-          agoPrice: prices.dieselPrice,
-        }));
+        setData((prev) => withFound(prev, prices));
 
         console.log("[SetupWizard] Auto-detected prices:", prices);
       } catch (error) {
         console.error("[SetupWizard] Failed to detect prices:", error);
         setPriceDetectionError(
-          "Could not auto-detect prices. Using default values.",
+          data.countryCode === "KE"
+            ? "EPRA's price is filled in once the town is known. Type the town in the first step, or leave the price empty: it is asked later."
+            : "Prices could not be found. Please type yours.",
         );
       } finally {
         setIsDetectingPrices(false);
@@ -212,11 +219,7 @@ export default function SetupWizard({
     try {
       const prices = await getFuelPrices(data.location || undefined);
       setAutoDetectedPrices(prices);
-      setData((prev) => ({
-        ...prev,
-        pmsPrice: prices.petrolPrice,
-        agoPrice: prices.dieselPrice,
-      }));
+      setData((prev) => withFound(prev, prices));
     } catch (error) {
       setPriceDetectionError("Failed to refresh prices. Please try again.");
     } finally {
@@ -251,7 +254,7 @@ export default function SetupWizard({
       price:
         type === "kerosene"
           ? autoDetectedPrices?.kerosenePrice ||
-            getCountryPrice(data.countryCode || "US", type).price
+            startPrice(data.countryCode || "US", type)
           : 0,
     };
     setData((prev) => ({ ...prev, extraFuels: [...prev.extraFuels, ef] }));
@@ -285,6 +288,7 @@ export default function SetupWizard({
         );
       case 4:
         return (
+          data.countryCode === "KE" ||
           data.pmsPrice > 0 ||
           data.agoPrice > 0 ||
           data.extraFuels.some((f) => f.price > 0)

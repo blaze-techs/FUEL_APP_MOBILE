@@ -39,6 +39,7 @@ import {
   onFuelListChange,
   onFuelPriceChange,
 } from "@/react-app/lib/fuel-interlink-bus";
+import { withEpra } from "@/react-app/lib/epra-guard";
 import { recordPriceChange } from "@/react-app/lib/price-history";
 import {
   changeFuelList,
@@ -79,6 +80,13 @@ function compactCloudKey(
 }
 
 // Types
+import type {
+  DeliveryColumn,
+  DeliveryData,
+  DeliveryRow,
+} from "@/react-app/lib/delivery-types";
+export type { DeliveryColumn, DeliveryData, DeliveryRow };
+
 export interface Station {
   id: string;
   name: string;
@@ -122,33 +130,6 @@ export interface CompanyData {
   etimsBhfId?: string; // branch id ("00" for HQ)
   etimsCmcKey?: string; // CMC key from the eTIMS portal
   etimsEnvironment?: "sandbox" | "production";
-}
-
-export interface DeliveryColumn {
-  key: string;
-  label: string;
-  editable: boolean;
-}
-
-export interface DeliveryRow {
-  [key: string]: string | number;
-  date: string;
-  reg: string;
-  fuel: string;
-  litres: number;
-  amount: number;
-  name: string;
-  debt: number;
-}
-
-export interface DeliveryData {
-  columns: DeliveryColumn[];
-  rows: DeliveryRow[];
-  totals: {
-    totalSupplied: number;
-    totalPayments: number;
-    balanceDue: number;
-  };
 }
 
 export interface InvoiceItem {
@@ -1752,7 +1733,7 @@ export interface FuelContextType {
     price: number,
     changedBy?: string,
     source?: "user" | "scheduled" | "auto",
-  ) => void;
+  ) => Promise<number | null>;
 }
 
 const FuelContext = createContext<FuelContextType | undefined>(undefined);
@@ -1792,10 +1773,11 @@ const FALLBACK_FUEL_CONTEXT: FuelContextType = {
   },
   isCloudSaving: false,
   lastCloudSave: null,
-  syncPriceToFuelTypes: () => {
+  syncPriceToFuelTypes: async () => {
     console.warn(
       "[FuelContext] price sync ignored: FuelProvider is not mounted",
     );
+    return null;
   },
 };
 
@@ -2033,27 +2015,6 @@ export function FuelProvider({ children }: { children: ReactNode }) {
   // while WE are applying a fuel_types_config change to pmsPrice/agoPrice, we
   // must not re-broadcast it as a FuelContext change.
   const applyingFuelTypesRef = useRef(false);
-  // Track the last price values we broadcast so the price-propagation effect
-  // only emits when a price actually changes (not on every state render).
-  const lastBroadcastPriceRef = useRef<{
-    pms: number | null;
-    ago: number | null;
-  }>({
-    pms: null,
-    ago: null,
-  });
-  // Track the pms/ago values the fuel_types_config derivation just dispatched.
-  // The universal-propagation effect uses this to skip echoing a value that
-  // ORIGINATED from fuel_types_config (writing it straight back would cause
-  // redundant cloud writes + bus churn that races the Price Scheduler).
-  const lastFuelTypesDerivedRef = useRef<{
-    pms: number | null;
-    ago: number | null;
-  }>({
-    pms: null,
-    ago: null,
-  });
-
   const saveToStorage = useCallback(() => {
     try {
       // A read-through offline copy, never a separate source.
@@ -2638,13 +2599,6 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       }
       if (Object.keys(updates).length > 0) {
         applyingFuelTypesRef.current = true;
-        // Record what we derived so the universal-propagation effect knows
-        // this SET_PRICES came from fuel_types_config (and must not be echoed
-        // straight back into it).
-        lastFuelTypesDerivedRef.current = {
-          pms: updates.pmsPrice ?? lastFuelTypesDerivedRef.current.pms,
-          ago: updates.agoPrice ?? lastFuelTypesDerivedRef.current.ago,
-        };
         dispatch({ type: "SET_PRICES", payload: updates });
         // Broadcast so same-page consumers (Dashboard, PriceBoard) update.
         if (updates.pmsPrice != null) {
@@ -2703,13 +2657,14 @@ export function FuelProvider({ children }: { children: ReactNode }) {
   // it) and broadcast on the interlink bus. Exposed via context for any
   // component that edits a station pump price.
   const syncPriceToFuelTypes = useCallback(
-    (
+    async (
       raw: string,
-      price: number,
+      wanted: number,
       changedBy?: string,
       source?: "user" | "scheduled" | "auto",
-    ) => {
-      if (typeof price !== "number" || !isFinite(price) || price <= 0) return;
+    ): Promise<number | null> => {
+      if (typeof wanted !== "number" || !isFinite(wanted) || wanted <= 0)
+        return null;
       const canonical = normalizeFuelType(raw);
       // `source` says who set this price, so that the regulator's automatic
       // price never replaces one that a person or a schedule set.
@@ -2717,9 +2672,18 @@ export function FuelProvider({ children }: { children: ReactNode }) {
       const list = fuelTypesRef.current;
       const oldPrice = findInFuelList(list, raw)?.price ?? null;
       const station = stationIdRef.current;
+      const next = await withEpra(
+        list,
+        withPrice(list, raw, wanted, effectiveSource),
+        station || undefined,
+      );
+      if (!next) return null;
+      const entry = findInFuelList(next, raw);
+      const price = entry?.price ?? wanted;
       const change = (l: CustomFuelType[]) =>
-        withPrice(l, raw, price, effectiveSource);
-      const next = change(list);
+        withPrice(l, raw, price, entry?.source ?? effectiveSource).map((f) =>
+          f.id === entry?.id ? { ...f, keptUntil: entry.keptUntil } : f,
+        );
       if (next !== list) {
         fuelTypesRef.current = next;
         if (station) {
@@ -2728,7 +2692,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
             list: next,
             source: "FuelContext",
           });
-          changeFuelList(station, change, "FuelContext").catch((e) =>
+          changeFuelList(station, change, "FuelContext", false).catch((e) =>
             console.warn("[FuelContext] price not saved yet:", e),
           );
         }
@@ -2761,6 +2725,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
         price,
         source: "FuelContext.syncPriceToFuelTypes",
       });
+      return price;
     },
     [],
   );
@@ -2786,21 +2751,7 @@ export function FuelProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const list = fuelTypesRef.current;
-      const existing = findInFuelList(list, p.fuelType);
-      if (existing && existing.price !== p.price) {
-        // The Price Board sends all its prices whenever one of them changes.
-        // A real edit there is saved through syncPriceToFuelTypes, so a
-        // different price arriving this way is an old one.
-        if (p.source?.includes("PriceBoard.persist")) return;
-        const source = p.source?.includes("Scheduler") ? "scheduled" : "user";
-        const change = (l: CustomFuelType[]) =>
-          withPrice(l, p.fuelType, p.price, source);
-        fuelTypesRef.current = change(list);
-        changeFuelList(stationIdRef.current, change, "FuelContext").catch((e) =>
-          console.warn("[FuelContext] price not saved yet:", e),
-        );
-      }
+      // Who changes a price saves it in the fuel list. This only shows it.
       if (canonical === "petrol" || canonical === "diesel") {
         dispatch({
           type: "SET_PRICES",
@@ -2814,93 +2765,9 @@ export function FuelProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, []);
 
-  // ------------------------------------------------------------
-  // Universal price-propagation effect: when ANY legacy scalar price field
-  // changes via dispatch(SET_PRICES) — e.g. DeliveryTracker's Petrol/Diesel
-  // Price inputs, SetupWizard price setup, or a restored LOAD_FROM_STORAGE —
-  // mirror the change into fuel_types_config + broadcast on the interlink
-  // bus so EVERY consumer (Dashboard cards, POS cart, Invoice hints,
-  // PriceBoard, Reports) stays in sync from a single source of truth.
-  // Note: petrol/diesel have TWO legacy fields each (petrolPrice/pmsPrice,
-  // dieselPrice/agoPrice) used by different components. We track all four and
-  // propagate any that changes.
-  useEffect(() => {
-    if (applyingFuelTypesRef.current) return;
-    // Resolve the effective petrol/diesel price: prefer pmsPrice/agoPrice, but
-    // also react to petrolPrice/dieselPrice edits (DeliveryTracker/SetupWizard).
-    let effectivePms = state.pmsPrice || state.petrolPrice;
-    let effectiveAgo = state.agoPrice || state.dieselPrice;
-    // A restored compact blob can still carry a scalar left over from another
-    // market (a Kenya EPRA figure on a station that has since moved country).
-    // Propagating that would write it into fuel_types_config as source:"user"
-    // and make it permanent — the exact path that poisoned the config before.
-    // Only propagate a scalar that is plausible for this station's country.
-    const propCountry = String(activeStationCountry || "").toUpperCase();
-
-    // This effect is only a compatibility bridge for legacy scalar fields.
-    // It must fail closed until the real station and its market are known;
-    // otherwise stale/browser-derived values can be persisted as station truth.
-    if (!stationIdRef.current || !propCountry) return;
-    if (propCountry) {
-      if (
-        effectivePms > 0 &&
-        !isPlausibleStationPrice(effectivePms, propCountry, "Super Petrol")
-      ) {
-        effectivePms = 0;
-      }
-      if (
-        effectiveAgo > 0 &&
-        !isPlausibleStationPrice(effectiveAgo, propCountry, "Diesel")
-      ) {
-        effectiveAgo = 0;
-      }
-    }
-    const last = lastBroadcastPriceRef.current;
-    const derived = lastFuelTypesDerivedRef.current;
-
-    // LOOP GUARD: if a field matches the value the fuel_types_config
-    // derivation just dispatched, that field's change ORIGINATED from
-    // fuel_types_config (the single source of truth). Skip echoing it straight
-    // back — otherwise every fuel_types_config load/subscribe triggers a
-    // redundant write-back + bus emit that can race the Price Scheduler and
-    // create the flicker. Each field is guarded independently.
-    const pmsFromFuelTypes = effectivePms > 0 && effectivePms === derived.pms;
-    const agoFromFuelTypes = effectiveAgo > 0 && effectiveAgo === derived.ago;
-
-    const propagate = (
-      canonical: "petrol" | "diesel",
-      price: number,
-      label: string,
-    ) => {
-      if (price <= 0) return;
-      const list = fuelTypesRef.current;
-      const existing = findInFuelList(list, label);
-      if (existing && existing.price !== price && stationIdRef.current) {
-        // A price typed on a screen that still uses the older price fields.
-        const change = (l: CustomFuelType[]) =>
-          withPrice(l, label, price, "user");
-        fuelTypesRef.current = change(list);
-        changeFuelList(stationIdRef.current, change, "FuelContext").catch((e) =>
-          console.warn("[FuelContext] price not saved yet:", e),
-        );
-      }
-      emitFuelPriceChange({
-        fuelType: label,
-        canonical,
-        price,
-        source: "FuelContext.pricePropagate",
-      });
-    };
-
-    if (effectivePms > 0 && effectivePms !== last.pms && !pmsFromFuelTypes) {
-      last.pms = effectivePms;
-      propagate("petrol", effectivePms, "Super Petrol");
-    }
-    if (effectiveAgo > 0 && effectiveAgo !== last.ago && !agoFromFuelTypes) {
-      last.ago = effectiveAgo;
-      propagate("diesel", effectiveAgo, "Diesel");
-    }
-  }, [state.pmsPrice, state.agoPrice, state.petrolPrice, state.dieselPrice]);
+  // The older price fields follow the fuel list and never the other way round.
+  // They used to be written back to it, so opening a past shift or an old
+  // backup made its price today's price of the whole station.
 
   // Apply theme to body - robust for all browsers
   useEffect(() => {

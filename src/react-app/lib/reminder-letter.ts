@@ -6,43 +6,14 @@ import type { BuiltPdf } from "@/react-app/lib/invoice-pdf";
 import type { PortalPaymentMethod } from "@/react-app/lib/customer-portal-service";
 
 /** Station-scoped. Stays the same for every letter until it is changed. */
+import {
+  payDetails,
+  payMethods,
+  type PayDetails,
+  NO_PAY,
+} from "@/react-app/lib/pay-ways";
+export { NO_PAY, payDetails, payMethods, type PayDetails };
 export const PAY_KEY = "payment_details";
-
-export interface PayDetails {
-  till: string;
-  paybill: string;
-  payAccount: string;
-  bank: string;
-  acName: string;
-  acNo: string;
-  manager: string;
-}
-export const NO_PAY: PayDetails = {
-  till: "",
-  paybill: "",
-  payAccount: "",
-  bank: "",
-  acName: "",
-  acNo: "",
-  manager: "",
-};
-
-/**
- * What was saved as it is. Before the first time, each empty field takes the
- * first value known from the other places, in their order.
- */
-export function payDetails(
-  saved: Partial<PayDetails> | null | undefined,
-  others: Array<Partial<PayDetails> | null | undefined>,
-): PayDetails {
-  const clean = (v: unknown) => String(v ?? "").trim();
-  const out = { ...NO_PAY };
-  for (const k of Object.keys(NO_PAY) as Array<keyof PayDetails>)
-    out[k] = saved
-      ? clean(saved[k])
-      : clean(others.find((o) => clean(o?.[k]))?.[k]);
-  return out;
-}
 
 export const canBePaid = (p: PayDetails) => !!(p.till || p.paybill || p.acNo);
 
@@ -67,33 +38,6 @@ export function payLines(p: PayDetails): string[] {
     );
   return out;
 }
-
-/** The same numbers on the pages of customers, when Settings has none. */
-export const payMethods = (p: PayDetails): PortalPaymentMethod[] => [
-  ...(p.till
-    ? [{ kind: "till" as const, label: "M-PESA Buy Goods", number: p.till }]
-    : []),
-  ...(p.paybill
-    ? [
-        {
-          kind: "paybill" as const,
-          label: "M-PESA Paybill",
-          number: p.paybill,
-          accountRef: p.payAccount || undefined,
-        },
-      ]
-    : []),
-  ...(p.acNo
-    ? [
-        {
-          kind: "bank" as const,
-          label: p.bank || "Bank",
-          number: p.acNo,
-          accountRef: p.acName || undefined,
-        },
-      ]
-    : []),
-];
 
 export interface LetterFacts {
   name: string;

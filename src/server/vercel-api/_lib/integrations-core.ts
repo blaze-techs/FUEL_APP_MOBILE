@@ -22,6 +22,7 @@
  * bring-your-own-key relay pattern — the alternative (browser→institution
  * direct) is blocked by CORS and would leak secrets into the page.
  */
+import type { GrantIdentity } from "./station-snapshot-for-grant.js";
 import zlib from "node:zlib";
 import {
   modeToReadOnly,
@@ -1593,6 +1594,7 @@ async function companyGrantData(
       code,
       SUPABASE_URL,
       SERVICE_KEY,
+      String(body.grantId ?? ""),
     );
     if (!grant) {
       return err("This link is no longer valid.", {
@@ -1983,12 +1985,76 @@ function readPass(
 }
 
 /**
+ * Who a name and password, or the pass given for them, belongs to. A sign-in
+ * that was switched off stops at once.
+ */
+async function memberOf(
+  body: Record<string, unknown>,
+  url: string,
+  key: string,
+): Promise<{ grant: GrantIdentity; pass: string } | null> {
+  const headers = { apikey: key, Authorization: `Bearer ${key}` };
+  let codeId = "";
+  let stationId = String(body.stationId ?? "").trim();
+  if (body.pass) {
+    const ok = readPass(String(body.pass), key);
+    if (!ok) return null;
+    ({ codeId, stationId } = ok);
+  } else {
+    const res = await fetch(`${url}/rest/v1/rpc/verify_access_code`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        p_station_id: stationId,
+        p_username: String(body.username ?? ""),
+        p_password: String(body.password ?? ""),
+      }),
+    });
+    const found = res.ok
+      ? ((await res.json()) as { accessCodeId?: string } | null)
+      : null;
+    if (!found?.accessCodeId) return null;
+    codeId = found.accessCodeId;
+  }
+  const res = await fetch(
+    `${url}/rest/v1/station_access_codes?select=*&id=eq.${encodeURIComponent(codeId)}&station_id=eq.${encodeURIComponent(stationId)}&enabled=eq.true&limit=1`,
+    { headers },
+  );
+  if (!res.ok) throw new Error(`database answered ${res.status}`);
+  const [code] = (await res.json()) as Array<Record<string, unknown>>;
+  if (!code) return null;
+  const { tabsOf } =
+    await import("../../../react-app/lib/member-portal-tabs.js");
+  const mode = ["read", "edit", "full"].includes(String(code.access_mode))
+    ? (code.access_mode as "read" | "edit" | "full")
+    : "read";
+  return {
+    grant: {
+      grantId: codeId,
+      stationId,
+      ownerId: String(code.owner_id ?? ""),
+      memberName: String(code.member_name ?? ""),
+      memberRole: String(code.member_role ?? ""),
+      readOnly: mode === "read",
+      accessMode: mode,
+      allowedTabs: tabsOf(code.allowed_tabs, code.scope_tabs),
+      scopeCapabilities: Array.isArray(code.scope_capabilities)
+        ? code.scope_capabilities.map(String)
+        : [],
+      expiresAt: null,
+      source: "table",
+    },
+    // A signed pass runs out, so each answer carries a new one.
+    pass: memberPass(codeId, stationId, key),
+  };
+}
+
+/**
  * The figures of a station for somebody who signs in with a name and password.
  *
  * They used to read a copy in a file that anyone could open who knew the
  * station's id, with pay and customer debts in it. Now the name and password
- * are checked here first, and every time after that a pass that runs out. A
- * sign-in that was switched off stops at once.
+ * are checked here first, and every time after that a pass that runs out.
  */
 export async function memberData(
   body: Record<string, unknown>,
@@ -1996,80 +2062,82 @@ export async function memberData(
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (!url || !key) return err("The service is not set up.", { code: 503 });
-  const headers = { apikey: key, Authorization: `Bearer ${key}` };
-  const no = err("Sign in again.", { code: 401, reason: "signed_out" });
   try {
-    let codeId = "";
-    let stationId = String(body.stationId ?? "").trim();
-    if (body.pass) {
-      const ok = readPass(String(body.pass), key);
-      if (!ok) return no;
-      ({ codeId, stationId } = ok);
-    } else {
-      const res = await fetch(`${url}/rest/v1/rpc/verify_access_code`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          p_station_id: stationId,
-          p_username: String(body.username ?? ""),
-          p_password: String(body.password ?? ""),
-        }),
-      });
-      const found = res.ok
-        ? ((await res.json()) as { accessCodeId?: string } | null)
-        : null;
-      if (!found?.accessCodeId) return no;
-      codeId = found.accessCodeId;
-    }
-    const res = await fetch(
-      `${url}/rest/v1/station_access_codes?select=*&id=eq.${encodeURIComponent(codeId)}&station_id=eq.${encodeURIComponent(stationId)}&enabled=eq.true&limit=1`,
-      { headers },
-    );
-    if (!res.ok) throw new Error(`database answered ${res.status}`);
-    const [code] = (await res.json()) as Array<Record<string, unknown>>;
-    if (!code) return no;
+    const who = await memberOf(body, url, key);
+    if (!who) return err("Sign in again.", { code: 401, reason: "signed_out" });
     const { buildStationSnapshotForGrant } =
       await import("./station-snapshot-for-grant.js");
-    const mode = ["read", "edit", "full"].includes(String(code.access_mode))
-      ? (code.access_mode as "read" | "edit" | "full")
-      : "read";
-    const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
-    const allowed = list(code.allowed_tabs);
-    const scope = list(code.scope_tabs);
-    // No tabs named means all of them, so "nothing in common" must not end up
-    // as an empty list.
-    const both = allowed.filter((t) => scope.includes(t));
-    const tabs = !scope.length
-      ? allowed
-      : !allowed.length
-        ? scope
-        : both.length
-          ? both
-          : ["dashboard"];
-    const snapshot = await buildStationSnapshotForGrant(
-      {
-        grantId: codeId,
-        stationId,
-        ownerId: String(code.owner_id ?? ""),
-        memberName: String(code.member_name ?? ""),
-        memberRole: String(code.member_role ?? ""),
-        readOnly: mode === "read",
-        accessMode: mode,
-        allowedTabs: tabs,
-        expiresAt: null,
-        source: "table",
-      },
-      url,
-      key,
-    );
-    return {
-      success: true,
-      snapshot,
-      pass: memberPass(codeId, stationId, key),
-    };
+    const snapshot = await buildStationSnapshotForGrant(who.grant, url, key);
+    return { success: true, snapshot, pass: who.pass };
   } catch (e) {
     console.error("[member-data] failed:", e);
     return err("The figures could not be loaded.", { code: 502 });
+  }
+}
+
+/**
+ * Somebody in Station Access asks for a change. It waits for the station; see
+ * `change-asks.ts`.
+ */
+export async function memberAsk(
+  body: Record<string, unknown>,
+): Promise<IntegrationResult> {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  if (!url || !key) return err("The service is not set up.", { code: 503 });
+  try {
+    const { resolveGrantForAccess } =
+      await import("./station-snapshot-for-grant.js");
+    const grant = body.pass
+      ? (await memberOf({ pass: body.pass }, url, key))?.grant
+      : body.code
+        ? (
+            await resolveGrantForAccess(
+              String(body.code),
+              url,
+              key,
+              String(body.grantId ?? ""),
+            )
+          ).grant
+        : null;
+    if (!grant)
+      return err("Sign in again.", { code: 401, reason: "signed_out" });
+    const { resolveAccessMode, resolveCapabilities } =
+      await import("../../../react-app/lib/access-mode.js");
+    const { resolveVisibleTabIds } =
+      await import("../../../react-app/lib/member-portal-tabs.js");
+    const caps = resolveCapabilities(
+      resolveAccessMode({ accessMode: grant.accessMode }),
+      { tabs: [], capabilities: (grant.scopeCapabilities || []) as never },
+    );
+    if (!caps.includes("suggest") && !caps.includes("edit"))
+      return err("You can look, but not ask for changes.", { code: 403 });
+    const { saveAsk } = await import("./change-asks.js");
+    const r = await saveAsk(
+      {
+        ownerId: grant.ownerId,
+        stationId: grant.stationId,
+        by: grant.grantId,
+        name: grant.memberName,
+        from: "access",
+        tabs: resolveVisibleTabIds({
+          accessMode: grant.accessMode,
+          memberRole: grant.memberRole,
+          allowedTabs: grant.allowedTabs,
+          scopeCapabilities: (grant.scopeCapabilities || []) as never,
+        }),
+      },
+      body.kind,
+      body.data,
+      url,
+      key,
+    );
+    return "error" in r
+      ? err(r.error, { code: r.code })
+      : { success: true, request: r.request };
+  } catch (e) {
+    console.error("[member-ask] failed:", e);
+    return err("It was not sent. Try again.", { code: 502 });
   }
 }
 
@@ -2236,6 +2304,8 @@ export async function dispatchIntegration(
       return companyGrantData(body);
     case "api-read":
       return apiRead(body);
+    case "member-ask":
+      return memberAsk(body);
     case "member-data":
       return memberData(body);
     case "open-copy-remove":

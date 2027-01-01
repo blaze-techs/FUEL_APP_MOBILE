@@ -170,7 +170,7 @@ async function resolve(token: string): Promise<Resolution | null> {
 
   for (const row of (data || []) as SiteRow[]) {
     const doc = decode(row.data) as SiteDoc | null;
-    if (!doc || doc.token !== token || doc.kind !== "customer") continue;
+    if (!doc || doc.token !== token || !doc.kind) continue;
     if (doc.expiresAt && Date.parse(doc.expiresAt) < Date.now()) return null;
 
     const marker = `${PREFIX}${token}__`;
@@ -437,7 +437,18 @@ async function paymentAction(
     return;
   }
 
-  const configured = (r.doc.paymentMethods || []).find(
+  const { livePartnerPage } = await import("./_lib/partner-page.js");
+  const live = await livePartnerPage(
+    r.doc as never,
+    r.ownerId,
+    r.stationId,
+    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "",
+    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+  );
+  // The station's number as it is now, not as it was when the link was made.
+  const configured = (
+    (live?.paymentMethods || []) as NonNullable<SiteDoc["paymentMethods"]>
+  ).find(
     (m) =>
       (m.kind === "paybill" || m.kind === "till") &&
       String(m.number || "").trim(),
@@ -629,6 +640,37 @@ export default async function handler(
       action === "complete-upload"
     ) {
       await filesAction(wrap, resolution, body);
+      return;
+    }
+    if (action === "ask") {
+      const { saveAsk } = await import("./_lib/change-asks.js");
+      const url =
+        process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+      const r = await saveAsk(
+        {
+          ownerId: resolution.ownerId,
+          stationId: resolution.stationId || "",
+          by: token,
+          name: String(resolution.doc.entityName || "Partner"),
+          from: "partner",
+          about: {
+            kind: String(resolution.doc.kind),
+            id: String(resolution.doc.entityId || ""),
+          },
+          tabs: ["partner"],
+        },
+        body.kind,
+        body.data,
+        url,
+        process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+      );
+      if ("error" in r) json(wrap, r.code, { success: false, reason: r.error });
+      else json(wrap, 200, { success: true, request: r.request });
+      return;
+    }
+    // Paying and papers are for the accounts of customers.
+    if (resolution.doc.kind !== "customer" && action === "stk-push") {
+      json(wrap, 400, { success: false, reason: "unsupported_action" });
       return;
     }
     if (action === "stk-push") {

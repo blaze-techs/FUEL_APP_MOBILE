@@ -303,6 +303,11 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         keywords: "invite access code password",
       },
       { id: "roles", label: "Roles and permissions" },
+      {
+        id: "requests",
+        label: "Asked changes",
+        keywords: "requests approve permission station access partner",
+      },
       { id: "activity", label: "What was done", keywords: "activity audit" },
     ],
   },

@@ -7,10 +7,10 @@
  */
 import {
   shiftFuelTotals,
+  shiftOrder,
   shiftPumpsByFuel,
-} from "@/react-app/lib/shift-totals";
-import { shiftOrder } from "@/react-app/lib/shift-close";
-import { recordDay } from "@/react-app/lib/record-fields";
+} from "./shift-totals.js";
+import { recordDay } from "./record-fields.js";
 
 const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;

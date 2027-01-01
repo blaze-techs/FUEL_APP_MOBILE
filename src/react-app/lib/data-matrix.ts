@@ -189,6 +189,17 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
       "it is asked about once: details, account and planned reminder.",
   },
   {
+    group: "Team",
+    domain: "Changes asked for from other pages",
+    keys: ["change_settings"],
+    writers: ["team/RequestsView.tsx"],
+    readers: ["team/RequestsView.tsx"],
+    viaModule: "change-requests.ts",
+    notes:
+      "One row change_request_<id> for each, written by the server " +
+      "(_lib/change-asks.ts). Nothing is changed before an approval.",
+  },
+  {
     group: "Settings",
     domain: "Names that are one",
     keys: ["name_links"],

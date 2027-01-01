@@ -55,6 +55,9 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 
 // All tab content lazy-loaded to reduce main bundle
+const ChangeRequests = lazy(
+  () => import("@/react-app/components/ChangeRequests"),
+);
 const CustomerPapers = lazy(
   () => import("@/react-app/components/CustomerPapers"),
 );
@@ -929,6 +932,7 @@ function HomeContent() {
         <PageInStep />
         <Suspense fallback={null}>
           <CustomerPapers />
+          <ChangeRequests />
           <NameCare />
           <NewCreditCustomer canAsk={canAccessTab("credit")} />
         </Suspense>

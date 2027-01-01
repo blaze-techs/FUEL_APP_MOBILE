@@ -2,8 +2,15 @@ import {
   resolveAccessMode,
   resolveCapabilities,
   type AccessCapability,
-} from "@/react-app/lib/access-mode";
-import type { StationAccessSession } from "@/react-app/lib/station-access-code-service";
+} from "./access-mode.js";
+
+/** What decides the tabs. The server has the same record without a session. */
+type TabRights = Parameters<typeof resolveAccessMode>[0] & {
+  memberRole: string;
+  allowedTabs?: string[];
+  scopeTabs?: string[];
+  scopeCapabilities?: AccessCapability[];
+};
 
 /** Tabs a role sees when the owner did not pin an explicit list. */
 const ROLE_DEFAULT_TABS: Record<string, string[]> = {
@@ -140,7 +147,7 @@ export const TAB_CAPABILITY_REQUIREMENT: Record<string, AccessCapability> = {
  *
  * Nothing here can add a tab the owner did not already allow.
  */
-export function resolveVisibleTabIds(session: StationAccessSession): string[] {
+export function resolveVisibleTabIds(session: TabRights): string[] {
   const mode = resolveAccessMode(session);
   const capabilities = resolveCapabilities(mode, {
     tabs: session.scopeTabs ?? [],
@@ -173,4 +180,18 @@ export function resolveVisibleTabIds(session: StationAccessSession): string[] {
   // Always include dashboard even if a weird config omits it.
   set.add("dashboard");
   return ALL_TAB_IDS.filter((id) => set.has(id));
+}
+
+/**
+ * The sections somebody may see. No tabs named means the usual ones of the
+ * role, so "nothing in common" must not end up as an empty list.
+ */
+export function tabsOf(allowed: unknown, scope: unknown): string[] {
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  const a = list(allowed);
+  const b = list(scope);
+  if (!b.length) return a;
+  if (!a.length) return b;
+  const both = a.filter((t) => b.includes(t));
+  return both.length ? both : ["dashboard"];
 }

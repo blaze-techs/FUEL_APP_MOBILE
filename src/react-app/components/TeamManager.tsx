@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import TeamsView from "@/react-app/components/TeamsView";
+import RequestsView from "@/react-app/components/team/RequestsView";
 import AccessView from "@/react-app/components/team/AccessView";
 import LeaveView from "@/react-app/components/team/LeaveView";
 import PeopleView from "@/react-app/components/team/PeopleView";
@@ -42,6 +43,7 @@ type View =
   | "teams"
   | "access"
   | "roles"
+  | "requests"
   | "activity";
 const GROUPS = [
   {
@@ -81,6 +83,7 @@ const GROUPS = [
     parts: [
       { id: "access", label: "Who can sign in" },
       { id: "roles", label: "Roles and permissions" },
+      { id: "requests", label: "Asked changes" },
       { id: "activity", label: "What was done" },
     ],
   },
@@ -215,6 +218,7 @@ export default function TeamManager() {
         <AccessView book={book} roles={roles} roleLabel={roleLabel} />
       )}
       {view === "roles" && <RolesView roleLabel={roleLabel} />}
+      {view === "requests" && <RequestsView />}
       {view === "activity" && (
         <Suspense fallback={null}>
           <AuditTrail stationId={currentStation?.id || ""} />

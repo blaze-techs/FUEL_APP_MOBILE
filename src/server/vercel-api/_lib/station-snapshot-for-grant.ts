@@ -37,86 +37,29 @@ import {
   getCountryByCurrency,
   normalizeCurrencyCode,
 } from "../../../react-app/lib/world-country-utils.js";
-
-/**
- * Role-default tab sets. MUST stay identical to
- * `MemberPortal.ROLE_DEFAULT_TABS` — the member UI filters tabs by those, and
- * this decides which sections the payload actually carries. A drift between
- * the two would either hide data the member should see or ship data the owner
- * never granted.
- */
-const ROLE_DEFAULT_TABS: Record<string, string[]> = {
-  manager: [
-    "dashboard",
-    "sales",
-    "pos",
-    "inventory",
-    "livetransaction",
-    "offloading",
-    "delivery",
-    "invoice",
-    "credit",
-    "mpesa",
-    "payroll",
-    "shifts",
-    "customers",
-    "fuelsalesreport",
-    "reports",
-    "analytics",
-    "communication",
-    "news",
-    "data",
-    "fueltypes",
-    "team",
-    "suppliers",
-    "maintenance",
-    "expenses",
-  ],
-  staff: [
-    "dashboard",
-    "sales",
-    "pos",
-    "inventory",
-    "livetransaction",
-    "offloading",
-    "delivery",
-    "mpesa",
-    "shifts",
-    "customers",
-    "communication",
-    "news",
-    "credit",
-  ],
-  auditor: [
-    "dashboard",
-    "sales",
-    "inventory",
-    "mpesa",
-    "payroll",
-    "shifts",
-    "fuelsalesreport",
-    "reports",
-    "analytics",
-    "audit",
-    "customers",
-    "credit",
-    "communication",
-    "news",
-    "expenses",
-    "delivery",
-    "fueltypes",
-  ],
-};
-
-function normalizeRole(role: string): string {
-  const r = (role || "").toLowerCase();
-  if (r.includes("manager")) return "manager";
-  if (r.includes("staff") || r.includes("cashier") || r.includes("attendant"))
-    return "staff";
-  if (r.includes("audit")) return "auditor";
-  if (r.includes("owner")) return "manager";
-  return "staff";
-}
+import {
+  resolveVisibleTabIds,
+  tabsOf,
+} from "../../../react-app/lib/member-portal-tabs.js";
+import {
+  dayIn,
+  debtRows,
+  owedBy,
+  ownShifts,
+  permitRows,
+  planRows,
+  pumpRows,
+  salesFigures,
+  shiftRows,
+  tankRows,
+} from "../../../react-app/lib/branch-figures.js";
+import {
+  EPRA_TOWNS,
+  epraTownFromText,
+  findEpraTown,
+} from "../../../react-app/config/epra-prices.js";
+import { currentEpraTable, townPrice } from "./epra-live.js";
+import { waitMinutes } from "../../../react-app/lib/change-kinds.js";
 
 export interface GrantIdentity {
   grantId: string;
@@ -127,6 +70,7 @@ export interface GrantIdentity {
   readOnly: boolean;
   accessMode: string;
   allowedTabs: string[];
+  scopeCapabilities?: string[];
   expiresAt: string | null;
   /** How the grant was resolved — surfaced only for diagnostics. */
   source: "table" | "mirror";
@@ -207,6 +151,10 @@ interface GrantRowLike {
   accessMode?: unknown;
   allowed_tabs?: unknown;
   allowedTabs?: unknown;
+  scope_tabs?: unknown;
+  scopeTabs?: unknown;
+  scope_capabilities?: unknown;
+  scopeCapabilities?: unknown;
 }
 
 /** Numeric ms epoch from an ISO string OR a numeric ms value. */
@@ -227,6 +175,12 @@ export async function resolveGrantForAccess(
   code: string,
   supabaseUrl: string,
   serviceKey: string,
+  /**
+   * Only somebody who redeemed the link was told its id. The number of uses is
+   * how many may sign in with it: signing in used the last one up, and the
+   * person was then refused the figures.
+   */
+  redeemedId = "",
 ): Promise<GrantResolveResult> {
   const clean = String(code || "").trim();
   if (!clean) return { grant: null, reason: "invalid" };
@@ -241,7 +195,12 @@ export async function resolveGrantForAccess(
       return { grant: null, reason: "expired" as const };
     const maxUses = row.max_uses == null ? null : Number(row.max_uses);
     const uses = Number(row.uses ?? 0);
-    if (maxUses != null && Number.isFinite(maxUses) && uses >= maxUses)
+    if (
+      maxUses != null &&
+      Number.isFinite(maxUses) &&
+      uses >= maxUses &&
+      (!redeemedId || redeemedId !== String(row.id ?? ""))
+    )
       return { grant: null, reason: "used_up" as const };
 
     // Canonical-first: a `full`/`edit` grant can never be demoted to read-only
@@ -261,11 +220,16 @@ export async function resolveGrantForAccess(
         memberRole: String(row.member_role ?? row.memberRole ?? "Staff"),
         readOnly: modeToReadOnly(accessMode),
         accessMode,
-        allowedTabs: Array.isArray(row.allowed_tabs)
-          ? (row.allowed_tabs as string[])
-          : Array.isArray(row.allowedTabs)
-            ? (row.allowedTabs as string[])
-            : [],
+        allowedTabs: tabsOf(
+          row.allowed_tabs ?? row.allowedTabs,
+          row.scope_tabs ?? row.scopeTabs,
+        ),
+        scopeCapabilities: (Array.isArray(row.scope_capabilities)
+          ? row.scope_capabilities
+          : Array.isArray(row.scopeCapabilities)
+            ? row.scopeCapabilities
+            : []
+        ).map(String),
         expiresAt: expiresMs != null ? new Date(expiresMs).toISOString() : null,
         source,
       } as GrantIdentity,
@@ -316,7 +280,7 @@ export async function resolveGrantForAccess(
 }
 
 /** All station-scoped app_kv rows, keyed by their logical (unscoped) name. */
-async function readStationRows(
+export async function readStationRows(
   ownerId: string,
   stationId: string,
   supabaseUrl: string,
@@ -327,7 +291,7 @@ async function readStationRows(
   url.searchParams.set("select", "id,data");
   url.searchParams.set("owner_id", `eq.${ownerId}`);
   url.searchParams.set("station_id", `eq.${stationId}`);
-  url.searchParams.set("limit", "500");
+  url.searchParams.set("limit", "1000");
   const resp = await fetch(url, {
     headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
   });
@@ -360,14 +324,17 @@ async function readStationRows(
  * A failure to read the record is deliberately non-fatal: the caller falls
  * back to the blob, so a transient REST error cannot take the endpoint down.
  */
-async function readStationRecord(
+export async function readStationRecord(
   stationId: string,
   supabaseUrl: string,
   serviceKey: string,
 ): Promise<Record<string, unknown>> {
   try {
     const url = new URL("/rest/v1/stations", supabaseUrl);
-    url.searchParams.set("select", "name,code,country,currency,location");
+    url.searchParams.set(
+      "select",
+      "name,code,country,currency,location,phone,email,timezone",
+    );
     url.searchParams.set("id", `eq.${stationId}`);
     url.searchParams.set("limit", "1");
     const resp = await fetch(url, {
@@ -525,10 +492,11 @@ export async function buildStationSnapshotForGrant(
       const price = isPlausibleForMarket(raw, stationCountry, label) ? raw : 0;
       return { label, price, code: str(f.code) };
     });
-  const pumps = fuelConfig
+  const counted = fuelConfig
     .filter((f) => f.active !== false)
     .map((f) => ({ fuel: str(f.localName, f.name), count: num(f.pumpCount) }))
-    .filter((p) => p.fuel);
+    .filter((p) => p.fuel && p.count > 0);
+  const pumps = counted.length ? counted : pumpRows(compact);
 
   // ── Sales: canonical POS ledger (same source the owner's KPIs read) ────
   const posTxns = asArray(rows.get("pos_transactions"));
@@ -554,15 +522,44 @@ export async function buildStationSnapshotForGrant(
         payment: str(t.paymentMethod, t.payment),
       };
     });
+  // The shifts hold every sale; the till is a part of them. Reading only the
+  // till showed 0 to everybody who keeps the sales in Sales Tracking.
+  const timezone = str(station.timezone) || "Africa/Nairobi";
+  const today = dayIn(timezone);
+  const figures = salesFigures(compact.salesHistory, today);
   const salesKpis = {
-    totalRevenue: posTxns.reduce((s, t) => s + num(t.total), 0),
-    totalFuelSold: posTxns.reduce(
-      (s, t) =>
-        s + asArray(t.items).reduce((a, i) => a + num(i.litres, i.quantity), 0),
-      0,
-    ),
+    totalRevenue: figures.lastShift
+      ? figures.month
+      : posTxns.reduce((s, t) => s + num(t.total), 0),
+    totalFuelSold: figures.lastShift
+      ? figures.litresMonth
+      : posTxns.reduce(
+          (s, t) =>
+            s +
+            asArray(t.items).reduce((a, i) => a + num(i.litres, i.quantity), 0),
+          0,
+        ),
     transactionCount: posTxns.length,
   };
+  const town =
+    stationCountry === "KE"
+      ? findEpraTown(str(rows.get("pricing_town")), EPRA_TOWNS)?.town ||
+        epraTownFromText(str(station.location))?.town ||
+        epraTownFromText(str(compactCompany.physicalAddress))?.town ||
+        ""
+      : "";
+  const table = town ? await currentEpraTable().catch(() => null) : null;
+  const epraRow = table && town ? townPrice(table, town) : undefined;
+  const epra =
+    table && epraRow
+      ? {
+          town: epraRow.town,
+          validTo: table.to,
+          petrol: epraRow.petrol,
+          diesel: epraRow.diesel,
+          kerosene: epraRow.kerosene,
+        }
+      : null;
 
   // ── Invoices / customers (compact blob — the authoritative store) ──────
   const invoicesObj = (compact.invoices || {}) as Record<string, unknown>;
@@ -589,7 +586,11 @@ export async function buildStationSnapshotForGrant(
       };
     });
 
-  const clientsObj = (compact.clients || {}) as Record<string, unknown>;
+  // People with a phone or an email: loyalty members and credit customers.
+  const clientsObj = [
+    ...asArray(rows.get("loyalty_customers")),
+    ...asArray(rows.get("credit_accounts")),
+  ] as unknown as Record<string, unknown>;
   const customers = Object.values(clientsObj)
     .filter((v): v is Record<string, unknown> => !!v && typeof v === "object")
     .slice(0, 100)
@@ -601,21 +602,17 @@ export async function buildStationSnapshotForGrant(
     .filter((c) => c.name);
 
   // ── Credit, expenses, payments, suppliers, staff, maintenance ──────────
-  const creditAccounts = asArray(rows.get("credit_accounts"))
-    .slice(0, 100)
-    .map((a) => ({
-      name: str(a.customerName, a.name),
-      balance: num(a.balanceUsed, a.balance, a.outstandingBalance),
-      limit: num(a.creditLimit, a.limit),
-      status: str(a.status) || "active",
-    }))
-    .filter((a) => a.name);
+  const creditAccounts = debtRows(rows.get("credit_accounts"), compact)
+    .filter((a) => a.name)
+    .slice(0, 200);
+  const owed = owedBy(rows.get("credit_accounts"), compact);
 
   const expenses = asArray(rows.get("expenses_data"))
     .slice(-50)
     .reverse()
     .map((e) => ({
       category: str(e.category, e.type) || "Other",
+      description: str(e.description, e.vendor),
       amount: num(e.amount, e.cost),
       date: str(e.date, e.createdAt),
     }));
@@ -665,17 +662,17 @@ export async function buildStationSnapshotForGrant(
     name: str(e.fullName, e.full_name, e.name, e.employeeName),
     role: str(e.role, e.position),
     phone: str(e.phone),
-    active: e.active !== false,
+    active: e.active !== false && str(e.status) !== "inactive",
   }));
 
   const maintenance = asArray(rows.get("maintenance_records"))
     .slice(0, 50)
     .map((m) => ({
       title: str(m.title, m.description, m.equipment) || "Maintenance",
-      equipment: str(m.equipment, m.category),
+      equipment: str(m.equipmentName, m.equipment, m.category),
       cost: num(m.cost, m.amount),
       status: str(m.status) || "open",
-      date: str(m.date, m.createdAt),
+      date: str(m.scheduledDate, m.date, m.createdAt),
     }));
 
   const contacts = asArray(rows.get("comm_contacts"))
@@ -729,22 +726,31 @@ export async function buildStationSnapshotForGrant(
     .map((o) => ({
       truck: str(o.truckNumber, o.truck, o.vehicle),
       fuel: str(o.fuelType),
-      litres: num(o.litres, o.quantity, o.volume),
+      litres: num(o.litres, o.actualLiters, o.quantity, o.volume),
       date: str(o.date, o.offloadDate),
     }));
 
   const payable = purchases
     .filter((p) => p.type === "purchase-order")
     .reduce((s, p) => s + num(p.amount), 0);
-  const balanceDue = num(
-    (compact.deliveryData as Record<string, unknown> | undefined)?.totals &&
-      (
-        (compact.deliveryData as Record<string, unknown>).totals as Record<
-          string,
-          unknown
-        >
-      ).balanceDue,
-  );
+  const balanceDue = owed;
+  const tankLevels = tankRows(
+    compact.salesHistory,
+    rows.get("tank_monitor_readings"),
+  ).map((t) => ({
+    fuel: t.fuel,
+    opening: 0,
+    closing: t.litres,
+    date: t.date,
+    water: t.water,
+  }));
+  /** What this person asked for, and what became of it. */
+  const requests = [...rows.entries()]
+    .filter(([k]) => k.startsWith("change_request_"))
+    .map(([, v]) => v as Record<string, unknown>)
+    .filter((r) => r && r.by === grant.grantId)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, 20);
 
   const full: Record<string, unknown> = {
     stationId,
@@ -762,7 +768,21 @@ export async function buildStationSnapshotForGrant(
     updatedAt: Date.now(),
     fuelPrices,
     pumps,
-    tankLevels: [],
+    tankLevels,
+    sales: figures,
+    savedShifts: shiftRows(compact.salesHistory),
+    plan: planRows(rows.get("shift_data"), today),
+    permits: permitRows(rows.get("compliance_documents")),
+    mine: ownShifts(rows.get("shift_data"), grant.memberName),
+    requests,
+    epra,
+    today,
+    stationPhone: str(station.phone, compactCompany.contacts),
+    stationEmail: str(station.email, compactCompany.email),
+    logo: /^(https:|data:image)/.test(str(compactCompany.logo))
+      ? str(compactCompany.logo).slice(0, 400_000)
+      : "",
+    waitMinutes: waitMinutes(rows.get("change_settings")),
     recentSales,
     salesKpis,
     creditAccounts,
@@ -807,12 +827,13 @@ export async function buildStationSnapshotForGrant(
   // not carry data for sections the owner did not grant. Otherwise a member
   // could read the response directly and see everything. Mirror the client's
   // role-default tab sets here so both sides agree.
-  const hasGrantedTabs = grant.allowedTabs.length > 0;
   const effective = new Set<string>(
-    hasGrantedTabs
-      ? [...grant.allowedTabs, "dashboard"]
-      : ROLE_DEFAULT_TABS[normalizeRole(grant.memberRole)] ||
-          ROLE_DEFAULT_TABS.staff,
+    resolveVisibleTabIds({
+      accessMode: grant.accessMode,
+      memberRole: grant.memberRole,
+      allowedTabs: grant.allowedTabs,
+      scopeCapabilities: (grant.scopeCapabilities || []) as never,
+    }),
   );
 
   const gate = <T>(tabIds: string[], value: T): T | [] =>
@@ -822,6 +843,23 @@ export async function buildStationSnapshotForGrant(
     ...full,
     fuelPrices: gate(["dashboard", "price-finder", "fueltypes"], fuelPrices),
     pumps: gate(["dashboard", "pos", "pumpmapping"], pumps),
+    tankLevels: gate(["inventory"], tankLevels),
+    sales: [
+      "sales",
+      "dashboard",
+      "reports",
+      "analytics",
+      "fuelsalesreport",
+    ].some((t) => effective.has(t))
+      ? figures
+      : null,
+    savedShifts: gate(
+      ["sales", "reports", "fuelsalesreport", "analytics"],
+      full.savedShifts as unknown[],
+    ),
+    plan: gate(["shifts", "team"], full.plan as unknown[]),
+    permits: gate(["regional", "reports"], full.permits as unknown[]),
+    allowedTabs: [...effective],
     recentSales: gate(
       ["sales", "pos", "reports", "fuelsalesreport", "analytics"],
       recentSales,
@@ -853,13 +891,11 @@ export async function buildStationSnapshotForGrant(
     // Aggregates are derived from gated sections — gate each one by the same
     // section so a member cannot read a total for a section they can't see.
     reportKpis: {
-      totalDebt: effective.has("delivery") ? balanceDue : 0,
+      totalDebt: effective.has("credit") ? balanceDue : 0,
       totalExpenses: effective.has("expenses")
         ? expenses.reduce((s, e) => s + num(e.amount), 0)
         : 0,
-      totalCreditOutstanding: effective.has("credit")
-        ? creditAccounts.reduce((s, c) => s + num(c.balance), 0)
-        : 0,
+      totalCreditOutstanding: effective.has("credit") ? owed : 0,
       totalPayables: effective.has("suppliers") ? payable : 0,
       totalDeliveries: effective.has("delivery") ? deliveries.length : 0,
       totalOffloading: effective.has("delivery") ? offloading.length : 0,

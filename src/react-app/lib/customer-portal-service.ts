@@ -27,6 +27,11 @@
  * customer's rows, internal notes, or operator-only fields — asserted in tests.
  */
 
+import {
+  buildPaymentMethods,
+  type PortalPaymentMethod,
+} from "@/react-app/lib/pay-ways";
+export { buildPaymentMethods, type PortalPaymentMethod };
 import cloudStorageService from "./cloud-storage-service";
 import { grantApiBase } from "./company-grant-service";
 import { getMpesaConfig, getKopokopoConfig } from "./mpesa-integration-service";
@@ -117,18 +122,6 @@ export interface PortalInvoice {
   /** In words: Paid, Part paid, Unpaid or Overdue. */
   state?: string;
   due?: string;
-}
-
-/**
- * A payment channel the customer can actually use — Paybill/Till number or
- * bank details. Only ever what the station configured; a wrong paybill number
- * sends the customer's money to a stranger, so nothing is ever inferred.
- */
-export interface PortalPaymentMethod {
-  kind: "paybill" | "till" | "bank";
-  label: string;
-  number: string;
-  accountRef?: string;
 }
 
 /**
@@ -559,66 +552,6 @@ export function buildCustomerPortalDoc(
     records: input.records || [],
     expiresAt: input.expiresAt,
   };
-}
-
-/**
- * Build the payment channels worth showing, from the station's own
- * integration config.
- *
- * Only an ENABLED integration with a non-empty shortcode/till qualifies: a
- * disabled or half-configured gateway must not appear as a way to pay, or the
- * customer sends money into a void. Kenya-station data, so it is offered only
- * when the config exists at all — a US station has none and simply gets no
- * payment section.
- */
-export function buildPaymentMethods(input: {
-  mpesa?: {
-    enabled?: boolean;
-    shortcode?: string;
-    type?: string;
-    accountReference?: string;
-  } | null;
-  kopokopo?: { enabled?: boolean; tillNumber?: string } | null;
-  /** The bank account in Settings, Business. */
-  bank?: {
-    bankName?: string;
-    branchName?: string;
-    accountHolder?: string;
-    accountNumber?: string;
-  } | null;
-}): PortalPaymentMethod[] {
-  const out: PortalPaymentMethod[] = [];
-  const mpesa = input.mpesa;
-  if (mpesa?.enabled && String(mpesa.shortcode || "").trim()) {
-    out.push({
-      kind: mpesa.type === "buy_goods" ? "till" : "paybill",
-      label: mpesa.type === "buy_goods" ? "M-PESA Buy Goods" : "M-PESA Paybill",
-      number: String(mpesa.shortcode).trim(),
-      accountRef: mpesa.accountReference
-        ? String(mpesa.accountReference).trim()
-        : undefined,
-    });
-  }
-  const kopo = input.kopokopo;
-  if (kopo?.enabled && String(kopo.tillNumber || "").trim()) {
-    out.push({
-      kind: "till",
-      label: "M-PESA Till (Kopo Kopo)",
-      number: String(kopo.tillNumber).trim(),
-    });
-  }
-  const bank = input.bank;
-  if (bank?.bankName?.trim() && bank.accountNumber?.trim())
-    out.push({
-      kind: "bank",
-      label: [bank.bankName, bank.branchName]
-        .map((x) => x?.trim())
-        .filter(Boolean)
-        .join(", "),
-      number: bank.accountNumber.trim(),
-      accountRef: bank.accountHolder?.trim() || undefined,
-    });
-  return out;
 }
 
 // ── lifecycle ─────────────────────────────────────────────────────────────

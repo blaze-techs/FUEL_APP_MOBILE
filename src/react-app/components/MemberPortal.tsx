@@ -1,1374 +1,1082 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+/**
+ * Station Access: the station for somebody without an account of their own.
+ *
+ * Every figure comes from the station's records on the server, each time it is
+ * looked at, and only the sections that the owner opened are sent at all. What
+ * somebody wants changed is asked for and waits for the station.
+ */
 import {
-  Fuel,
-  LogOut,
-  Shield,
-  Eye,
-  EyeOff,
-  RefreshCw,
-  QrCode,
+  BadgeCheck,
+  BarChart3,
+  Boxes,
+  CalendarDays,
   Clock,
-  LayoutDashboard,
-  TrendingUp,
-  ShoppingBag,
   CreditCard,
+  Droplets,
+  FileText,
+  Fuel,
+  Gauge,
+  Home,
+  LogOut,
+  MessageSquarePlus,
+  Phone,
+  Printer,
   Receipt,
+  RefreshCw,
+  ShoppingCart,
+  Smartphone,
   Truck,
   Users,
-  Gauge,
-  DollarSign,
-  Search,
-  FileDown,
-  Printer,
-  Package,
-  Fuel as FuelIcon,
-  MessageCircle,
-  FlaskConical,
-  Calendar,
   Wallet,
-  LineChart,
-  Database,
-  MoreHorizontal,
-  X,
-  Activity,
-  FileBarChart,
-  Newspaper,
   Wrench,
-  AlertCircle,
-  Edit3,
-  Zap,
 } from "lucide-react";
-import type { StationAccessSession } from "@/react-app/lib/station-access-code-service";
-import { applyMemberEdit } from "@/react-app/lib/station-access-code-service";
-import type { StationSnapshot } from "@/react-app/lib/station-snapshot-service";
-import { getCurrencySymbol } from "@/react-app/lib/currency";
-import { isWindowVisible } from "@/react-app/lib/visibility";
-import { printElement } from "@/react-app/lib/unified-print";
 import {
-  ACCESS_CAPABILITY_LABELS,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ElementType,
+  type ReactNode,
+} from "react";
+import { AskChange } from "@/react-app/components/access/AskChange";
+import {
+  DataTable,
+  type Column,
+} from "@/react-app/components/access/DataTable";
+import { Empty, Stat } from "@/react-app/components/ui/Bits";
+import { SectionNav } from "@/react-app/components/ui/SectionNav";
+import { getFuelLabel, normalizeFuelType } from "@/react-app/config/pricing";
+import {
   accessModeLabel,
   resolveAccessMode,
   resolveCapabilities,
-  type AccessCapability,
-  type AccessMode,
 } from "@/react-app/lib/access-mode";
+import { kindsFor } from "@/react-app/lib/change-kinds";
+import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { resolveVisibleTabIds } from "@/react-app/lib/member-portal-tabs";
+import type { StationAccessSession } from "@/react-app/lib/station-access-code-service";
+import {
+  askChange,
+  type StationSnapshot,
+} from "@/react-app/lib/station-snapshot-service";
+import { whatsappLink } from "@/react-app/lib/mini-site-service";
+import { printElement } from "@/react-app/lib/unified-print";
 
-/** Member access-mode copy used across the portal. Resolved through the
- *  canonical resolver so the portal can never disagree with the QR card. */
-function memberModeOf(session: StationAccessSession): AccessMode {
-  return resolveAccessMode(session);
+const box =
+  "rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
+const day = (v?: string) =>
+  v && !Number.isNaN(Date.parse(v))
+    ? new Date(v.length === 10 ? `${v}T12:00:00` : v).toLocaleDateString(
+        "en-GB",
+        { day: "numeric", month: "short", year: "numeric" },
+      )
+    : v || "";
+const time = (v?: string) =>
+  v && v.length > 10 && !Number.isNaN(Date.parse(v))
+    ? new Date(v).toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+const litres = (n: number) =>
+  `${n.toLocaleString("en", { maximumFractionDigits: 1 })} L`;
+const SHIFT_WORDS: Record<string, string> = {
+  scheduled: "Planned",
+  active: "At work",
+  completed: "Worked",
+  absent: "Absent",
+  cancelled: "Cancelled",
+};
+
+/** Sold on each day, as bars that say their figure. */
+function DayBars({
+  days,
+  money,
+}: {
+  days: Array<{ day: string; amount: number }>;
+  money: (n: number) => string;
+}) {
+  const top = Math.max(1, ...days.map((d) => d.amount));
+  const [at, setAt] = useState(days.length - 1);
+  const d = days[at];
+  return (
+    <figure>
+      <figcaption className="mb-2 text-sm text-gray-700 dark:text-gray-200">
+        {d && (
+          <>
+            {day(d.day)}: <b>{money(d.amount)}</b>
+          </>
+        )}
+      </figcaption>
+      <div className="flex h-28 items-end gap-1">
+        {days.map((x, i) => (
+          <button
+            key={x.day}
+            type="button"
+            aria-label={`${day(x.day)}: ${money(x.amount)}`}
+            onMouseEnter={() => setAt(i)}
+            onFocus={() => setAt(i)}
+            onClick={() => setAt(i)}
+            className="flex h-full min-w-0 flex-1 items-end"
+          >
+            <span
+              className={`w-full rounded-t ${i === at ? "bg-amber-500" : "bg-emerald-700 dark:bg-emerald-600"}`}
+              style={{ height: `${Math.max(2, (x.amount / top) * 100)}%` }}
+            />
+          </button>
+        ))}
+      </div>
+    </figure>
+  );
 }
 
-/** ────────────────────────────────────────────────────────────────────────
- * MemberPortal — the FULL-APP, read-only experience for team members who
- * were granted access via a Team Manager invite, an Access Code, a Company
- * QR grant, or a shared station link.
- *
- * These members have NO Supabase session (RLS would block app_kv), so the
- * portal renders the station OWNER's curated public snapshot through the
- * SAME navigation surface the owner uses: header with brand + identity +
- * quick search, a desktop tab bar and mobile bottom nav listing the whole
- * site, and read-only views per tab — restricted to the tabs the owner
- * approved for this member's role.
- *
- * Security model:
- *  - EVERY view is fed from `snapshot` (owner-published, PII-light) — never
- *    a live RLS query.
- *  - Tab access = `session.allowedTabs` when the owner restricted a code,
- *    otherwise the member's ROLE defaults (PermissionContext table shape).
- *  - QR-grant sessions carry a server-enforced expiry; the portal enforces
- *    it client-side too (countdown + auto-logout).
- *  - Read-only everywhere: no forms mutate anything, there is no session to
- *    leak, and printing/export only emits what the member can already see.
- * ──────────────────────────────────────────────────────────────────────── */
-
-// ── Full-site tab registry (id → label/icon) ──────────────────────────────
-// Every tab the main app exposes. The member sees all of them; each renders
-// a read-only view backed by the snapshot (or a "not shared" empty state).
-export interface PortalTab {
+interface View {
   id: string;
+  /** Any of these sections opens it. */
+  tabs: string[];
   label: string;
-  icon: React.ComponentType<{ size?: number; className?: string }>;
-}
-
-const ALL_TABS: PortalTab[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "sales", label: "Sales", icon: TrendingUp },
-  { id: "pos", label: "Point of Sale", icon: ShoppingBag },
-  { id: "inventory", label: "Inventory", icon: Package },
-  { id: "delivery", label: "Deliveries", icon: Truck },
-  { id: "offloading", label: "Offloading", icon: Fuel },
-  { id: "invoice", label: "Invoices", icon: Receipt },
-  { id: "credit", label: "Credit", icon: CreditCard },
-  { id: "customers", label: "Customers", icon: Users },
-  { id: "mpesa", label: "M-PESA", icon: Wallet },
-  { id: "livetransaction", label: "Live Transaction", icon: Activity },
-  { id: "payroll", label: "Payroll", icon: Users },
-  { id: "suppliers", label: "Suppliers", icon: Truck },
-  { id: "expenses", label: "Expenses", icon: DollarSign },
-  { id: "fueltypes", label: "Fuel Types", icon: FuelIcon },
-  { id: "quality", label: "Fuel Quality", icon: FlaskConical },
-  { id: "team", label: "Team", icon: Users },
-  { id: "shifts", label: "Shifts", icon: Calendar },
-  { id: "maintenance", label: "Maintenance", icon: Wrench },
-  { id: "communication", label: "Communication", icon: MessageCircle },
-  { id: "reports", label: "Reports", icon: FileBarChart },
-  { id: "analytics", label: "Analytics", icon: LineChart },
-  { id: "fuelsalesreport", label: "Fuel Report", icon: TrendingUp },
-  { id: "data", label: "Data", icon: Database },
-  { id: "news", label: "News", icon: Newspaper },
-  { id: "settings", label: "Settings", icon: Gauge },
-  { id: "audit", label: "Audit Trail", icon: Activity },
-  { id: "automation", label: "Automation", icon: Zap },
-  { id: "documents", label: "Documents", icon: FileBarChart },
-  { id: "integration", label: "Integration", icon: MessageCircle },
-  { id: "regional", label: "Compliance", icon: Shield },
-  { id: "terminal", label: "Terminal", icon: Activity },
-];
-
-/**
- * Portal view of the member's effective tabs: the shared resolver decides
- * WHICH ids apply, and this file supplies their labels/icons.
- */
-function resolveVisibleTabs(session: StationAccessSession): PortalTab[] {
-  const ids = new Set(resolveVisibleTabIds(session));
-  return ALL_TABS.filter((t) => ids.has(t.id));
-}
-
-interface MemberPortalProps {
-  session: StationAccessSession;
-  snapshot: StationSnapshot | null;
-  snapshotLoading: boolean;
-  /** Where the displayed data came from — "live" is the authoritative
-   *  station rows (same as the owner's app); "snapshot" is the owner's
-   *  published copy, used only when the backend is unreachable. */
-  dataSource?: "live" | "snapshot" | "none";
-  /** Set when the shared credential itself was refused (revoked / expired /
-   *  used up). The portal then shows the reason instead of an offline copy. */
-  deniedReason?: string;
-  onRefresh: () => void;
-  onLogout: () => void;
+  icon: ElementType;
+  body: ReactNode;
 }
 
 export default function MemberPortal({
   session,
-  snapshot,
+  snapshot: s,
   snapshotLoading,
   dataSource = "none",
   deniedReason = "",
   onRefresh,
   onLogout,
-}: MemberPortalProps) {
-  const [activeTab, setActiveTab] = useState("dashboard");
-  const [showMore, setShowMore] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
-  // Member contribution (edit/full modes): suggest a change for the owner.
-  const [suggestOpen, setSuggestOpen] = useState(false);
-  const [suggestText, setSuggestText] = useState("");
-  const [suggestBusy, setSuggestBusy] = useState(false);
-  const [suggestDone, setSuggestDone] = useState(false);
-  const accessMode = memberModeOf(session);
-  // The level + scope decide what this member may DO. `isReadOnly` stays as
-  // the coarse check the rest of the portal already understands, but every
-  // gated action now asks for a specific capability, so "Normal" and
-  // "Edit only" no longer behave identically.
-  const capabilities = useMemo(
-    () =>
-      resolveCapabilities(accessMode, {
-        tabs: session.scopeTabs ?? [],
-        capabilities: session.scopeCapabilities ?? [],
-      }),
-    [accessMode, session.scopeTabs, session.scopeCapabilities],
+}: {
+  session: StationAccessSession;
+  snapshot: StationSnapshot | null;
+  snapshotLoading: boolean;
+  /** "live" is the station's own records; "snapshot" is what was last read. */
+  dataSource?: "live" | "snapshot" | "none";
+  /** Set when the link or sign-in was refused. */
+  deniedReason?: string;
+  onRefresh: () => void;
+  onLogout: () => void;
+}) {
+  const [at, setAt] = useState("home");
+  const page = useRef<HTMLElement>(null);
+  const mode = resolveAccessMode(session);
+  const caps = resolveCapabilities(mode, {
+    tabs: session.scopeTabs ?? [],
+    capabilities: session.scopeCapabilities ?? [],
+  });
+  const tabs = useMemo(
+    () => s?.allowedTabs || resolveVisibleTabIds(session),
+    [s?.allowedTabs, session],
   );
-  const can = (capability: AccessCapability) =>
-    capabilities.includes(capability);
-  const canExport = can("export");
-  const canContribute = can("suggest");
+  const mayAsk = caps.includes("suggest") || caps.includes("edit");
+  const mayExport = caps.includes("export");
 
-  const submitSuggestion = async () => {
-    if (!suggestText.trim() || !session.stationOwnerId || !session.stationId)
-      return;
-    setSuggestBusy(true);
-    const res = await applyMemberEdit({
-      ownerId: session.stationOwnerId,
-      stationId: session.stationId,
-      accessCodeId: session.accessCodeId,
-      tab: activeTab,
-      payload: {
-        note: suggestText.trim(),
-        section: activeTab,
-        member: session.memberName,
-      },
-    });
-    setSuggestBusy(false);
-    if (res.ok) {
-      setSuggestDone(true);
-      setSuggestText("");
-      setTimeout(() => {
-        setSuggestDone(false);
-        setSuggestOpen(false);
-      }, 1800);
-    } else {
-      setSuggestDone(false);
-      setSuggestText(`Not saved: ${res.error || "try again later."}`);
-    }
-  };
-
-  const visibleTabs = useMemo(() => resolveVisibleTabs(session), [session]);
-
-  // QR-grant expiry: client-side countdown + auto-logout (server enforces
-  // too via the redeem RPC).
-  const [now, setNow] = useState(Date.now());
+  // The server refuses a link that ran out; the clock only says it in time.
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!session.grantExpiresAt) return;
-    // 1s ticker — pause while hidden to save mobile CPU/battery; the
-    // Server-side expiry + the auto-logout still fire on return (now is
-    // recomputed immediately on the first visible tick).
-    const t = setInterval(() => {
-      if (isWindowVisible()) setNow(Date.now());
-    }, 1000);
+    const t = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(t);
-  }, [session.grantExpiresAt]);
-  const expired =
-    session.grantExpiresAt != null && now >= (session.grantExpiresAt as number);
-  useEffect(() => {
-    if (expired) onLogout();
-  }, [expired, onLogout]);
-
-  // Ctrl/Cmd+K opens the member quick-search.
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSearchOpen((o) => !o);
-      }
-    };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
   }, []);
-
-  const searchHits = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return visibleTabs.slice(0, 8);
-    return visibleTabs.filter((t) =>
-      `${t.label} ${t.id}`.toLowerCase().includes(q),
-    );
-  }, [searchQuery, visibleTabs]);
-
-  const executeSearch = (id: string) => {
-    setActiveTab(id);
-    setSearchOpen(false);
-    setSearchQuery("");
-    setShowMore(false);
-  };
-
-  const currency = snapshot?.currency || "USD";
-  const symbol = getCurrencySymbol(currency);
-  const fmt = (n: number | undefined | null) =>
-    Number.isFinite(n as number)
-      ? `${symbol}${(n as number).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-      : "—";
-
-  const expireInMs = session.grantExpiresAt
-    ? (session.grantExpiresAt as number) - now
+  const left = session.grantExpiresAt
+    ? Math.ceil((session.grantExpiresAt - now) / 60_000)
     : null;
+  const over = left !== null && left <= 0;
 
-  // Export the CURRENT view as CSV (only what the member can already see).
-  const exportView = () => {
-    if (!snapshot) return;
-    const rows: Record<string, string | number>[] = [];
-    const headers: string[] = [];
-    switch (activeTab) {
-      case "sales":
-      case "pos":
-        headers.push("Invoice", "Date", "Fuel", "Litres", "Total", "Payment");
-        snapshot.recentSales.forEach((s) =>
-          rows.push({
-            Invoice: s.invoice || "",
-            Date: s.date || "",
-            Fuel: s.fuel || "",
-            Litres: s.litres ?? "",
-            Total: s.total ?? "",
-            Payment: s.payment || "",
-          }),
-        );
-        break;
-      case "delivery":
-        headers.push(
-          "Date",
-          "Registration",
-          "Fuel",
-          "Litres",
-          "Amount",
-          "Customer",
-          "Debt",
-        );
-        (snapshot.deliveries ?? []).forEach((d) =>
-          rows.push({
-            Date: d.date || "",
-            Registration: d.reg || "",
-            Fuel: d.fuel || "",
-            Litres: d.litres ?? "",
-            Amount: d.amount ?? "",
-            Customer: d.name || "",
-            Debt: d.debt ?? "",
-          }),
-        );
-        break;
-      case "credit":
-        headers.push("Customer", "Balance", "Limit", "Status");
-        snapshot.creditAccounts.forEach((c) =>
-          rows.push({
-            Customer: c.name,
-            Balance: c.balance,
-            Limit: c.limit,
-            Status: c.status || "",
-          }),
-        );
-        break;
-      case "invoices":
-        headers.push("Invoice #", "Customer", "Total", "Date", "Status");
-        snapshot.invoices.forEach((i) =>
-          rows.push({
-            "Invoice #": i.number || "",
-            Customer: i.customer || "",
-            Total: i.total ?? "",
-            Date: i.date || "",
-            Status: i.status || "",
-          }),
-        );
-        break;
-      case "customers":
-        headers.push("Name", "Phone", "Email");
-        (snapshot.customers ?? []).forEach((c) =>
-          rows.push({
-            Name: c.name,
-            Phone: c.phone || "",
-            Email: c.email || "",
-          }),
-        );
-        break;
-      default:
-        headers.push("Section", "Value");
-        rows.push({ Section: "Station", Value: snapshot.stationName });
-        rows.push({ Section: "Currency", Value: snapshot.currency });
-        rows.push({
-          Section: "Updated",
-          Value: new Date(snapshot.updatedAt).toLocaleString(),
-        });
-    }
-    const csv = [
-      headers.join(","),
-      ...rows.map((r) =>
-        headers.map((h) => JSON.stringify(String(r[h] ?? ""))).join(","),
-      ),
-    ].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${snapshot.stationName || "station"}-${activeTab}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const symbol = s ? getCurrencySymbol(s.currency) : "";
+  const money = (n: number | null | undefined) =>
+    `${symbol} ${(Number(n) || 0).toLocaleString("en", { maximumFractionDigits: 2 })}`;
+  const sum = (n: number) => money(n);
+
+  const views = useMemo<View[]>(() => {
+    if (!s) return [];
+    const table = <T,>(
+      name: string,
+      rows: T[] | undefined,
+      columns: Column<T>[],
+      empty: string,
+    ) => (
+      <DataTable
+        key={name}
+        name={`${s.stationName} ${name}`}
+        rows={rows || []}
+        columns={columns}
+        empty={empty}
+        file={mayExport}
+      />
+    );
+    const f = s.sales;
+    const all: View[] = [
+      {
+        id: "sales",
+        tabs: ["sales", "reports", "analytics", "fuelsalesreport"],
+        label: "Sales",
+        icon: BarChart3,
+        body: (
+          <>
+            {f && (
+              <div className={`${box} space-y-4`}>
+                <DayBars days={f.days} money={money} />
+                {f.mix.length > 0 && (
+                  <ul className="space-y-2 text-sm">
+                    {f.mix.map((m) => {
+                      const part = f.month ? (m.amount / f.month) * 100 : 0;
+                      return (
+                        <li key={m.fuel}>
+                          <span className="flex flex-wrap justify-between gap-x-3">
+                            <span>{getFuelLabel(m.fuel)}</span>
+                            <span>
+                              {litres(m.litres)}, <b>{money(m.amount)}</b> (
+                              {Math.round(part)}%)
+                            </span>
+                          </span>
+                          <span
+                            aria-hidden
+                            className="mt-1 block h-1.5 rounded bg-gray-200 dark:bg-gray-700"
+                          >
+                            <span
+                              className="block h-full rounded bg-amber-500"
+                              style={{ width: `${part}%` }}
+                            />
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+            {table(
+              "shifts",
+              s.savedShifts,
+              [
+                { label: "Day", of: (r) => r.date, show: (r) => day(r.date) },
+                { label: "Shift", of: (r) => r.shift },
+                {
+                  label: "Litres",
+                  of: (r) => r.litres,
+                  show: (r) => litres(r.litres),
+                  number: true,
+                  total: litres,
+                },
+                {
+                  label: "Sold",
+                  of: (r) => r.amount,
+                  show: (r) => money(r.amount),
+                  number: true,
+                  total: sum,
+                },
+                {
+                  label: "M-PESA",
+                  of: (r) => r.till,
+                  show: (r) => money(r.till),
+                  number: true,
+                  total: sum,
+                },
+                {
+                  label: "Spent",
+                  of: (r) => r.expenses,
+                  show: (r) => money(r.expenses),
+                  number: true,
+                  total: sum,
+                },
+              ],
+              "No shift was saved yet.",
+            )}
+          </>
+        ),
+      },
+      {
+        id: "pos",
+        tabs: ["pos", "sales"],
+        label: "Till",
+        icon: ShoppingCart,
+        body: table(
+          "till sales",
+          s.recentSales,
+          [
+            { label: "Receipt", of: (r) => r.invoice || "" },
+            {
+              label: "When",
+              of: (r) => r.date || "",
+              show: (r) => `${day(r.date)} ${time(r.date)}`,
+            },
+            { label: "Fuel", of: (r) => r.fuel || "" },
+            {
+              label: "Litres",
+              of: (r) => r.litres || 0,
+              show: (r) => litres(r.litres || 0),
+              number: true,
+              total: litres,
+            },
+            { label: "Paid", of: (r) => r.payment || "" },
+            {
+              label: "Total",
+              of: (r) => r.total || 0,
+              show: (r) => money(r.total),
+              number: true,
+              total: sum,
+            },
+          ],
+          "No till sale yet. Sales of the pumps are under Sales.",
+        ),
+      },
+      {
+        id: "stock",
+        tabs: ["inventory", "pos"],
+        label: "Tanks and pumps",
+        icon: Droplets,
+        body: (
+          <>
+            {s.tankLevels.length > 0 ? (
+              <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {s.tankLevels.map((t) => (
+                  <li key={t.fuel} className={box}>
+                    <p className="text-sm text-gray-700 dark:text-gray-200">
+                      {getFuelLabel(t.fuel)}
+                    </p>
+                    <p className="text-xl font-bold text-gray-900 dark:text-white">
+                      {litres(t.closing)}
+                    </p>
+                    <p className="text-xs text-gray-600 dark:text-gray-300">
+                      Measured {day(t.date)}
+                      {t.water ? `, ${t.water} mm water` : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>No tank was measured yet.</Empty>
+            )}
+            {s.pumps.length > 0 && (
+              <p className={`${box} text-sm`}>
+                {s.pumps
+                  .map(
+                    (p) =>
+                      `${getFuelLabel(p.fuel)}: ${p.count} ${p.count === 1 ? "pump" : "pumps"}`,
+                  )
+                  .join(", ")}
+              </p>
+            )}
+          </>
+        ),
+      },
+      {
+        id: "delivery",
+        tabs: ["offloading", "delivery"],
+        label: "Fuel deliveries",
+        icon: Truck,
+        body: table(
+          "fuel deliveries",
+          s.offloading,
+          [
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            { label: "Truck", of: (r) => r.truck || "" },
+            { label: "Fuel", of: (r) => r.fuel || "" },
+            {
+              label: "Litres",
+              of: (r) => r.litres || 0,
+              show: (r) => litres(r.litres || 0),
+              number: true,
+              total: litres,
+            },
+          ],
+          "No delivery was written down yet.",
+        ),
+      },
+      {
+        id: "invoice",
+        tabs: ["invoice"],
+        label: "Invoices",
+        icon: FileText,
+        body: table(
+          "invoices",
+          s.invoices,
+          [
+            { label: "Number", of: (r) => r.number || "" },
+            { label: "Customer", of: (r) => r.customer || "" },
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            { label: "Status", of: (r) => r.status || "" },
+            {
+              label: "Total",
+              of: (r) => r.total || 0,
+              show: (r) => money(r.total),
+              number: true,
+              total: sum,
+            },
+          ],
+          "No invoice yet.",
+        ),
+      },
+      {
+        id: "credit",
+        tabs: ["credit"],
+        label: "Who owes",
+        icon: CreditCard,
+        body: table(
+          "customers who owe",
+          s.creditAccounts,
+          [
+            { label: "Customer", of: (r) => r.name },
+            { label: "Status", of: (r) => r.status || "" },
+            {
+              label: "Limit",
+              of: (r) => r.limit,
+              show: (r) => (r.limit ? money(r.limit) : ""),
+              number: true,
+            },
+            {
+              label: "Owes",
+              of: (r) => r.balance,
+              show: (r) => money(r.balance),
+              number: true,
+              total: sum,
+            },
+          ],
+          "Nobody buys on credit.",
+        ),
+      },
+      {
+        id: "customers",
+        tabs: ["customers"],
+        label: "Customers",
+        icon: Users,
+        body: table(
+          "customers",
+          s.customers,
+          [
+            { label: "Name", of: (r) => r.name },
+            {
+              label: "Phone",
+              of: (r) => r.phone || "",
+              show: (r) =>
+                r.phone ? (
+                  <a className="underline" href={`tel:${r.phone}`}>
+                    {r.phone}
+                  </a>
+                ) : (
+                  ""
+                ),
+            },
+            { label: "Email", of: (r) => r.email || "" },
+          ],
+          "No customer was written down yet.",
+        ),
+      },
+      {
+        id: "mpesa",
+        tabs: ["mpesa", "livetransaction"],
+        label: "M-PESA",
+        icon: Smartphone,
+        body: table(
+          "payments",
+          s.payments,
+          [
+            {
+              label: "When",
+              of: (r) => r.date || "",
+              show: (r) => `${day(r.date)} ${time(r.date)}`,
+            },
+            { label: "Code", of: (r) => r.ref || "" },
+            { label: "From", of: (r) => r.origin || "" },
+            { label: "Status", of: (r) => r.status || "" },
+            {
+              label: "Amount",
+              of: (r) => r.amount || 0,
+              show: (r) => money(r.amount),
+              number: true,
+              total: sum,
+            },
+          ],
+          "No payment was read yet.",
+        ),
+      },
+      {
+        id: "expenses",
+        tabs: ["expenses"],
+        label: "Spending",
+        icon: Wallet,
+        body: table(
+          "spending",
+          s.expenses,
+          [
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            { label: "For", of: (r) => r.category.replace(/_/g, " ") },
+            { label: "What", of: (r) => r.description || "" },
+            {
+              label: "Amount",
+              of: (r) => r.amount,
+              show: (r) => money(r.amount),
+              number: true,
+              total: sum,
+            },
+          ],
+          "Nothing was spent yet.",
+        ),
+      },
+      {
+        id: "suppliers",
+        tabs: ["suppliers"],
+        label: "Suppliers",
+        icon: Boxes,
+        body: table(
+          "suppliers",
+          s.purchases,
+          [
+            { label: "Name", of: (r) => r.name || "" },
+            {
+              label: "What",
+              of: (r) => (r.type === "supplier" ? "Supplier" : "Order"),
+            },
+            { label: "Status", of: (r) => r.status || "" },
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            {
+              label: "Amount",
+              of: (r) => r.amount || 0,
+              show: (r) => money(r.amount),
+              number: true,
+            },
+          ],
+          "No supplier yet.",
+        ),
+      },
+      {
+        id: "team",
+        tabs: ["team", "shifts", "payroll"],
+        label: "Team and shifts",
+        icon: CalendarDays,
+        body: (
+          <>
+            {table(
+              "shift plan",
+              s.plan,
+              [
+                { label: "Day", of: (r) => r.date, show: (r) => day(r.date) },
+                { label: "Name", of: (r) => r.name },
+                {
+                  label: "Time",
+                  of: (r) => r.start,
+                  show: (r) => `${r.start} to ${r.end}`,
+                },
+                { label: "Pump", of: (r) => r.pump },
+                {
+                  label: "",
+                  of: (r) => SHIFT_WORDS[r.status] || r.status,
+                },
+              ],
+              "No shift is planned.",
+            )}
+            {(s.shifts || []).length > 0 &&
+              table(
+                "workers",
+                s.shifts,
+                [
+                  { label: "Name", of: (r) => r.name || "" },
+                  { label: "Job", of: (r) => r.role || "" },
+                  { label: "Phone", of: (r) => r.phone || "" },
+                  {
+                    label: "",
+                    of: (r) => (r.active === false ? "Not working" : ""),
+                  },
+                ],
+                "",
+              )}
+            {!(s.shifts || []).length &&
+              s.employees.length > 0 &&
+              table(
+                "workers",
+                s.employees,
+                [
+                  { label: "Name", of: (r) => r.name },
+                  { label: "Job", of: (r) => r.role },
+                ],
+                "",
+              )}
+          </>
+        ),
+      },
+      {
+        id: "quality",
+        tabs: ["quality"],
+        label: "Fuel quality",
+        icon: BadgeCheck,
+        body: table(
+          "fuel tests",
+          s.quality,
+          [
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            { label: "Fuel", of: (r) => r.fuel || "" },
+            { label: "Test", of: (r) => r.testType || "" },
+            { label: "Reading", of: (r) => r.result || "" },
+            { label: "Result", of: (r) => r.status || "" },
+          ],
+          "No test was written down yet.",
+        ),
+      },
+      {
+        id: "repairs",
+        tabs: ["maintenance"],
+        label: "Repairs",
+        icon: Wrench,
+        body: table(
+          "repairs",
+          s.maintenance,
+          [
+            {
+              label: "Day",
+              of: (r) => r.date || "",
+              show: (r) => day(r.date),
+            },
+            { label: "What", of: (r) => r.equipment || "" },
+            { label: "Work", of: (r) => r.title || "" },
+            { label: "Status", of: (r) => (r.status || "").replace("_", " ") },
+            {
+              label: "Cost",
+              of: (r) => r.cost || 0,
+              show: (r) => money(r.cost),
+              number: true,
+              total: sum,
+            },
+          ],
+          "No repair was written down yet.",
+        ),
+      },
+      {
+        id: "contacts",
+        tabs: ["communication"],
+        label: "Contacts",
+        icon: Phone,
+        body: table(
+          "contacts",
+          s.contacts,
+          [
+            { label: "Name", of: (r) => r.name || "" },
+            {
+              label: "Phone",
+              of: (r) => r.phone || "",
+              show: (r) =>
+                r.phone ? (
+                  <a className="underline" href={`tel:${r.phone}`}>
+                    {r.phone}
+                  </a>
+                ) : (
+                  ""
+                ),
+            },
+            { label: "Email", of: (r) => r.email || "" },
+          ],
+          "No contact yet.",
+        ),
+      },
+      {
+        id: "permits",
+        tabs: ["regional", "reports"],
+        label: "Permits",
+        icon: Receipt,
+        body: table(
+          "permits",
+          s.permits,
+          [
+            { label: "Permit", of: (r) => r.name },
+            { label: "Ends", of: (r) => r.ends, show: (r) => day(r.ends) },
+            {
+              label: "",
+              of: (r) => (r.ends < (s.today || "") ? "Has run out" : "Valid"),
+            },
+          ],
+          "No permit was written down.",
+        ),
+      },
+    ];
+    return all.filter((v) => v.tabs.some((t) => tabs.includes(t)));
+    // `money` changes with the currency only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s, tabs, mayExport, symbol]);
+
+  const kinds = kindsFor(tabs).filter((k) => k !== "contact");
+  const waiting = (s?.requests || []).filter(
+    (r) => r.status === "waiting" && Date.parse(r.until) > now,
+  ).length;
+  const nav = [
+    { id: "home", label: "Overview", icon: Home },
+    ...(mayAsk
+      ? [
+          {
+            id: "ask",
+            label: "Ask for a change",
+            icon: MessageSquarePlus,
+            badge: waiting,
+          },
+        ]
+      : []),
+    ...views.map(({ id, label, icon }) => ({ id, label, icon })),
+  ];
+  const view = views.find((v) => v.id === at);
+  const f = s?.sales;
+  const more = f && f.weekBefore ? (f.week / f.weekBefore - 1) * 100 : null;
+  const mine = s?.mine || [];
+  const next = mine
+    .filter(
+      (x) =>
+        x.status === "active" ||
+        (x.status === "scheduled" && x.date >= (s?.today || "")),
+    )
+    .sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+  const official = (name: string) => {
+    const k = normalizeFuelType(name);
+    return s?.epra && (k === "petrol" || k === "diesel" || k === "kerosene")
+      ? s.epra[k]
+      : undefined;
   };
-
-  // Primary (mobile bottom bar) tabs — first 5 visible.
-  const primaryTabs = visibleTabs.slice(0, 5);
-  const moreTabs = visibleTabs.slice(5);
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col">
-      {/* ── Header ─────────────────────────────────────────────────── */}
-      <header className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 bg-green-500/10 rounded-full flex items-center justify-center shrink-0">
-              <Fuel className="text-green-600" size={20} />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-bold dark:text-white leading-tight truncate">
-                {snapshot?.stationName || "Station Access"}
-              </h1>
-              <p className="text-xs text-gray-500 flex items-center gap-2 flex-wrap">
-                <span className="flex items-center gap-1">
-                  <Shield size={11} /> {session.memberName} ·{" "}
-                  {session.memberRole}
-                </span>
-                {(() => {
-                  const m = memberModeOf(session);
-                  const [cls, Icon] =
-                    m === "full"
-                      ? ["text-green-600", EyeOff]
-                      : m === "edit"
-                        ? ["text-amber-600 dark:text-amber-400", EyeOff]
-                        : ["text-blue-600", Eye];
-                  return (
-                    <span className={`flex items-center gap-1 ${cls}`}>
-                      <Icon size={11} /> {accessModeLabel(m)}
-                    </span>
-                  );
-                })()}
-                {session.method === "qr-grant" && (
-                  <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-300">
-                    <QrCode size={10} /> QR Grant
-                  </span>
-                )}
-                {session.method === "code" && (
-                  <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-green-500/10 text-green-600 dark:text-green-300">
-                    <Shield size={10} /> Access Code
-                  </span>
-                )}
-                {expireInMs != null && (
-                  <span
-                    className={`flex items-center gap-1 ${expireInMs < 5 * 60 * 1000 ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400"}`}
-                  >
-                    <Clock size={11} />
-                    {expireInMs <= 0
-                      ? "Expired"
-                      : `Access ends in ${formatDuration(expireInMs)}`}
-                  </span>
-                )}
-              </p>
-            </div>
+    <div className="min-h-screen bg-gray-100 pb-10 text-gray-900 dark:bg-gray-950 dark:text-white">
+      <header className="border-b border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
+          {s?.logo ? (
+            <img
+              src={s.logo}
+              alt=""
+              className="h-12 w-12 rounded-lg bg-white object-contain"
+            />
+          ) : (
+            <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-amber-400 text-slate-950">
+              <Fuel size={24} />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <h1 className="break-words text-lg font-bold">
+              {s?.stationName || "Station Access"}
+            </h1>
+            <p className="break-words text-sm text-gray-700 dark:text-gray-300">
+              {session.memberName || "Visitor"}
+              {session.memberRole && `, ${session.memberRole}`}.{" "}
+              {mode === "read"
+                ? "You can look."
+                : "You can look and ask for changes."}
+            </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex gap-2">
             <button
-              onClick={() => setSearchOpen(true)}
-              className="px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium flex items-center gap-1.5"
-              title="Quick search (Ctrl+K)"
+              type="button"
+              className="btn btn-outline btn-sm !w-auto"
+              onClick={onRefresh}
+              disabled={snapshotLoading}
+              aria-label="Look again"
             >
-              <Search size={14} /> Search
+              <RefreshCw
+                size={15}
+                className={snapshotLoading ? "animate-spin" : ""}
+              />
             </button>
-            {canExport && (
+            {mayExport && s && (
               <button
-                onClick={exportView}
-                className="px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-medium flex items-center gap-1.5"
-                title="Export current view as CSV"
+                type="button"
+                className="btn btn-outline btn-sm !w-auto"
+                aria-label="Print this page"
+                onClick={() =>
+                  page.current &&
+                  void printElement(page.current, {
+                    title: `${s.stationName}, ${nav.find((n) => n.id === at)?.label || ""}`,
+                  })
+                }
               >
-                <FileDown size={14} /> Export
-              </button>
-            )}
-            {canContribute && (
-              <button
-                onClick={() => {
-                  setSuggestDone(false);
-                  setSuggestText("");
-                  setSuggestOpen(true);
-                }}
-                className="px-3 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 rounded-lg text-xs font-medium flex items-center gap-1.5"
-                title="Suggest a change for the station owner"
-              >
-                <Edit3 size={14} /> Suggest
-              </button>
-            )}
-            {canExport && (
-              <button
-                onClick={() => {
-                  // window.print() is unreliable in the Android WebView.
-                  const surface =
-                    document.querySelector("main") ?? document.body;
-                  void printElement(surface as HTMLElement, {
-                    title: "FuelPro Station Report",
-                  });
-                }}
-                className="hidden sm:flex px-3 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium items-center gap-1.5"
-                title="Print current view"
-              >
-                <Printer size={14} /> Print
+                <Printer size={15} />
               </button>
             )}
             <button
+              type="button"
+              className="btn btn-outline btn-sm !w-auto"
               onClick={onLogout}
-              className="px-3 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 rounded-lg text-xs font-medium flex items-center gap-1.5"
             >
-              <LogOut size={14} /> Log Out
+              <LogOut size={15} /> Leave
             </button>
           </div>
         </div>
-
-        {/* ── Desktop tab bar (full site, membership-gated) ───────── */}
-        <div className="hidden md:block max-w-6xl mx-auto px-4 pb-2">
-          <div className="flex gap-1 overflow-x-auto scrollbar-none">
-            {visibleTabs.map((t) => {
-              const Icon = t.icon;
-              const isActive = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    isActive
-                      ? "bg-indigo-600 text-white"
-                      : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700"
-                  }`}
-                >
-                  <Icon size={14} /> {t.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ── Mobile header row: title + bottom-nav trigger ────────── */}
-        <div className="md:hidden max-w-6xl mx-auto px-4 pb-2 flex items-center justify-between gap-2">
-          <span className="text-xs text-gray-500 truncate">
-            {visibleTabs.find((t) => t.id === activeTab)?.label || "Dashboard"}
-          </span>
-          <button
-            onClick={() => setShowMore(true)}
-            className="px-2 py-1.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-lg text-xs flex items-center gap-1"
-          >
-            <MoreHorizontal size={14} /> All Features
-          </button>
-        </div>
+        <p
+          role="status"
+          className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-3 text-xs text-gray-700 dark:text-gray-300"
+        >
+          {s && (
+            <span className="flex items-center gap-1.5">
+              <span
+                aria-hidden
+                className={`h-2 w-2 rounded-full ${dataSource === "live" ? "bg-emerald-500" : "bg-amber-500"}`}
+              />
+              {dataSource === "live"
+                ? `The station's own records, ${time(new Date(s.updatedAt).toISOString())}`
+                : `No connection. As it was at ${time(new Date(s.updatedAt).toISOString())}`}
+            </span>
+          )}
+          {left !== null && !over && (
+            <span className="flex items-center gap-1">
+              <Clock size={12} /> Open for{" "}
+              {left < 120
+                ? `${left} more minutes`
+                : left < 2880
+                  ? `${Math.round(left / 60)} more hours`
+                  : `${Math.round(left / 1440)} more days`}
+            </span>
+          )}
+          <span>{accessModeLabel(mode)}</span>
+        </p>
       </header>
 
-      {/* ── Content ────────────────────────────────────────────────── */}
-      <main className="flex-1 max-w-6xl mx-auto w-full px-4 py-6">
-        {snapshotLoading && !snapshot && (
-          <div className="flex items-center justify-center gap-2 text-gray-400 py-12">
-            <RefreshCw size={18} className="animate-spin" />
-            Loading station data…
-          </div>
-        )}
-
-        {!snapshotLoading && !snapshot && (
-          <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-6 text-center">
-            <AlertCircle className="mx-auto text-amber-500 mb-2" size={32} />
-            <h3 className="font-semibold text-amber-800 dark:text-amber-300 mb-1">
-              {deniedReason
-                ? "Access no longer available"
-                : "Station data is unavailable"}
-            </h3>
-            <p className="text-sm text-amber-700 dark:text-amber-400">
-              {deniedReason
-                ? deniedReason
-                : "We couldn't reach the station's live data and no offline copy is available. Check your connection and tap Refresh below."}
+      <main ref={page} className="mx-auto max-w-6xl space-y-4 px-4 py-4">
+        {over || deniedReason ? (
+          <section className={`${box} space-y-2 text-sm`} role="alert">
+            <h2 className="text-base font-semibold">
+              You can no longer open this station
+            </h2>
+            <p>
+              {deniedReason || "The time of this link is over."} Ask the station
+              for a new link.
             </p>
-            {deniedReason ? (
-              <p className="text-xs text-amber-700 dark:text-amber-400 mt-2">
-                Ask the station owner to share a new link. You can sign out
-                below to use a different credential.
-              </p>
-            ) : (
-              <button
-                onClick={onRefresh}
-                className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-amber-800 dark:text-amber-300 hover:underline"
-              >
-                <RefreshCw size={12} /> Refresh
-              </button>
-            )}
-          </div>
-        )}
-
-        {snapshot && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-gray-400">
-              <span className="flex items-center gap-1.5">
-                {/* State the source honestly: live data is the same as the
-                    owner's app; an offline copy may lag. */}
-                {dataSource === "live" ? (
-                  <>
-                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    Live station data · updated{" "}
-                    {new Date(snapshot.updatedAt).toLocaleString()}
-                  </>
-                ) : (
-                  <>
-                    <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500" />
-                    Offline copy · as of{" "}
-                    {new Date(snapshot.updatedAt).toLocaleString()}
-                  </>
-                )}
-              </span>
-              <button
-                onClick={onRefresh}
-                className="flex items-center gap-1 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <RefreshCw size={11} /> Refresh
-              </button>
-            </div>
-
-            {/* View renderer — every allowed tab, read-only */}
-            {renderView(activeTab, snapshot, fmt)}
-          </div>
-        )}
-      </main>
-
-      {/* ── Mobile bottom nav (primary tabs) ───────────────────────── */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800 flex items-stretch justify-around pb-[env(safe-area-inset-bottom)]">
-        {primaryTabs.map((t) => {
-          const Icon = t.icon;
-          return (
             <button
-              key={t.id}
-              onClick={() => {
-                setActiveTab(t.id);
-                setShowMore(false);
-              }}
-              className={`flex-1 flex flex-col items-center gap-0.5 py-2 text-[10px] ${
-                activeTab === t.id
-                  ? "text-indigo-600 dark:text-indigo-400"
-                  : "text-gray-500"
-              }`}
+              type="button"
+              className="btn btn-primary"
+              onClick={onLogout}
             >
-              <Icon size={18} />
-              <span className="truncate max-w-full px-1">{t.label}</span>
+              Sign in with a name instead
             </button>
-          );
-        })}
-      </nav>
-      {showMore && moreTabs.length > 0 && (
-        <div
-          className="md:hidden fixed inset-0 z-50 bg-black/50 flex flex-col-reverse"
-          onClick={() => setShowMore(false)}
-        >
-          <div
-            className="bg-white dark:bg-gray-900 rounded-t-2xl p-4 max-h-[75vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold dark:text-white">All Features</h3>
-              <button onClick={() => setShowMore(false)} aria-label="Close">
-                <X size={18} className="text-gray-500" />
-              </button>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {moreTabs.map((t) => {
-                const Icon = t.icon;
-                const isActive = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      setActiveTab(t.id);
-                      setShowMore(false);
-                    }}
-                    className={`flex flex-col items-center gap-1 p-3 rounded-xl text-[11px] ${
-                      isActive
-                        ? "bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-300"
-                        : "bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300"
-                    }`}
-                  >
-                    <Icon size={18} />
-                    <span className="text-center leading-tight">{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Quick search palette (Ctrl+K) ──────────────────────────── */}
-      {searchOpen && (
-        <div
-          className="fixed inset-0 z-[80] bg-black/60 p-4 flex items-start justify-center pt-20"
-          onClick={() => setSearchOpen(false)}
-        >
-          <div
-            className="w-full max-w-lg bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-              <Search size={16} className="text-gray-400" />
-              <input
-                ref={searchRef}
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search approved sections…"
-                className="flex-1 bg-transparent text-sm dark:text-white outline-none"
-              />
-              <button
-                onClick={() => setSearchOpen(false)}
-                className="text-[10px] text-gray-400 px-2 py-0.5 border border-gray-200 dark:border-gray-700 rounded"
-              >
-                ESC
-              </button>
-            </div>
-            <div className="max-h-80 overflow-y-auto p-2">
-              {searchHits.length === 0 && (
-                <p className="text-xs text-gray-400 text-center py-6">
-                  No approved sections match.
-                </p>
-              )}
-              {searchHits.map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => executeSearch(t.id)}
-                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200"
-                  >
-                    <Icon size={15} className="text-gray-400" />
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Suggest a change (edit/full modes) ────────────────────── */}
-      {suggestOpen && (
-        <div
-          className="fixed inset-0 z-[80] bg-black/60 p-4 flex items-start justify-center pt-24"
-          onClick={() => setSuggestOpen(false)}
-        >
-          <div
-            className="w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-              <Edit3 size={16} className="text-amber-500" />
-              <h3 className="font-semibold dark:text-white flex-1">
-                Suggest a change
-              </h3>
-              <button
-                onClick={() => setSuggestOpen(false)}
-                aria-label="Close"
-                className="text-gray-400 hover:text-gray-600"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="p-4">
-              <p className="text-xs text-gray-500 mb-2">
-                Your note is sent to the station owner and appears in their Team
-                Manager → Suggestions. They decide what to apply.
-              </p>
-              <textarea
-                value={suggestText}
-                onChange={(e) => setSuggestText(e.target.value)}
-                rows={4}
-                placeholder={`Describe the ${activeTab} change…`}
-                className="w-full p-3 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 dark:text-white text-sm outline-none focus:ring-2 focus:ring-amber-500"
-              />
-              {suggestDone && (
-                <p className="text-xs text-green-600 mt-1">
-                  ✓ Sent — the owner will see it shortly.
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-2 px-4 py-3 border-t border-gray-100 dark:border-gray-800">
-              <button
-                onClick={() => setSuggestOpen(false)}
-                className="px-4 py-2 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-lg text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={submitSuggestion}
-                disabled={suggestBusy || !suggestText.trim()}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40"
-              >
-                <Edit3 size={13} />
-                {suggestBusy ? "Sending…" : "Send to owner"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <footer className="text-center text-[10px] text-gray-400 py-3 px-4 md:pb-4">
-        {accessModeLabel(accessMode)} access ·{" "}
-        {capabilities.map((c) => ACCESS_CAPABILITY_LABELS[c]).join(" · ")} ·
-        Changes are not saved locally · Data auto-refreshes every 30s
-      </footer>
-    </div>
-  );
-}
-
-function litresLabel(n: number | null | undefined): string {
-  if (n == null || !Number.isFinite(n)) return "—";
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function formatDuration(ms: number): string {
-  const min = Math.max(1, Math.floor(ms / 60000));
-  if (min < 60) return `${min} min${min === 1 ? "" : "s"}`;
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  return m ? `${h}h ${m}m` : `${h}h`;
-}
-
-/* ── Station view renderer ────────────────────────────────────────────────
- * Display data is fed ONLY by the owner's snapshot. Mutation capability is
- * controlled by the session access mode above; this renderer never bypasses it.
- * Tabs whose section the owner hasn't shared fall back to an honest
- * "not shared" empty state (they never show fabricated/empty data as if it
- * were real).
- */
-function renderView(
-  tabId: string,
-  s: StationSnapshot,
-  fmt: (n: number | undefined | null) => string,
-): React.ReactElement {
-  switch (tabId) {
-    case "dashboard":
-      return dashboardView(s, fmt);
-    case "sales":
-      return tableCard(
-        "Recent Sales",
-        ["Invoice", "Date", "Fuel", "Litres", "Total", "Payment"],
-        s.recentSales.map((x) => [
-          x.invoice || "—",
-          x.date || "—",
-          x.fuel || "—",
-          litresLabel(x.litres),
-          fmt(x.total),
-          x.payment || "—",
-        ]),
-      );
-    case "pos":
-      return tableCard(
-        "Point of Sale — Recent Transactions",
-        ["Invoice", "Date", "Fuel", "Litres", "Total"],
-        s.recentSales.map((x) => [
-          x.invoice || "—",
-          x.date || "—",
-          x.fuel || "—",
-          litresLabel(x.litres),
-          fmt(x.total),
-        ]),
-      );
-    case "inventory":
-      return (
-        <div className="space-y-4">
-          {card(
-            "Pump Status",
-            s.pumps.length === 0 ? (
-              <Empty text="No pump data published." />
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {s.pumps.map((p, i) => (
+          </section>
+        ) : !s ? (
+          <div className={`${box} text-sm`} role="status">
+            {snapshotLoading ? (
+              <div className="space-y-3" aria-label="Reading the records">
+                {[1, 2, 3].map((i) => (
                   <div
                     key={i}
-                    className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg text-center"
-                  >
-                    <p className="text-xs text-gray-500">{p.fuel}</p>
-                    <p className="text-xl font-bold dark:text-white">
-                      {p.count}
-                    </p>
-                    <p className="text-[10px] text-gray-400">pumps</p>
-                  </div>
+                    className="h-16 animate-pulse rounded-lg bg-gray-200 dark:bg-gray-700"
+                  />
                 ))}
               </div>
-            ),
-          )}
-          {card(
-            "Tank Levels",
-            s.tankLevels.length === 0 ? (
-              <Empty text="No tank data published." />
             ) : (
-              <table className="w-full min-w-[480px]">
-                <thead>
-                  <tr className="text-left">
-                    {[
-                      "Fuel",
-                      "Opening (L)",
-                      "Closing (L)",
-                      "Remaining (L)",
-                    ].map((h) => (
-                      <th
-                        key={h}
-                        className="px-3 py-2 text-[10px] uppercase tracking-wide text-gray-400 font-semibold"
-                      >
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {s.tankLevels.map((t, i) => (
-                    <tr
-                      key={i}
-                      className="border-t border-gray-100 dark:border-gray-800"
-                    >
-                      <td className="px-3 py-2 text-xs dark:text-white">
-                        {t.fuel}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-gray-500">
-                        {(t.opening || 0).toLocaleString()}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-gray-500">
-                        {(t.closing || 0).toLocaleString()}
-                      </td>
-                      <td className="px-3 py-2 text-xs dark:text-white">
-                        {(t.closing || 0).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ),
-          )}
-        </div>
-      );
-    case "delivery":
-      return tableCard(
-        "Fuel Deliveries",
-        [
-          "Date",
-          "Registration",
-          "Fuel",
-          "Litres",
-          "Amount",
-          "Customer",
-          "Debt",
-        ],
-        (s.deliveries ?? []).map((d) => [
-          d.date || "—",
-          d.reg || "—",
-          d.fuel || "—",
-          litresLabel(d.litres),
-          fmt(d.amount),
-          d.name || "—",
-          fmt(d.debt),
-        ]),
-      );
-    case "offloading":
-      return tableCard(
-        "Fuel Offloading Records",
-        ["Truck", "Fuel", "Litres", "Date"],
-        (s.offloading ?? []).map((o) => [
-          o.truck || "—",
-          o.fuel || "—",
-          litresLabel(o.litres),
-          o.date || "—",
-        ]),
-      );
-    case "invoice":
-      return tableCard(
-        "Invoices",
-        ["Invoice #", "Customer", "Total", "Date", "Status"],
-        s.invoices.map((i) => [
-          i.number || "—",
-          i.customer || "—",
-          fmt(i.total),
-          i.date || "—",
-          i.status || "—",
-        ]),
-      );
-    case "credit":
-      return tableCard(
-        "Credit Accounts",
-        ["Customer", "Balance", "Limit", "Status"],
-        s.creditAccounts.map((c) => [
-          c.name,
-          fmt(c.balance),
-          fmt(c.limit),
-          c.status || "—",
-        ]),
-      );
-    case "customers":
-      return tableCard(
-        "Customers",
-        ["Name", "Phone", "Email"],
-        (s.customers ?? []).map((c) => [
-          c.name,
-          c.phone || "—",
-          c.email || "—",
-        ]),
-      );
-    case "mpesa":
-    case "livetransaction":
-      return tableCard(
-        "Payment Transactions",
-        ["Reference", "Amount", "Status", "Source", "Date"],
-        (s.payments ?? []).map((p) => [
-          p.ref || "—",
-          fmt(p.amount),
-          p.status || "—",
-          p.origin || "—",
-          p.date || "—",
-        ]),
-      );
-    case "expenses":
-      return tableCard(
-        "Recent Expenses",
-        ["Category", "Amount", "Date"],
-        s.expenses.map((e) => [e.category, fmt(e.amount), e.date || "—"]),
-      );
-    case "suppliers":
-      return tableCard(
-        "Suppliers & Purchases",
-        ["Type", "Name", "Amount", "Status", "Date"],
-        (s.purchases ?? []).map((p) => [
-          p.type === "supplier" ? "Supplier" : "Purchase Order",
-          p.name || "—",
-          fmt(p.amount),
-          p.status || "—",
-          p.date || "—",
-        ]),
-      );
-    case "maintenance":
-      return tableCard(
-        "Maintenance Records",
-        ["Title", "Equipment", "Cost", "Status", "Date"],
-        (s.maintenance ?? []).map((m) => [
-          m.title || "—",
-          m.equipment || "—",
-          fmt(m.cost),
-          m.status || "—",
-          m.date || "—",
-        ]),
-      );
-    case "communication":
-      return tableCard(
-        "Contacts",
-        ["Name", "Phone", "Email", "Tags"],
-        (s.contacts ?? []).map((c) => [
-          c.name || "—",
-          c.phone || "—",
-          c.email || "—",
-          c.tags || "",
-        ]),
-      );
-    case "quality":
-      return tableCard(
-        "Fuel Quality Tests",
-        ["Fuel", "Test", "Result", "Status", "Date"],
-        (s.quality ?? []).map((q) => [
-          q.fuel || "—",
-          q.testType || "—",
-          q.result || "—",
-          q.status || "—",
-          q.date || "—",
-        ]),
-      );
-    case "shifts":
-      return tableCard(
-        "Shift Employees",
-        ["Name", "Role", "Phone", "Status"],
-        (s.shifts ?? []).map((e) => [
-          e.name || "—",
-          e.role || "—",
-          e.phone || "—",
-          e.active === false ? "Inactive" : "Active",
-        ]),
-      );
-    case "team":
-      return tableCard(
-        "Team Members",
-        ["Name", "Role", "Status"],
-        s.employees.map((e) => [e.name, e.role, e.status || "—"]),
-      );
-    case "fueltypes":
-      return fuelPricesView(s, fmt);
-    case "reports":
-    case "analytics":
-    case "fuelsalesreport":
-    case "data":
-      return analyticsView(s, fmt);
-    case "news":
-      return (
-        <div className="space-y-4">
-          {card(
-            "Live TV & Radio",
-            <p className="text-xs text-gray-500 leading-relaxed">
-              {s.stationName} keeps its members updated through the News hub
-              (live channels, TV and radio) on the main site. The owner controls
-              what this station shares with its team.
-            </p>,
-          )}
-          {card(
-            "Station Snapshot",
-            <p className="text-xs text-gray-500 leading-relaxed">
-              This read-only portal lists the sections the owner granted you.
-              The shared snapshot was last refreshed{" "}
-              {new Date(s.updatedAt).toLocaleString()}.
-            </p>,
-          )}
-        </div>
-      );
-    default:
-      return <Empty text="This section wasn't shared by the station owner." />;
-  }
-}
-
-function dashboardView(
-  s: StationSnapshot,
-  fmt: (n: number | undefined | null) => string,
-) {
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard
-          label="Total Revenue"
-          value={fmt(s.salesKpis.totalRevenue)}
-          icon={DollarSign}
-          color="green"
-        />
-        <StatCard
-          label="Fuel Sold (L)"
-          value={(s.salesKpis.totalFuelSold || 0).toLocaleString()}
-          icon={Fuel}
-          color="blue"
-        />
-        <StatCard
-          label="Transactions"
-          value={String(s.salesKpis.transactionCount || 0)}
-          icon={ShoppingBag}
-          color="indigo"
-        />
-        <StatCard
-          label="Fuel Types"
-          value={String((s.fuelPrices || []).length)}
-          icon={Gauge}
-          color="purple"
-        />
-      </div>
-      {fuelPricesView(s, fmt)}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard
-          label="Balance Due"
-          value={fmt(s.reportKpis?.totalDebt)}
-          icon={CreditCard}
-          color="purple"
-        />
-        <StatCard
-          label="Expenses"
-          value={fmt(s.reportKpis?.totalExpenses)}
-          icon={DollarSign}
-          color="blue"
-        />
-        <StatCard
-          label="Credit Outstanding"
-          value={fmt(s.reportKpis?.totalCreditOutstanding)}
-          icon={Wallet}
-          color="green"
-        />
-        <StatCard
-          label="Team Members"
-          value={String(s.reportKpis?.totalTeamMembers || 0)}
-          icon={Users}
-          color="indigo"
-        />
-      </div>
-    </div>
-  );
-}
-
-function fuelPricesView(
-  s: StationSnapshot,
-  fmt: (n: number | undefined | null) => string,
-) {
-  return card(
-    "Current Pump Prices",
-    (s.fuelPrices || []).length === 0 ? (
-      <Empty text="No fuel prices published." />
-    ) : (
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {(s.fuelPrices || []).map((f, i) => (
-          <div key={i} className="p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-            <p className="text-xs text-gray-500">{f.label}</p>
-            {f.price > 0 ? (
-              <p className="text-lg font-bold dark:text-white">
-                {fmt(f.price)}
-              </p>
-            ) : (
-              // Same wording the owner's Dashboard shows for an unknown price.
-              // A value the owner is not shown must never appear here.
-              <p className="text-lg font-bold text-gray-400">
-                Price not configured
-              </p>
-            )}
-            {f.code && f.price > 0 && (
-              <p className="text-[10px] text-gray-400">{f.code}/L</p>
+              <>
+                <p className="mb-3">
+                  The station&apos;s records could not be read. Check your
+                  internet.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={onRefresh}
+                >
+                  Try again
+                </button>
+              </>
             )}
           </div>
-        ))}
-      </div>
-    ),
-  );
-}
-
-function analyticsView(
-  s: StationSnapshot,
-  fmt: (n: number | undefined | null) => string,
-) {
-  const k = s.reportKpis || {};
-  return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard
-          label="Deliveries"
-          value={String(k.totalDeliveries ?? 0)}
-          icon={Truck}
-          color="blue"
-        />
-        <StatCard
-          label="Offloading"
-          value={String(k.totalOffloading ?? 0)}
-          icon={Fuel}
-          color="purple"
-        />
-        <StatCard
-          label="Payables"
-          value={fmt(k.totalPayables)}
-          icon={Wallet}
-          color="green"
-        />
-        <StatCard
-          label="Active Shifts"
-          value={String(k.totalActiveShifts ?? 0)}
-          icon={Calendar}
-          color="indigo"
-        />
-      </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard
-          label="Balance Due"
-          value={fmt(k.totalDebt)}
-          icon={CreditCard}
-          color="purple"
-        />
-        <StatCard
-          label="Total Expenses"
-          value={fmt(k.totalExpenses)}
-          icon={DollarSign}
-          color="blue"
-        />
-        <StatCard
-          label="Credit Outstanding"
-          value={fmt(k.totalCreditOutstanding)}
-          icon={Wallet}
-          color="green"
-        />
-        <StatCard
-          label="Transactions"
-          value={String(s.salesKpis.transactionCount || 0)}
-          icon={Receipt}
-          color="indigo"
-        />
-      </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard
-          label="Total Revenue"
-          value={fmt(s.salesKpis.totalRevenue)}
-          icon={TrendingUp}
-          color="green"
-        />
-        <StatCard
-          label="Fuel Sold (L)"
-          value={(s.salesKpis.totalFuelSold || 0).toLocaleString()}
-          icon={Fuel}
-          color="blue"
-        />
-      </div>
+        ) : (
+          <>
+            <SectionNav
+              label="Station"
+              items={nav}
+              active={nav.some((n) => n.id === at) ? at : "home"}
+              onChange={setAt}
+            />
+            {at === "ask" && mayAsk ? (
+              <AskChange
+                kinds={kinds}
+                fuels={s.fuelPrices.map((p) => p.label)}
+                customers={s.creditAccounts
+                  .filter((c) => c.status !== "fuel statement")
+                  .map((c) => c.name)}
+                requests={s.requests || []}
+                minutes={s.waitMinutes || 30}
+                station={s.stationName}
+                send={async (kind, data) => {
+                  const wrong = await askChange(
+                    session.pass
+                      ? { pass: session.pass }
+                      : {
+                          code: session.grantCode || "",
+                          grantId:
+                            session.grantId ||
+                            session.accessCodeId.replace(/^grant_/, ""),
+                        },
+                    kind,
+                    data,
+                  );
+                  if (!wrong) onRefresh();
+                  return wrong;
+                }}
+              />
+            ) : view ? (
+              <section aria-label={view.label} className="space-y-4">
+                <h2 className="text-lg font-semibold">{view.label}</h2>
+                {view.body}
+              </section>
+            ) : (
+              <>
+                {(f ||
+                  tabs.includes("credit") ||
+                  tabs.includes("expenses")) && (
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    {f && (
+                      <>
+                        <Stat label="Sold today" value={money(f.today)} />
+                        <Stat
+                          label="The last 7 days"
+                          value={money(f.week)}
+                          note={
+                            more !== null
+                              ? `${Math.abs(Math.round(more))}% ${more >= 0 ? "more" : "less"} than the week before`
+                              : undefined
+                          }
+                        />
+                        <Stat
+                          label="This month"
+                          value={money(f.month)}
+                          note={litres(f.litresMonth)}
+                        />
+                      </>
+                    )}
+                    {tabs.includes("credit") && (
+                      <Stat
+                        label="Customers owe"
+                        value={money(s.reportKpis?.totalDebt)}
+                        tone="warn"
+                      />
+                    )}
+                    {!f && tabs.includes("expenses") && (
+                      <Stat
+                        label="Spent"
+                        value={money(s.reportKpis?.totalExpenses)}
+                      />
+                    )}
+                  </div>
+                )}
+                {s.fuelPrices.length > 0 && (
+                  <section aria-label="Prices" className={box}>
+                    <h2 className="mb-2 font-semibold">Prices today</h2>
+                    <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {s.fuelPrices.map((p) => {
+                        const o = official(p.label);
+                        return (
+                          <li key={p.label} className="text-sm">
+                            <span className="text-gray-700 dark:text-gray-200">
+                              {p.label}
+                            </span>
+                            <span className="block text-xl font-bold tabular-nums">
+                              {p.price > 0 ? money(p.price) : "No price yet"}
+                            </span>
+                            {o !== undefined && p.price > 0 && (
+                              <span
+                                className={`text-xs ${p.price > o ? "text-red-700 dark:text-red-400" : "text-gray-600 dark:text-gray-300"}`}
+                              >
+                                {p.price === o
+                                  ? `EPRA's price for ${s.epra!.town}`
+                                  : `EPRA for ${s.epra!.town}: ${money(o)}`}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                )}
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {f && f.lastShift && (
+                    <section aria-label="Sold each day" className={box}>
+                      <h2 className="mb-2 font-semibold">The last 14 days</h2>
+                      <DayBars days={f.days} money={money} />
+                    </section>
+                  )}
+                  <section aria-label="Your shifts" className={box}>
+                    <h2 className="mb-2 font-semibold">Your shifts</h2>
+                    {next.length ? (
+                      <ul className="divide-y divide-gray-200 text-sm dark:divide-gray-700">
+                        {next.slice(0, 7).map((x) => (
+                          <li
+                            key={`${x.date}${x.start}`}
+                            className="flex flex-wrap justify-between gap-x-3 py-2"
+                          >
+                            <span>{day(x.date)}</span>
+                            <span>
+                              {x.start} to {x.end}
+                              {x.pump && `, ${x.pump}`}
+                              {x.status === "active" && ", at work now"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <Empty>
+                        No shift is planned for {session.memberName || "you"}.
+                      </Empty>
+                    )}
+                  </section>
+                  {s.tankLevels.length > 0 && (
+                    <section aria-label="Tanks" className={box}>
+                      <h2 className="mb-2 font-semibold">In the tanks</h2>
+                      <ul className="space-y-1 text-sm">
+                        {s.tankLevels.map((t) => (
+                          <li
+                            key={t.fuel}
+                            className="flex justify-between gap-3"
+                          >
+                            <span>{getFuelLabel(t.fuel)}</span>
+                            <b className="tabular-nums">{litres(t.closing)}</b>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  {(s.stationPhone || s.stationLocation) && (
+                    <section aria-label="Station" className={box}>
+                      <h2 className="mb-2 flex items-center gap-2 font-semibold">
+                        <Gauge size={16} /> The station
+                      </h2>
+                      <p className="text-sm">{s.stationLocation}</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {s.stationPhone && (
+                          <>
+                            <a
+                              className="btn btn-outline btn-sm !w-auto"
+                              href={`tel:${s.stationPhone}`}
+                            >
+                              <Phone size={14} /> Call
+                            </a>
+                            <a
+                              className="btn btn-outline btn-sm !w-auto"
+                              target="_blank"
+                              rel="noreferrer"
+                              href={whatsappLink(s.stationPhone)}
+                            >
+                              WhatsApp
+                            </a>
+                          </>
+                        )}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
-}
-
-/* ── Small presentational helpers ───────────────────────────────────────── */
-function card(title: string, children: React.ReactNode) {
-  return (
-    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden">
-      <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-        <h3 className="text-sm font-semibold dark:text-white">{title}</h3>
-      </div>
-      <div className="p-4">{children}</div>
-    </div>
-  );
-}
-
-function tableCard(
-  title: string,
-  headers: string[],
-  rows: (string | number)[][],
-) {
-  if (rows.length === 0) {
-    return (
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-          <h3 className="text-sm font-semibold dark:text-white">{title}</h3>
-        </div>
-        <div className="p-4">
-          <Empty text="No data published for this section yet." />
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-100 dark:border-gray-800 overflow-hidden">
-      <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-        <h3 className="text-sm font-semibold dark:text-white">{title}</h3>
-      </div>
-      <div className="overflow-x-auto p-0">
-        <table className="w-full min-w-[480px]">
-          <thead>
-            <tr className="text-left">
-              {headers.map((h, i) => (
-                <th
-                  key={i}
-                  className="px-3 py-2 text-[10px] uppercase tracking-wide text-gray-400 font-semibold"
-                >
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, i) => (
-              <tr
-                key={i}
-                className="border-t border-gray-100 dark:border-gray-800"
-              >
-                {r.map((c, j) => (
-                  <td
-                    key={j}
-                    className={`px-3 py-2 text-xs ${j === 0 ? "dark:text-white" : "text-gray-500"}`}
-                  >
-                    {c}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function StatCard({
-  label,
-  value,
-  icon: Icon,
-  color,
-}: {
-  label: string;
-  value: string;
-  icon: React.ComponentType<{ size?: number; className?: string }>;
-  color: "green" | "blue" | "indigo" | "purple";
-}) {
-  const colorMap = {
-    green: "bg-green-500/10 text-green-600",
-    blue: "bg-blue-500/10 text-blue-600",
-    indigo: "bg-indigo-500/10 text-indigo-600",
-    purple: "bg-purple-500/10 text-purple-600",
-  };
-  return (
-    <div className="bg-white dark:bg-gray-900 rounded-xl p-4 border border-gray-100 dark:border-gray-800">
-      <div className="flex items-center gap-2 mb-2">
-        <div
-          className={`w-8 h-8 rounded-lg flex items-center justify-center ${colorMap[color]}`}
-        >
-          <Icon size={16} />
-        </div>
-        <span className="text-xs text-gray-500">{label}</span>
-      </div>
-      <p className="text-xl font-bold dark:text-white">{value}</p>
-    </div>
-  );
-}
-
-function Empty({ text }: { text: string }) {
-  return <p className="text-xs text-gray-400 text-center py-6">{text}</p>;
 }

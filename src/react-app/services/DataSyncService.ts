@@ -3,7 +3,7 @@ import {
   KENYA_BASE_PRICES,
   KENYA_CITIES as BASE_CITIES,
 } from "@/react-app/config/pricing";
-import { EPRA_CYCLE } from "@/react-app/config/epra-prices";
+import { EPRA_CYCLE, cycleIsCurrent } from "@/react-app/config/epra-prices";
 // DataSyncService - Comprehensive auto-update engine for FuelPro
 // Fetches real-time data from credible internet sources
 // Auto-syncs with precise location for exact fuel prices
@@ -94,7 +94,7 @@ export async function getPriceForLocation(
     isRegional: true,
     cityName: cityData.name,
     transportSurcharge: cityData.transportSurcharge,
-    source: "EPRA Published (15 Aug – 14 Sep 2026)",
+    source: `EPRA (${EPRA_CYCLE.from} to ${EPRA_CYCLE.to})`,
   };
 }
 
@@ -125,7 +125,7 @@ export function getPriceForLocationSync(
     isRegional: true,
     cityName: cityData.name,
     transportSurcharge: cityData.transportSurcharge,
-    source: "EPRA Published (15 Aug – 14 Sep 2026)",
+    source: `EPRA (${EPRA_CYCLE.from} to ${EPRA_CYCLE.to})`,
   };
 }
 
@@ -977,9 +977,10 @@ async function fetchKenyaFuelPrices(): Promise<FuelPriceData | null> {
   markSyncing(key, "EPRA Kenya");
 
   try {
-    let petrolPrice = KENYA_BASE_PRICES.petrol;
-    let dieselPrice = KENYA_BASE_PRICES.diesel;
-    let kerosenePrice = KENYA_BASE_PRICES.kerosene;
+    const stored = cycleIsCurrent(EPRA_CYCLE);
+    let petrolPrice = stored ? KENYA_BASE_PRICES.petrol : 0;
+    let dieselPrice = stored ? KENYA_BASE_PRICES.diesel : 0;
+    let kerosenePrice = stored ? KENYA_BASE_PRICES.kerosene : 0;
     let priceSource = `EPRA (${EPRA_CYCLE.from} to ${EPRA_CYCLE.to})`;
     const response = await fetchWithFallback(["/api/fuel-prices"]);
     const live = response ? await response.json().catch(() => null) : null;
@@ -995,15 +996,16 @@ async function fetchKenyaFuelPrices(): Promise<FuelPriceData | null> {
       kerosenePrice = live.kerosenePrice;
       priceSource = live.source;
     }
-    const regionalPrices: FuelPriceData["regionalPrices"] = KENYA_CITIES.map(
-      (c) => ({
-        city: c.name,
-        petrolPrice: c.petrolPrice,
-        dieselPrice: c.dieselPrice,
-        kerosenePrice: c.kerosenePrice,
-        transportSurcharge: c.transportSurcharge,
-      }),
-    );
+    if (!petrolPrice) throw new Error("EPRA's prices could not be read.");
+    const regionalPrices: FuelPriceData["regionalPrices"] = (
+      stored ? KENYA_CITIES : []
+    ).map((c) => ({
+      city: c.name,
+      petrolPrice: c.petrolPrice,
+      dieselPrice: c.dieselPrice,
+      kerosenePrice: c.kerosenePrice,
+      transportSurcharge: c.transportSurcharge,
+    }));
 
     const data: FuelPriceData = {
       countryCode: "KE",

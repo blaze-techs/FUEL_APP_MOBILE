@@ -128,6 +128,8 @@ export interface StationAccessSession {
    *  refresh resume the SAME session instead of redeeming (and consuming a
    *  use of) the link again. */
   grantCode?: string;
+  /** For qr-grant sessions: the id that redeeming the link gave. */
+  grantId?: string;
 }
 
 const SESSION_STORAGE_KEY = "fuelpro_station_access_session";

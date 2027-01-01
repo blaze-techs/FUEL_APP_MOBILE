@@ -57,14 +57,12 @@ describe("operational prices are never seeded from reference data", () => {
     }
   });
 
-  it("validates a legacy scalar and bus event against the active station market before propagating it", () => {
-    const start = fuelContext.indexOf("// Universal price-propagation effect:");
-    const end = fuelContext.indexOf("// Apply theme to body", start);
-    const block = fuelContext.slice(start, end);
-    expect(block).toMatch(/activeStationCountry/);
-    expect(block).toMatch(/stationIdRef\.current/);
-    expect(block).toMatch(/isPlausibleStationPrice\(/);
-    expect(block).not.toMatch(/getDetectedCountryCode\(\)/);
+  it("never writes the older price fields back to the station's fuel list", () => {
+    // Opening a past shift sets them, and made its price today's price.
+    expect(fuelContext).not.toMatch(/Universal price-propagation effect/);
+    expect(fuelContext.match(/changeFuelList\(/g)).toHaveLength(1);
+    const tracking = read("src/react-app/components/SalesTracking.tsx");
+    expect(tracking).not.toMatch(/SET_PRICES|syncPriceToFuelTypes/);
   });
 
   it("validates bus events before FuelContext persists them", () => {
