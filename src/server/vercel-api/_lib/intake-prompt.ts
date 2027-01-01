@@ -82,6 +82,28 @@ const LISTS = {
     number: text,
     issue_date: text,
     expiry_date: text,
+    page: number,
+  }),
+  agreements: list({
+    title: text,
+    other_party: text,
+    reference: text,
+    start_date: text,
+    end_date: text,
+    amount: number,
+    page: number,
+  }),
+  station_details: list({
+    name: text,
+    tax_pin: text,
+    registration_number: text,
+    vat_number: text,
+    postal_address: text,
+    street: text,
+    town: text,
+    county: text,
+    phone: text,
+    email: text,
   }),
   employees: list({
     name: text,
@@ -155,7 +177,9 @@ WHAT GOES WHERE. Each fact goes into ONE list only.
 - tank_readings: dipstick or tank gauge levels in LITRES. A level given only in millimetres or centimetres is left out.
 - suppliers: a company that sells to the station, when at least a phone number, email or address is printed.
 - permits: licences, permits, certificates and insurance of the station or its vehicles, with their dates.
-- employees: staff lists, payslips and payroll sheets.
+- agreements: contracts, leases, framework agreements and awards to which the station is a party, one entry for each, not one for each page. other_party is the other side. amount only when one sum for the whole contract is printed. A tender notice, minutes or an evaluation report is not an agreement.
+- station_details: the station's own registered details, only from official papers about it (PIN certificate, tax compliance certificate, company registry, licence). At most ONE entry with everything found. tax_pin is a letter, nine digits and a letter.
+- employees: staff lists, payslips and payroll sheets. Committee members, directors, tenderers and officials are not employees.
 
 FLAGS. When one is true, leave that content out of the lists: another reader takes it.
 - has_fuel_certificate: a laboratory or quality certificate with density or sulphur results.
@@ -169,6 +193,8 @@ THE DOCUMENT AS A WHOLE. Always fill this, also when every list is empty.
 - document_party: the company or person it is from, or the customer it is for. Never the station itself. For a permit, the authority that issued it.
 - document_date: the date of the document. For a payslip or monthly report, the month it covers, as YYYY-MM.
 - document_subjects: three to eight single words that say what it is about.
+
+A FILE CAN BE A BUNDLE of many separate papers, for example a tender with certificates, letters and minutes. Treat every paper by itself and list every permit and certificate in it. page is the page of this file on which the paper begins, counting from 1, or the number after "PAGE" where the text has such marks. Names, phone numbers and prices of other companies that only took part in a tender belong in no list.
 
 HOW
 1. Read every digit separately. Compare 1/7, 0/6, 3/8, 5/6 and 4/9 with the same digit elsewhere on the page. Check where commas and points stand: 10,000 and 1,000 are different.

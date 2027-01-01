@@ -106,6 +106,8 @@ export interface CompanyData {
   // Tax compliance configuration (KRA eTIMS/ETR in Kenya, VAT/Tax ID elsewhere)
   kraPin: string;
   vatRegNo: string;
+  /** At the registrar of companies, such as PVT-AB12CD. */
+  registrationNo?: string;
   physicalAddress: string;
   county: string;
   town: string;

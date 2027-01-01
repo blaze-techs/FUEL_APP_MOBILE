@@ -89,7 +89,7 @@ describe("OCR text extraction — real scanned documents", () => {
     expect(ex.issuer).toBe(
       "Business Registration Service (Registrar of Companies)",
     );
-    expect(ex.reference).toBe("0S-02,XD69X"); // "REF NO: 0S-02,XD69X"
+    expect(ex.reference).toBe("CPR/2012/81043"); // not the number of the printout
     // "Date of Registration" is a field label, never a document type.
     expect(ex.permitType).toBeUndefined();
   });
@@ -236,7 +236,7 @@ describe("filename heuristics + merge precedence", () => {
     expect(merged.issuer).toBe(
       "Business Registration Service (Registrar of Companies)",
     );
-    expect(merged.reference).toBe("0S-02,XD69X");
+    expect(merged.reference).toBe("CPR/2012/81043");
   });
 
   it("text-derived structured fields win when the text type is catalogue-matched", () => {

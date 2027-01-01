@@ -252,7 +252,8 @@ async function recognizePass(
   return (await worker.recognize(target, options)).data.text || "";
 }
 
-async function localOcrImage(
+/** Reads a picture on this device, without asking the AI reader. */
+export async function localOcrImage(
   image: Blob | HTMLCanvasElement,
   onProgress?: (p: OcrProgress) => void,
 ): Promise<string> {

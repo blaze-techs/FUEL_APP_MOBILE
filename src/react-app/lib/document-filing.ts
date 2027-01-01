@@ -54,6 +54,8 @@ const KIND_TYPES: Record<IntakeKind, string> = {
   tank: "Inventory",
   supplier: "General",
   permit: "Compliance",
+  agreement: "Legal",
+  business: "Compliance",
   employee: "Payroll",
   quality: "Fuel Document",
 };
