@@ -11,6 +11,13 @@
  * (get / set / delete / getAll), so contexts can adopt it with minimal churn.
  */
 
+import {
+  describeChange,
+  isLogged,
+  logKey,
+  withActivities,
+  type Activity,
+} from "@/react-app/lib/activity-log";
 import { getSupabaseClient } from "@/supabase/client";
 import {
   compressJson,
@@ -32,6 +39,18 @@ import {
 import { joinStoredKey, parseRowId } from "./stored-key";
 
 const COLLECTION = "fuel_data";
+
+/** Who is at this device, for the activity log. */
+function actorName(): string {
+  try {
+    const me = JSON.parse(
+      localStorage.getItem("fuelpro_auth_identity") || "null",
+    );
+    return me?.name || me?.email || me?.phone || "Unknown";
+  } catch {
+    return "Unknown";
+  }
+}
 /** Rows per request in getAll(); must not exceed the API's own limit. */
 const GET_ALL_PAGE = 500;
 const CACHE_PREFIX = "fuelpro_cloud_";
@@ -1167,6 +1186,48 @@ class CloudStorageService {
     await run;
   }
 
+  /** Changes waiting to be written to the activity log, per station. */
+  private noted = new Map<string, Activity[]>();
+  private notedTimer: ReturnType<typeof setTimeout> | null = null;
+  private noteChange(
+    key: string,
+    stationId: string | undefined,
+    base: string,
+    after: unknown,
+  ): void {
+    if (!stationId || !isLogged(key)) return;
+    try {
+      const found = describeChange(key, JSON.parse(base), after);
+      if (!found.length) return;
+      const at = new Date().toISOString();
+      const list = this.noted.get(stationId) ?? [];
+      list.push(
+        ...found.map((f, i) => ({
+          ...f,
+          id: `ac_${Date.now().toString(36)}${i}${Math.random().toString(36).slice(2, 6)}`,
+          at,
+          by: actorName(),
+        })),
+      );
+      this.noted.set(stationId, list);
+      // Together, a little later: a log must not double the traffic.
+      this.notedTimer ??= setTimeout(() => void this.writeNotes(), 6_000);
+    } catch {
+      /* a change that cannot be described is still saved */
+    }
+  }
+  async writeNotes(): Promise<void> {
+    if (this.notedTimer) clearTimeout(this.notedTimer);
+    this.notedTimer = null;
+    const all = [...this.noted];
+    this.noted.clear();
+    for (const [stationId, more] of all) {
+      const key = logKey(more[0].at.slice(0, 7));
+      const now = await this.get<unknown>(key, stationId).catch(() => null);
+      await this.set(key, withActivities(now, more), stationId).catch(() => {});
+    }
+  }
+
   /** Writes in progress, per record. */
   private writing = new Map<string, Promise<void>>();
   private lastTurn = new Map<string, number>();
@@ -1222,6 +1283,7 @@ class CloudStorageService {
         if (answer.ok !== false) {
           if (typeof answer.version === "number")
             inStep(key, stationId, next, answer.version);
+          if (base != null) this.noteChange(key, stationId, base, next);
           break;
         }
         if (attempt >= 4) throw new Error("This record keeps changing.");

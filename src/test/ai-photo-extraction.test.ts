@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
-import { geminiExtractFuelSales   forgetReadings,
+import {
+  geminiExtractFuelSales,
+  forgetReadings,
   readAnyDocument,
 } from "@/react-app/lib/gemini-vision-ocr";
 import handler from "../../api/gemini-ocr";
@@ -112,7 +114,10 @@ describe("client AI relay", () => {
     vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ success: false, error: `Gemini upstream ${status}` }),
+          JSON.stringify({
+            success: false,
+            error: `Gemini upstream ${status}`,
+          }),
           { status },
         ),
     );

@@ -1,1170 +1,905 @@
-import { useState, useEffect, useRef, useMemo } from "react";
-import cloudStorageService from "@/react-app/lib/cloud-storage-service";
-import { getCurrencySymbol } from "../lib/currency";
-import { useAuth } from "@/react-app/context/AuthContext";
-import { useStations } from "@/react-app/context/StationContext";
+/* Expenses: what was typed here, together with the expenses of the shifts, fuel
+ * deliveries and maintenance jobs. Kept in `expenses_data`; the others are read
+ * from their own tabs by lib/spending. */
 import {
-  onTabPayload,
+  Check,
+  Download,
+  ExternalLink,
+  FileText,
+  Pencil,
+  Plus,
+  Receipt,
+  Repeat,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import PeriodPicker from "@/react-app/components/PeriodPicker";
+import SubTabBar from "@/react-app/components/SubTabBar";
+import {
+  Ask,
+  Empty,
+  Field,
+  inputClass,
+  Stat,
+} from "@/react-app/components/ui/Bits";
+import { useAuth } from "@/react-app/context/AuthContext";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useReportPeriod } from "@/react-app/hooks/useReportPeriod";
+import {
+  useSubTabDeepLink,
+  type SubTabPayload,
+} from "@/react-app/hooks/useSubTabDeepLink";
+import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { emit } from "@/react-app/lib/automation-engine";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
+import {
+  switchToTab,
   type ExpensePrefill,
 } from "@/react-app/lib/mpesa-integration-service";
-import { emit } from "@/react-app/lib/automation-engine";
-import {
-  Receipt,
-  Plus,
-  Trash2,
-  Edit3,
-  Save,
-  X,
-  Calendar,
-  Tag,
-  TrendingDown,
-  TrendingUp,
-  Filter,
-  Search,
-  CheckCircle2,
-  AlertTriangle,
-  Download,
-  PieChart,
-  DollarSign,
-  FileText,
-  Zap,
-  Users,
-  Wrench,
-  Truck,
-  Building2,
-  ShoppingCart,
-  BarChart3,
-  Paperclip,
-  Image as ImageIcon,
-  Upload,
-} from "lucide-react";
-import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
-import { getSupabaseClient } from "@/supabase/client";
-import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
-import {
-  readScopedLocal,
-  writeScopedLocal,
-} from "@/react-app/lib/scoped-local-storage";
-import { todayLocalISO } from "@/react-app/lib/dates";
-import { isSpentExpense } from "@/react-app/lib/record-fields";
-import SubTabBar from "@/react-app/components/SubTabBar";
 import { openPrivateFile } from "@/react-app/lib/private-files";
-import { toastError } from "@/react-app/lib/toast";
+import {
+  allSpending,
+  CATEGORIES,
+  categoryLabel,
+  fullExpense,
+  SOURCE_LABELS,
+  type Expense,
+  type SpendSource,
+  type Spending,
+} from "@/react-app/lib/spending";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { formatNumber } from "@/react-app/utils/formatUtils";
+import { getSupabaseClient } from "@/supabase/client";
 
-interface Expense {
-  id: string;
-  date: string;
-  category: string;
-  description: string;
-  amount: number;
-  paymentMethod: string;
-  reference: string;
-  receiptUrl?: string;
-  approvedBy: string;
-  status: "pending" | "approved" | "rejected";
-  stationId: string;
-  createdAt: string;
-}
-
-const STORAGE_KEY = "fuelpro_expenses_v2";
-const CLOUD_KEY = "expenses_data";
-
-const EXPENSE_CATEGORIES = [
-  { value: "fuel_purchase", label: "Fuel Purchase", icon: Zap },
-  { value: "salaries", label: "Salaries & Wages", icon: Users },
-  { value: "maintenance", label: "Maintenance", icon: Wrench },
-  { value: "transport", label: "Transport & Logistics", icon: Truck },
-  { value: "rent", label: "Rent & Utilities", icon: Building2 },
-  { value: "supplies", label: "Office Supplies", icon: ShoppingCart },
-  { value: "taxes", label: "Taxes & Licenses", icon: Receipt },
-  { value: "other", label: "Other", icon: FileText },
-];
-
-const PAYMENT_METHODS = ["Cash", "Bank Transfer", "M-PESA", "Card", "Cheque"];
-
-const VALID_STATUSES: Expense["status"][] = ["pending", "approved", "rejected"];
-const VALID_CATEGORIES = EXPENSE_CATEGORIES.map((c) => c.value);
-
-/**
- * Normalize an expense from cloud/localStorage so it always has every field
- * the UI expects. Cloud data may be partial (older app versions, API imports,
- * or cross-device sync where the record was created with a subset of fields).
- * Without this, rendering crashes with
- * "Cannot read properties of undefined (reading 'toLowerCase'/'toLocaleString')".
- */
-function normalizeExpense(e: Partial<Expense> | null | undefined): Expense {
-  const id =
-    e?.id || `exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const status = VALID_STATUSES.includes(e?.status as Expense["status"])
-    ? (e!.status as Expense["status"])
-    : "pending";
-  const category = VALID_CATEGORIES.includes(e?.category)
-    ? e!.category
-    : "other";
-  return {
-    id,
-    date: e?.date ?? todayLocalISO(),
-    category,
-    description: e?.description ?? "",
-    amount: typeof e?.amount === "number" ? e.amount : 0,
-    paymentMethod: e?.paymentMethod ?? "Bank Transfer",
-    reference: e?.reference ?? "",
-    receiptUrl: e?.receiptUrl,
-    approvedBy: e?.approvedBy ?? "",
-    status,
-    stationId: e?.stationId ?? "default",
-    createdAt: e?.createdAt ?? new Date().toISOString(),
-  };
-}
-
-function normalizeExpenses(arr: unknown): Expense[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.map((e) => normalizeExpense(e as Partial<Expense>));
-}
-
-function loadExpenses(): Expense[] {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) return normalizeExpenses(JSON.parse(saved));
-  } catch {
-    /* ignore */
-  }
-  return [];
-}
+const METHODS = ["Cash", "M-PESA", "Bank Transfer", "Card", "Cheque"];
+const TONES: Record<Expense["status"], string> = {
+  pending: "bg-amber-100 text-amber-900",
+  approved: "bg-emerald-100 text-emerald-900",
+  rejected: "bg-red-100 text-red-900",
+};
+const blank = () => ({
+  date: todayLocalISO(),
+  category: "other",
+  description: "",
+  amount: "",
+  paymentMethod: "Cash",
+  reference: "",
+  vendor: "",
+  receiptUrl: "",
+  monthly: false,
+});
 
 export default function ExpenseTracker() {
   const { user } = useAuth();
+  const { state } = useFuel();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  // Resolve the currency symbol from the React-context station (not the
-  // synchronous localStorage read) so it's correct on fresh devices before
-  // the station data is written to localStorage, and for multi-currency
-  // stations. Mirrors the SalesInvoices useCurrencySymbol pattern.
-  const currencySymbol = useMemo(
-    () =>
-      getCurrencySymbol(
-        (currentStation as any)?.companyCurrency ||
-          (currentStation as any)?.currency,
-      ),
-    [currentStation],
+  const currency = getCurrencySymbol(currentStation?.currency);
+  const money = (n: number) => `${currency} ${formatNumber(n, 2)}`;
+  const { data, setData } = useCloudKV<Expense[]>(
+    "expenses_data",
+    stationId,
+    [],
   );
-  const [expenses, setExpenses] = useState<Expense[]>(() => {
-    const cloudCached = cloudStorageService.getCached<unknown[]>(
-      "expenses_data",
-      stationId,
+  const { data: jobs } = useCloudKV<any[]>(
+    "maintenance_records",
+    stationId,
+    [],
+  );
+  const { data: budget, setData: setBudget } = useCloudKV<number>(
+    "expense_budget",
+    stationId,
+    0,
+  );
+  const [view, setView] = useState<"list" | "analytics">("list");
+  const period = useReportPeriod();
+  const [form, setForm] = useState<ReturnType<typeof blank> | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [source, setSource] = useState<SpendSource | "all">("all");
+  const [status, setStatus] = useState("all");
+  const [limit, setLimit] = useState(30);
+  const [deleting, setDeleting] = useState<Expense | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [newBudget, setNewBudget] = useState("");
+  const receipt = useRef<HTMLInputElement>(null);
+  const by = user?.name || user?.email?.split("@")[0] || "";
+
+  // Payroll, Maintenance and others send a cost here to be recorded.
+  const take = useCallback((payload: SubTabPayload) => {
+    const p = payload as ExpensePrefill;
+    if (!p.amount && !p.description) return;
+    setView("list");
+    setEditing(null);
+    setForm({
+      ...blank(),
+      category: CATEGORIES.some((c) => c.id === p.category)
+        ? p.category!
+        : "other",
+      description: p.description || "",
+      amount: p.amount ? String(p.amount) : "",
+      paymentMethod: p.paymentMethod || "Bank Transfer",
+      reference: p.reference || "",
+    });
+  }, []);
+  useSubTabDeepLink("expenses", setView, take);
+
+  const all = useMemo(
+    () =>
+      allSpending({
+        expenses: data,
+        history: state.salesHistory,
+        deliveries: state.offloadingRecords,
+        maintenance: jobs,
+      }),
+    [data, state.salesHistory, state.offloadingRecords, jobs],
+  );
+  const inPeriod = all.filter(
+    (s) => s.date >= period.from && s.date <= period.to,
+  );
+  const q = search.trim().toLowerCase();
+  const shown = inPeriod.filter(
+    (s) =>
+      (category === "all" || s.category === category) &&
+      (source === "all" || s.source === source) &&
+      (status === "all" || s.expense?.status === status) &&
+      (!q ||
+        `${s.description} ${s.expense?.reference || ""} ${s.expense?.vendor || ""}`
+          .toLowerCase()
+          .includes(q)),
+  );
+  const sum = (l: Spending[]) => l.reduce((t, s) => t + s.amount, 0);
+  const counted = inPeriod.filter((s) => s.counted);
+  const fuel = inPeriod.filter((s) => s.source === "delivery");
+  const pending = inPeriod.filter((s) => s.expense?.status === "pending");
+  const loose = inPeriod.filter((s) => s.source === "maintenance");
+
+  const thisMonth = todayLocalISO().slice(0, 7);
+  const monthSpent = sum(
+    all.filter((s) => s.counted && s.date.startsWith(thisMonth)),
+  );
+  const limitThisMonth = Number(budget) || 0;
+  /** Monthly costs of last month that are not written down this month. */
+  const due = useMemo(() => {
+    const typed = all.flatMap((s) => (s.expense ? [s.expense] : []));
+    const names = new Set(
+      typed
+        .filter((e) => e.date.startsWith(thisMonth))
+        .map((e) => e.description.toLowerCase()),
     );
-    if (Array.isArray(cloudCached)) return normalizeExpenses(cloudCached);
-    return loadExpenses();
-  });
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [dateRange, setDateRange] = useState({ from: "", to: "" });
-  const [notification, setNotification] = useState<{
-    message: string;
-    type: "success" | "warning";
-  } | null>(null);
-  const [activeView, setActiveView] = useState<"list" | "analytics">("list");
-  useSubTabDeepLink("expenses", setActiveView);
+    const seen = new Set<string>();
+    return typed.filter((e) => {
+      const name = e.description.toLowerCase();
+      if (!e.monthly || names.has(name) || seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    });
+  }, [all, thisMonth]);
 
-  // Prevents the save effect from overwriting cloud data with default empty
-  // state before the initial cloud load completes (cross-device overwrite race).
-  const cloudLoadCompleteRef = useRef(false);
-
-  // Guards against the real-time subscribe callback overwriting uncommitted
-  // local changes. When the user adds/edits/deletes an expense, we set this
-  // ref so the echo from our own cloud write doesn't wipe local state.
-  const localModifiedRef = useRef(false);
-  const localModifiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const flagLocalModified = () => {
-    localModifiedRef.current = true;
-    if (localModifiedTimer.current) clearTimeout(localModifiedTimer.current);
-    localModifiedTimer.current = setTimeout(() => {
-      localModifiedRef.current = false;
-    }, 3000);
+  const change = (id: string, d: Partial<Expense>) =>
+    setData((list) =>
+      (list || []).map((e) => (e.id === id ? { ...e, ...d } : e)),
+    );
+  const add = (d: Partial<Expense>) => {
+    const e: Expense = {
+      ...fullExpense({ ...d, id: "x" }),
+      id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      stationId: stationId || "default",
+      createdAt: new Date().toISOString(),
+    };
+    setData((list) => [e, ...(list || [])]);
+    emit({
+      type: "expense:created",
+      stationId: e.stationId,
+      amount: e.amount,
+      category: e.category,
+    });
   };
 
-  // Refs for post-load flush so the cloud write reads the latest state.
-  const expensesRef = useRef(expenses);
-  expensesRef.current = expenses;
+  const save = () => {
+    if (!form) return;
+    const amount = Number(form.amount);
+    if (!form.description.trim()) return toastError("Say what it was for.");
+    if (!(amount > 0)) return toastError("Enter the amount.");
+    if (!form.date) return toastError("Enter the date.");
+    const d = {
+      ...form,
+      amount,
+      description: form.description.trim(),
+      reference: form.reference.trim(),
+      vendor: form.vendor.trim(),
+      receiptUrl: form.receiptUrl || undefined,
+    };
+    const twin = all.find(
+      (s) =>
+        s.id !== editing &&
+        s.date === d.date &&
+        Math.abs(s.amount - amount) < 0.01 &&
+        s.description.toLowerCase().startsWith(d.description.toLowerCase()),
+    );
+    if (twin && !editing)
+      return toastError(
+        `This is written down already, under ${SOURCE_LABELS[twin.source]}.`,
+      );
+    if (editing) change(editing, d);
+    else add({ ...d, status: "pending", approvedBy: "" });
+    toastSuccess(editing ? "Expense changed." : "Expense saved.");
+    setForm(null);
+    setEditing(null);
+  };
 
-  const [formData, setFormData] = useState<Partial<Expense>>({
-    date: todayLocalISO(),
-    category: "fuel_purchase",
-    description: "",
-    amount: 0,
-    paymentMethod: "Bank Transfer",
-    reference: "",
-    approvedBy: "",
-    status: "pending",
-  });
-  const [receiptUploading, setReceiptUploading] = useState(false);
-
-  // Upload a receipt (photo/PDF) to Supabase Storage and attach its public URL
-  // to the expense. RLS policies allow uploads under documents/<uid>/... so the
-  // receipt lives with the user's other files and renders cross-device.
-  const handleReceiptUpload = async (file: File) => {
+  const attach = async (file?: File) => {
     if (!file) return;
-    if (!formData.description) {
-      setFormError("Add a description before attaching the receipt.");
-      return;
-    }
-    setReceiptUploading(true);
+    if (file.size > 20_000_000)
+      return toastError("The receipt is bigger than 20 MB.");
+    setUploading(true);
     try {
       const client = getSupabaseClient();
-      const {
-        data: { user },
-      } = await client.auth.getUser();
-      if (!user) throw new Error("You must be logged in to upload receipts");
-      const ext = (file.name.split(".").pop() || "png").toLowerCase();
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60);
-      const path = `documents/${user.id}/receipts/${Date.now()}_${safeName}${safeName.toLowerCase().endsWith(`.${ext}`) ? "" : `.${ext}`}`;
-      const { error: upErr } = await client.storage
+      const { data: auth } = await client.auth.getUser();
+      if (!auth.user) throw new Error("Log in again to add the receipt.");
+      const name = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-60);
+      const path = `documents/${auth.user.id}/receipts/${Date.now()}_${name}`;
+      const { error } = await client.storage
         .from("fuelpro-files")
         .upload(path, file, { cacheControl: "3600", upsert: false });
-      if (upErr) throw new Error(`Receipt upload failed: ${upErr.message}`);
-      const { data: urlData } = client.storage
-        .from("fuelpro-files")
-        .getPublicUrl(path);
-      setFormData((f) => ({ ...f, receiptUrl: urlData?.publicUrl ?? "" }));
-    } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : "Receipt upload failed",
-      );
+      if (error) throw new Error(error.message);
+      const url = client.storage.from("fuelpro-files").getPublicUrl(path)
+        .data.publicUrl;
+      setForm((f) => (f ? { ...f, receiptUrl: url } : f));
+    } catch (e) {
+      toastError(`The receipt was not saved: ${(e as Error).message}`);
     } finally {
-      setReceiptUploading(false);
+      setUploading(false);
     }
   };
 
-  const [formError, setFormError] = useState("");
-  const viewReceipt = (address: string) =>
-    openPrivateFile(address).catch(() =>
-      toastError("Could not open the receipt. Check your connection."),
-    );
-
-  // Interlink receiver: PayrollSystem and MaintenanceTracker call
-  // navigateToTab("expenses", <ExpensePrefill>) to record a payroll/maintenance
-  // cost as an expense — open the form pre-filled with the category + amount.
-  useEffect(() => {
-    return onTabPayload("expenses", (raw) => {
-      const p = (raw || {}) as ExpensePrefill;
-      if (Object.keys(p).length === 0) return;
-      setActiveView("list");
-      setEditingId(null);
-      setFormData({
-        date: todayLocalISO(),
-        category: p.category || "other",
-        description: p.description || "",
-        amount: p.amount ?? 0,
-        paymentMethod: p.paymentMethod || "Bank Transfer",
-        reference: p.reference || "",
-        approvedBy: "",
-        status: "pending",
-      });
-      setShowForm(true);
-    });
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(expenses));
-    if (!cloudLoadCompleteRef.current) return; // skip until cloud load done
-    cloudStorageService.set(CLOUD_KEY, expenses, stationId).catch((err) => {
-      console.error("ExpenseTracker cloud save failed:", err);
-    });
-  }, [expenses, stationId]);
-
-  // Load from cloud on mount AND when the station changes (cross-device +
-  // per-station sync). Each station has its own isolated expense set.
-  useEffect(() => {
-    if (!user) return;
-    cloudLoadCompleteRef.current = false;
-    let cancelled = false;
-    (async () => {
-      try {
-        const cloud = await cloudStorageService.get<unknown>(
-          CLOUD_KEY,
-          stationId,
-        );
-        if (!cancelled) setExpenses(normalizeExpenses(cloud));
-      } finally {
-        if (!cancelled) cloudLoadCompleteRef.current = true;
-      }
-    })();
-    // Real-time cross-device sync: another device updates expenses_data.
-    // Guard against echo overwrites: skip if we just made a local change.
-    const unsub = cloudStorageService.subscribe<unknown>(
-      CLOUD_KEY,
-      stationId,
-      (val) => {
-        if (localModifiedRef.current) return false;
-        setExpenses(normalizeExpenses(val));
-      },
-    );
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [user, stationId]);
-
-  // Post-load flush: if the user made changes before/during the cloud load,
-  // re-push the latest local state to cloud so it's not lost.
-  useEffect(() => {
-    if (cloudLoadCompleteRef.current && localModifiedRef.current) {
-      cloudStorageService
-        .set(CLOUD_KEY, expensesRef.current, stationId)
-        .catch(() => {});
-    }
-  }, [cloudLoadCompleteRef.current]);
-
-  useEffect(() => {
-    return () => {
-      if (localModifiedTimer.current) clearTimeout(localModifiedTimer.current);
-    };
-  }, []);
-
-  const showNotification = (
-    message: string,
-    type: "success" | "warning" = "success",
-  ) => {
-    setNotification({ message, type });
-    setTimeout(() => setNotification(null), 3000);
-  };
-
-  const filtered = (expenses || []).filter((e) => {
-    const matchesSearch =
-      (e.description || "")
-        .toLowerCase()
-        .includes((searchTerm || "").toLowerCase()) ||
-      (e.reference || "")
-        .toLowerCase()
-        .includes((searchTerm || "").toLowerCase());
-    const matchesCategory =
-      categoryFilter === "all" || e.category === categoryFilter;
-    const matchesStatus = statusFilter === "all" || e.status === statusFilter;
-    const matchesFrom = !dateRange.from || (e.date || "") >= dateRange.from;
-    const matchesTo = !dateRange.to || (e.date || "") <= dateRange.to;
-    return (
-      matchesSearch &&
-      matchesCategory &&
-      matchesStatus &&
-      matchesFrom &&
-      matchesTo
-    );
-  });
-
-  // Rejected claims were never paid: they stay listed but are not spending.
-  const spent = filtered.filter(isSpentExpense);
-  const totalExpenses = spent.reduce((s, e) => s + (e.amount || 0), 0);
-  const approvedTotal = filtered
-    .filter((e) => e.status === "approved")
-    .reduce((s, e) => s + (e.amount || 0), 0);
-  const pendingTotal = filtered
-    .filter((e) => e.status === "pending")
-    .reduce((s, e) => s + (e.amount || 0), 0);
-
-  const byCategory = (EXPENSE_CATEGORIES || [])
-    .map((cat) => ({
-      ...cat,
-      total: spent
-        .filter((e) => e.category === cat.value)
-        .reduce((s, e) => s + (e.amount || 0), 0),
-      count: spent.filter((e) => e.category === cat.value).length,
-    }))
+  const byCategory = CATEGORIES.map((c) => ({
+    ...c,
+    total: sum(counted.filter((s) => s.category === c.id)),
+    count: counted.filter((s) => s.category === c.id).length,
+  }))
     .filter((c) => c.total > 0)
     .sort((a, b) => b.total - a.total);
-
-  // Monthly budget (cloud-backed, cross-device)
-  const [monthlyBudget, setMonthlyBudget] = useState<number>(() => {
-    try {
-      const saved = readScopedLocal("fuelpro_expense_budget", null);
-      if (saved) return Number(JSON.parse(saved)) || 0;
-    } catch {
-      /* */
-    }
-    return 0;
-  });
-  const [budgetInput, setBudgetInput] = useState<string>(
-    monthlyBudget > 0 ? String(monthlyBudget) : "",
-  );
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const cloud = await cloudStorageService.get<number>(
-        "expense_budget",
-        stationId,
-      );
-      if (!cancelled && typeof cloud === "number" && cloud > 0) {
-        setMonthlyBudget(cloud);
-        setBudgetInput(String(cloud));
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [stationId]);
-
-  const saveBudget = () => {
-    const val = Number(budgetInput) || 0;
-    setMonthlyBudget(val);
-    try {
-      writeScopedLocal("fuelpro_expense_budget", JSON.stringify(val));
-    } catch {
-      /* */
-    }
-    cloudStorageService.set("expense_budget", val, stationId).catch(() => {});
-    showNotification(val > 0 ? "Monthly budget saved" : "Budget cleared");
-  };
-
-  // Current-month spend
-  const now = new Date();
-  const monthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const monthSpend = expenses
-    .filter((e) => isSpentExpense(e) && (e.date || "").startsWith(monthStr))
-    .reduce((s, e) => s + (e.amount || 0), 0);
-  const budgetPct =
-    monthlyBudget > 0 ? Math.min(100, (monthSpend / monthlyBudget) * 100) : 0;
-  const budgetRemaining = monthlyBudget - monthSpend;
-  const overBudget = monthlyBudget > 0 && monthSpend > monthlyBudget;
-
-  const handleSave = () => {
-    if (!formData.description || !formData.amount) {
-      showNotification("Description and amount are required", "warning");
-      return;
-    }
-    const realStationId = currentStation?.id || "default";
-    if (editingId) {
-      flagLocalModified();
-      setExpenses((prev) =>
-        prev.map((e) =>
-          e.id === editingId
-            ? ({ ...e, ...formData, stationId: realStationId } as Expense)
-            : e,
-        ),
-      );
-      showNotification("Expense updated");
-    } else {
-      flagLocalModified();
-      setExpenses((prev) => [
-        {
-          ...(formData as Expense),
-          id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          stationId: realStationId,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev,
-      ]);
-      // Notify the automation engine that a new expense was recorded so it
-      // can react (e.g. refresh dashboards, log shift totals). Emitted here
-      // because the cloud sync below is fire-and-forget and we already have
-      // the values locally — no need to await the storage write.
-      emit({
-        type: "expense:created",
-        stationId: realStationId,
-        amount: Number(formData.amount) || 0,
-        category: formData.category || "",
-      });
-      showNotification("Expense added");
-    }
-    setShowForm(false);
-    setEditingId(null);
-    setFormError("");
-  };
-
-  const handleDelete = (id: string) => {
-    if (confirm("Delete this expense?")) {
-      flagLocalModified();
-      setExpenses((prev) => prev.filter((e) => e.id !== id));
-      showNotification("Expense deleted");
-    }
-  };
-
-  const updateStatus = (id: string, newStatus: Expense["status"]) => {
-    flagLocalModified();
-    setExpenses((prev) =>
-      prev.map((e) => (e.id === id ? { ...e, status: newStatus } : e)),
-    );
-    showNotification(`Expense ${newStatus}`);
-  };
-
-  const statusColors: Record<string, string> = {
-    pending: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-    approved: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-    rejected: "bg-red-500/10 text-red-600 dark:text-red-400",
-  };
-  const DEFAULT_STATUS_COLOR =
-    "bg-gray-500/10 text-gray-600 dark:text-gray-500 dark:text-gray-400";
-
-  const catColors: Record<string, string> = {
-    fuel_purchase: "text-amber-500",
-    salaries: "text-blue-500",
-    maintenance: "text-red-500",
-    transport: "text-purple-500",
-    rent: "text-green-500",
-    supplies: "text-gray-500",
-    taxes: "text-orange-500",
-    other: "text-gray-500 dark:text-gray-400",
-  };
-  const DEFAULT_CAT_COLOR = "text-gray-500";
+  const months = [...new Set(all.map((s) => s.date.slice(0, 7)))]
+    .filter(Boolean)
+    .sort()
+    .slice(-12)
+    .map((m) => ({
+      m,
+      total: sum(all.filter((s) => s.counted && s.date.startsWith(m))),
+      fuel: sum(
+        all.filter((s) => s.source === "delivery" && s.date.startsWith(m)),
+      ),
+    }));
+  const most = Math.max(1, ...months.map((m) => Math.max(m.total, m.fuel)));
 
   return (
-    <div
-      className="p-4 md:p-6 space-y-4 fp-motion-enter"
-      data-ux-surface="expenses"
-    >
-      {notification && (
-        <div
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-xl border shadow-lg flex items-center gap-2 ${notification.type === "success" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "bg-amber-500/10 border-amber-500/30 text-amber-400"}`}
-        >
-          {notification.type === "success" ? (
-            <CheckCircle2 size={16} />
-          ) : (
-            <AlertTriangle size={16} />
-          )}
-          <span className="text-sm">{notification.message}</span>
-        </div>
-      )}
-
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-5" data-ux-surface="expenses">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-gray-900 dark:text-gray-900 dark:text-white flex items-center gap-2">
-            <Receipt size={22} className="text-amber-500" /> Expense Tracker
+          <h2 className="flex items-center gap-2 text-2xl font-bold">
+            <Receipt size={24} className="text-amber-600 dark:text-amber-400" />
+            Expenses
           </h2>
-          <p className="text-sm text-gray-500 mt-1">
-            Track operational expenses and approvals
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Written here, on the shift pages, and in other tabs.
           </p>
         </div>
-        <SubTabBar
-          tabs={[
-            { id: "list", label: "Records" },
-            { id: "analytics", label: "Analytics" },
-          ]}
-          active={activeView}
-          onChange={(id) => setActiveView(id as typeof activeView)}
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            setEditing(null);
+            setForm(form ? null : blank());
+          }}
+        >
+          <Plus size={16} /> Add Expense
+        </button>
+      </div>
+      <SubTabBar
+        tabs={[
+          { id: "list", label: "Records", icon: FileText },
+          { id: "analytics", label: "Analytics", icon: Receipt },
+        ]}
+        active={view}
+        onChange={(id) => setView(id as typeof view)}
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="Expenses"
+          value={money(sum(counted))}
+          note={`${counted.length} in this period`}
+        />
+        <Stat
+          label="Fuel bought"
+          value={money(sum(fuel))}
+          note="Not in expenses: it is a cost when sold"
+        />
+        <Stat
+          label="Waiting for approval"
+          value={money(sum(pending))}
+          tone={pending.length ? "warn" : "good"}
+          note={`${pending.length} to check`}
+        />
+        <Stat
+          label="This month"
+          value={money(monthSpent)}
+          tone={limitThisMonth && monthSpent > limitThisMonth ? "bad" : "plain"}
+          note={
+            limitThisMonth
+              ? monthSpent > limitThisMonth
+                ? `${money(monthSpent - limitThisMonth)} over the budget`
+                : `${money(limitThisMonth - monthSpent)} left of the budget`
+              : "No budget set"
+          }
         />
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <div className="flex items-center gap-2 mb-1">
-            <TrendingDown size={14} className="text-red-500" />
-            <span className="text-xs text-gray-500">Total Expenses</span>
-          </div>
-          <p className="text-xl font-bold text-gray-900 dark:text-gray-900 dark:text-white">
-            {currencySymbol} {(totalExpenses || 0).toLocaleString()}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <div className="flex items-center gap-2 mb-1">
-            <CheckCircle2 size={14} className="text-emerald-500" />
-            <span className="text-xs text-gray-500">Approved</span>
-          </div>
-          <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
-            {currencySymbol} {(approvedTotal || 0).toLocaleString()}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <div className="flex items-center gap-2 mb-1">
-            <AlertTriangle size={14} className="text-amber-500" />
-            <span className="text-xs text-gray-500">Pending</span>
-          </div>
-          <p className="text-xl font-bold text-amber-600 dark:text-amber-400">
-            {currencySymbol} {(pendingTotal || 0).toLocaleString()}
-          </p>
-        </div>
-      </div>
-
-      {/* Monthly Budget Alert */}
-      {monthlyBudget > 0 && (
-        <div
-          className={`rounded-xl border p-4 ${overBudget ? "bg-red-50 dark:bg-red-900/10 border-red-200 dark:border-red-800" : budgetPct >= 80 ? "bg-amber-50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800" : "bg-emerald-50 dark:bg-emerald-900/10 border-emerald-200 dark:border-emerald-800"}`}
+      {form && (
+        <form
+          className="card space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
         >
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              {overBudget ? (
-                <AlertTriangle size={16} className="text-red-500" />
-              ) : (
-                <TrendingUp size={16} className="text-emerald-500" />
-              )}
-              <span
-                className={`text-sm font-medium ${overBudget ? "text-red-700 dark:text-red-400" : budgetPct >= 80 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"}`}
+          <h3 className="font-semibold">
+            {editing ? "Change expense" : "New expense"}
+          </h3>
+          <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="What for" className="sm:col-span-2">
+              <input
+                autoFocus
+                className={inputClass}
+                value={form.description}
+                onChange={(e) =>
+                  setForm({ ...form, description: e.target.value })
+                }
+              />
+            </Field>
+            <Field label={`Amount (${currency})`}>
+              <input
+                inputMode="decimal"
+                className={inputClass}
+                value={form.amount}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    amount: e.target.value.replace(/,/g, ""),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Date">
+              <input
+                type="date"
+                className={inputClass}
+                value={form.date}
+                onChange={(e) => setForm({ ...form, date: e.target.value })}
+              />
+            </Field>
+            <Field label="Category">
+              <select
+                className={inputClass}
+                value={form.category}
+                onChange={(e) => setForm({ ...form, category: e.target.value })}
               >
-                {overBudget
-                  ? `Over budget by ${currencySymbol} ${Math.abs(budgetRemaining).toLocaleString()}`
-                  : `${currencySymbol} ${budgetRemaining.toLocaleString()} remaining this month`}
-              </span>
-            </div>
-            <span className="text-xs text-gray-500">
-              {currencySymbol} {monthSpend.toLocaleString()} / {currencySymbol}{" "}
-              {monthlyBudget.toLocaleString()} ({budgetPct.toFixed(0)}%)
-            </span>
+                {CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Paid to">
+              <input
+                className={inputClass}
+                value={form.vendor}
+                onChange={(e) => setForm({ ...form, vendor: e.target.value })}
+              />
+            </Field>
+            <Field label="Paid by">
+              <select
+                className={inputClass}
+                value={form.paymentMethod}
+                onChange={(e) =>
+                  setForm({ ...form, paymentMethod: e.target.value })
+                }
+              >
+                {[...new Set([...METHODS, form.paymentMethod])].map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Receipt no. or M-PESA code">
+              <input
+                className={inputClass}
+                value={form.reference}
+                onChange={(e) =>
+                  setForm({ ...form, reference: e.target.value })
+                }
+              />
+            </Field>
           </div>
-          <div className="h-2 bg-white/50 dark:bg-gray-700/50 rounded-full overflow-hidden mt-2">
-            <div
-              className={`h-full rounded-full transition-all ${overBudget ? "bg-red-500" : budgetPct >= 80 ? "bg-amber-500" : "bg-emerald-500"}`}
-              style={{ width: `${Math.min(budgetPct, 100)}%` }}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={form.monthly}
+                onChange={(e) =>
+                  setForm({ ...form, monthly: e.target.checked })
+                }
+              />
+              Comes back every month
+            </label>
+            <input
+              ref={receipt}
+              type="file"
+              accept="image/*,application/pdf"
+              className="hidden"
+              aria-label="Receipt"
+              data-intake="expense"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                void attach(f);
+              }}
             />
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={uploading}
+              onClick={() => receipt.current?.click()}
+            >
+              <Upload size={16} />
+              {uploading
+                ? "Saving receipt"
+                : form.receiptUrl
+                  ? "Change receipt"
+                  : "Add receipt"}
+            </button>
+            {form.receiptUrl && (
+              <button
+                type="button"
+                className="text-sm underline"
+                onClick={() => setForm({ ...form, receiptUrl: "" })}
+              >
+                Take receipt off
+              </button>
+            )}
           </div>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={uploading}
+            >
+              {editing ? "Save changes" : "Save expense"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                setForm(null);
+                setEditing(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {due.length > 0 && view === "list" && (
+        <div className="card space-y-2">
+          <h3 className="flex items-center gap-2 font-semibold">
+            <Repeat size={16} /> Monthly costs not written down yet this month
+          </h3>
+          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+            {due.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">{e.description}</span>
+                <span className="tabular-nums">{money(e.amount)}</span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    add({
+                      ...e,
+                      date: todayLocalISO(),
+                      status: "pending",
+                      approvedBy: "",
+                      reference: "",
+                      receiptUrl: undefined,
+                    });
+                    toastSuccess(`${e.description} added for this month.`);
+                  }}
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  className="p-2"
+                  aria-label={`${e.description} no longer comes back every month`}
+                  onClick={() => change(e.id, { monthly: false })}
+                >
+                  <X size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
-      {activeView === "list" ? (
-        <>
-          {/* Filters */}
-          <div className="flex flex-col md:flex-row gap-3 flex-wrap">
-            <div className="relative flex-1 min-w-[200px]">
+      {view === "analytics" ? (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <section className="card space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold">By category</h3>
+              <PeriodPicker value={period.period} onChange={period.setPeriod} />
+            </div>
+            {byCategory.length === 0 ? (
+              <Empty>No expenses in this period.</Empty>
+            ) : (
+              byCategory.map((c) => (
+                <div key={c.id}>
+                  <div className="mb-1 flex justify-between gap-2 text-sm">
+                    <span>
+                      {c.label} ({c.count})
+                    </span>
+                    <span className="tabular-nums">
+                      {money(c.total)},{" "}
+                      {((c.total / sum(counted)) * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                    <div
+                      className="h-full bg-amber-500"
+                      style={{
+                        width: `${(c.total / byCategory[0].total) * 100}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+          <section className="card space-y-3">
+            <h3 className="font-semibold">By month</h3>
+            {months.length === 0 ? (
+              <Empty>Nothing yet.</Empty>
+            ) : (
+              months.map((m) => (
+                <div key={m.m} className="text-sm">
+                  <div className="mb-1 flex justify-between gap-2">
+                    <span>{m.m}</span>
+                    <span className="tabular-nums">
+                      {money(m.total)}
+                      {m.fuel > 0 && `, fuel ${money(m.fuel)}`}
+                    </span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                    <div
+                      className="h-full bg-amber-500"
+                      style={{ width: `${(m.total / most) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+          <form
+            className="card flex flex-wrap items-end gap-2 lg:col-span-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = Number(newBudget);
+              if (newBudget.trim() === "" || !(n >= 0))
+                return toastError("Enter an amount, or 0 for no budget.");
+              setBudget(n);
+              setNewBudget("");
+              toastSuccess(n ? "Budget saved." : "No budget any more.");
+            }}
+          >
+            <Field
+              label={`Budget for a month (${currency})`}
+              className="min-w-[12rem] flex-1"
+            >
+              <input
+                inputMode="decimal"
+                className={inputClass}
+                placeholder={limitThisMonth ? String(limitThisMonth) : "0"}
+                value={newBudget}
+                onChange={(e) => setNewBudget(e.target.value)}
+              />
+            </Field>
+            <button type="submit" className="btn btn-primary">
+              Save budget
+            </button>
+          </form>
+        </div>
+      ) : (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[12rem] flex-1">
               <Search
                 size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400"
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
               />
               <input
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search expenses..."
-                className="w-full pl-9 pr-4 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                aria-label="Search expenses"
+                placeholder="What, who or reference"
+                className={`${inputClass} pl-9`}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
               />
             </div>
+            <PeriodPicker value={period.period} onChange={period.setPeriod} />
             <select
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              className="px-4 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-gray-300 focus:outline-none"
+              aria-label="Category"
+              className={`${inputClass} !w-auto`}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
             >
-              <option value="all">All Categories</option>
-              {EXPENSE_CATEGORIES.map((c) => (
-                <option key={c.value} value={c.value}>
+              <option value="all">All categories</option>
+              {CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>
                   {c.label}
                 </option>
               ))}
             </select>
             <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-4 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-gray-300 focus:outline-none"
+              aria-label="From"
+              className={`${inputClass} !w-auto`}
+              value={source}
+              onChange={(e) => setSource(e.target.value as typeof source)}
             >
-              <option value="all">All Status</option>
+              <option value="all">All tabs</option>
+              {Object.entries(SOURCE_LABELS).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Status"
+              className={`${inputClass} !w-auto`}
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="all">Any status</option>
               <option value="pending">Pending</option>
               <option value="approved">Approved</option>
               <option value="rejected">Rejected</option>
             </select>
             <button
-              onClick={() => {
-                setShowForm(true);
-                setEditingId(null);
-                setFormData({
-                  date: todayLocalISO(),
-                  category: "fuel_purchase",
-                  description: "",
-                  amount: 0,
-                  paymentMethod: "Bank Transfer",
-                  reference: "",
-                  approvedBy: "",
-                  status: "pending",
-                });
-                setFormError("");
-              }}
-              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-gray-900 dark:text-white rounded-xl text-sm font-medium flex items-center gap-2 transition-all shadow-lg shadow-amber-500/20"
+              type="button"
+              className="btn btn-outline"
+              disabled={!shown.length}
+              onClick={() =>
+                downloadCsv(`expenses-${period.from}-to-${period.to}.csv`, [
+                  [
+                    "Date",
+                    "What",
+                    "Category",
+                    "From",
+                    "Paid to",
+                    "Paid by",
+                    "Reference",
+                    "Status",
+                    "Amount",
+                  ],
+                  ...shown.map((s) => [
+                    s.date,
+                    s.description,
+                    categoryLabel(s.category),
+                    SOURCE_LABELS[s.source],
+                    s.expense?.vendor,
+                    s.expense?.paymentMethod,
+                    s.expense?.reference,
+                    s.expense?.status,
+                    s.amount,
+                  ]),
+                ])
+              }
             >
-              <Plus size={16} /> Add Expense
-            </button>
-            <button
-              onClick={() => switchToTab("reports")}
-              className="px-4 py-2.5 bg-blue-500 hover:bg-blue-600 text-gray-900 dark:text-white rounded-xl text-sm font-medium flex items-center gap-2 transition-all"
-              title="View expense breakdown in Reports"
-            >
-              <PieChart size={16} /> Reports
-            </button>
-            <button
-              onClick={() => switchToTab("analytics")}
-              className="px-4 py-2.5 bg-cyan-500 hover:bg-cyan-600 text-gray-900 dark:text-white rounded-xl text-sm font-medium flex items-center gap-2 transition-all"
-              title="View analytics dashboard"
-            >
-              <BarChart3 size={16} /> Analytics
+              <Download size={16} /> CSV
             </button>
           </div>
-
-          {/* Table */}
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-700/50">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Date
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Category
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Description
-                    </th>
-                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Amount
-                    </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Status
-                    </th>
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Ref
-                    </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(filtered || []).map((exp) => {
-                    const CatIcon =
-                      (EXPENSE_CATEGORIES || []).find(
-                        (c) => c.value === exp.category,
-                      )?.icon || FileText;
-                    return (
-                      <tr
-                        key={exp.id || `exp_${Math.random()}`}
-                        className="border-b border-gray-100 dark:border-gray-700/50 hover:bg-gray-50 dark:hover:bg-gray-700/20"
+          {loose.length > 0 && (
+            <p className="flex flex-wrap items-center gap-2 text-sm">
+              {loose.length} maintenance{" "}
+              {loose.length === 1 ? "job is" : "jobs are"} not in the expenses
+              yet: {money(sum(loose))}.
+              <button
+                type="button"
+                className="underline"
+                onClick={() => {
+                  for (const s of loose)
+                    add({
+                      date: s.date,
+                      category: s.category,
+                      description: s.description,
+                      amount: s.amount,
+                      reference: s.id.replace(/^job-/, ""),
+                      status: "approved",
+                      approvedBy: by,
+                    });
+                  toastSuccess("Added to the expenses.");
+                }}
+              >
+                Add them
+              </button>
+            </p>
+          )}
+          {shown.length === 0 ? (
+            <Empty>
+              {all.length
+                ? `Nothing in this period. ${all.length} in all: choose Everything to see them.`
+                : "Nothing spent yet. Add an expense, or write it on the shift page."}
+            </Empty>
+          ) : (
+            <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+              {shown.slice(0, limit).map((s) => {
+                const e = s.expense;
+                return (
+                  <li
+                    key={`${s.source}-${s.id}`}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+                  >
+                    <span className="min-w-[11rem] flex-1">
+                      <span className="font-medium">
+                        {s.description || "No description"}
+                      </span>
+                      <span className="block text-sm text-gray-600 dark:text-gray-300">
+                        {[
+                          s.date,
+                          categoryLabel(s.category),
+                          e ? e.vendor : SOURCE_LABELS[s.source],
+                          e?.paymentMethod,
+                          e?.reference,
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    </span>
+                    {e && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${TONES[e.status]}`}
                       >
-                        <td className="px-4 py-3 text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                          {(exp.date &&
-                            new Date(exp.date).toLocaleDateString()) ||
-                            "—"}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5">
-                            <CatIcon
-                              size={12}
-                              className={
-                                catColors[exp.category] || DEFAULT_CAT_COLOR
-                              }
-                            />
-                            <span className="text-gray-700 dark:text-gray-300">
-                              {(EXPENSE_CATEGORIES || []).find(
-                                (c) => c.value === exp.category,
-                              )?.label ||
-                                exp.category ||
-                                "Other"}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-gray-900 dark:text-gray-900 dark:text-white max-w-[200px] truncate">
-                          {exp.description || ""}
-                          {exp.receiptUrl && (
+                        {e.status}
+                      </span>
+                    )}
+                    <span className="w-32 text-right font-bold tabular-nums">
+                      {money(s.amount)}
+                    </span>
+                    <span className="flex">
+                      {e ? (
+                        <>
+                          {e.status === "pending" && (
+                            <>
+                              <button
+                                type="button"
+                                className="p-2 text-emerald-700 dark:text-emerald-400"
+                                aria-label={`Approve ${s.description}`}
+                                onClick={() =>
+                                  change(e.id, {
+                                    status: "approved",
+                                    approvedBy: by,
+                                  })
+                                }
+                              >
+                                <Check size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                className="p-2 text-red-600"
+                                aria-label={`Reject ${s.description}`}
+                                onClick={() =>
+                                  change(e.id, {
+                                    status: "rejected",
+                                    approvedBy: by,
+                                  })
+                                }
+                              >
+                                <X size={16} />
+                              </button>
+                            </>
+                          )}
+                          {e.receiptUrl && (
                             <button
                               type="button"
-                              onClick={() => viewReceipt(exp.receiptUrl!)}
-                              title="Open receipt"
-                              aria-label="Open receipt"
-                              className="ml-1.5 inline-flex text-amber-500 hover:text-amber-600"
+                              className="p-2"
+                              aria-label={`Open the receipt of ${s.description}`}
+                              onClick={() =>
+                                void openPrivateFile(e.receiptUrl!).catch(() =>
+                                  toastError(
+                                    "The receipt could not be opened.",
+                                  ),
+                                )
+                              }
                             >
-                              <Paperclip size={12} />
+                              <FileText size={16} />
                             </button>
                           )}
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium text-gray-900 dark:text-gray-900 dark:text-white">
-                          {currencySymbol} {(exp.amount || 0).toLocaleString()}
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${statusColors[exp.status] || DEFAULT_STATUS_COLOR}`}
+                          <button
+                            type="button"
+                            className="p-2"
+                            aria-label={`Change ${s.description}`}
+                            onClick={() => {
+                              setEditing(e.id);
+                              setForm({
+                                date: e.date,
+                                category: e.category,
+                                description: e.description,
+                                amount: String(e.amount),
+                                paymentMethod: e.paymentMethod,
+                                reference: e.reference,
+                                vendor: e.vendor || "",
+                                receiptUrl: e.receiptUrl || "",
+                                monthly: !!e.monthly,
+                              });
+                              window.scrollTo({ top: 0, behavior: "smooth" });
+                            }}
                           >
-                            {exp.status || "pending"}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-gray-500 font-mono">
-                          {exp.reference || ""}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex justify-center gap-1">
-                            {exp.status === "pending" && (
-                              <button
-                                onClick={() => updateStatus(exp.id, "approved")}
-                                className="px-2 py-1 bg-emerald-500/10 text-emerald-600 rounded text-[10px] hover:bg-emerald-500/20"
-                              >
-                                Approve
-                              </button>
-                            )}
-                            <button
-                              onClick={() => {
-                                setEditingId(exp.id);
-                                setFormData(exp);
-                                setShowForm(true);
-                              }}
-                              className="p-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 rounded transition-colors"
-                            >
-                              <Edit3 size={10} />
-                            </button>
-                            <button
-                              onClick={() => handleDelete(exp.id)}
-                              className="p-1 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded transition-colors"
-                            >
-                              <Trash2 size={10} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {filtered.length === 0 && (
-              <div className="text-center py-8 text-gray-500 text-sm">
-                No expenses found
-              </div>
-            )}
-          </div>
-        </>
-      ) : activeView === "analytics" ? (
-        /* Analytics View */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Monthly Budget Setter */}
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 md:col-span-2">
-            <h3 className="text-sm font-medium text-gray-900 dark:text-gray-900 dark:text-white mb-3 flex items-center gap-2">
-              <DollarSign size={14} className="text-emerald-500" /> Monthly
-              Budget
-            </h3>
-            <div className="flex items-center gap-2 flex-wrap">
-              <input
-                type="number"
-                min={0}
-                value={budgetInput}
-                onChange={(e) => setBudgetInput(e.target.value)}
-                placeholder="Set monthly expense budget (0 = none)"
-                className="flex-1 min-w-[200px] px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/30"
-              />
-              <button
-                onClick={saveBudget}
-                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-gray-900 dark:text-white rounded-lg text-sm font-medium flex items-center gap-2 transition-all"
-              >
-                <Save size={14} /> Save Budget
-              </button>
-            </div>
-            {monthlyBudget > 0 && (
-              <p className="text-xs text-gray-500 mt-2">
-                Current month spend:{" "}
-                <span
-                  className={`font-medium ${overBudget ? "text-red-500" : "text-emerald-500"}`}
-                >
-                  {currencySymbol} {monthSpend.toLocaleString()}
-                </span>{" "}
-                of {currencySymbol} {monthlyBudget.toLocaleString()} budget.{" "}
-                {overBudget
-                  ? "Over budget — review expenses."
-                  : `${currencySymbol} ${budgetRemaining.toLocaleString()} remaining.`}
-              </p>
-            )}
-          </div>
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-            <h3 className="text-sm font-medium text-gray-900 dark:text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-              <PieChart size={14} className="text-amber-500" /> By Category
-            </h3>
-            <div className="space-y-3">
-              {(byCategory || []).map((cat) => {
-                const CatIcon = cat.icon;
-                const pct =
-                  totalExpenses > 0 ? (cat.total / totalExpenses) * 100 : 0;
-                return (
-                  <div key={cat.value}>
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="flex items-center gap-1.5 text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                        <CatIcon size={12} /> {cat.label}
-                      </span>
-                      <span className="text-gray-900 dark:text-gray-900 dark:text-white font-medium">
-                        {currencySymbol} {(cat.total || 0).toLocaleString()} (
-                        {(pct || 0).toFixed(1)}%)
-                      </span>
-                    </div>
-                    <div className="h-2 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-amber-500 rounded-full"
-                        style={{ width: `${Math.max(pct, 3)}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-              {byCategory.length === 0 && (
-                <p className="text-sm text-gray-500 text-center py-4">
-                  No data
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-            <h3 className="text-sm font-medium text-gray-900 dark:text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-              <DollarSign size={14} className="text-emerald-500" /> Summary
-            </h3>
-            <div className="space-y-4">
-              <div className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
-                <p className="text-xs text-gray-500">Total Records</p>
-                <p className="text-2xl font-bold text-gray-900 dark:text-gray-900 dark:text-white">
-                  {filtered.length}
-                </p>
-              </div>
-              <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 rounded-lg">
-                <p className="text-xs text-gray-500">Approved</p>
-                <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                  {currencySymbol} {(approvedTotal || 0).toLocaleString()}
-                </p>
-              </div>
-              <div className="p-3 bg-amber-50 dark:bg-amber-500/10 rounded-lg">
-                <p className="text-xs text-gray-500">Pending Approval</p>
-                <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-                  {currencySymbol} {(pendingTotal || 0).toLocaleString()}
-                </p>
-              </div>
-              <div className="p-3 bg-red-50 dark:bg-red-500/10 rounded-lg">
-                <p className="text-xs text-gray-500">Average per Expense</p>
-                <p className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {currencySymbol}{" "}
-                  {filtered.length > 0
-                    ? Math.round(
-                        (totalExpenses || 0) / (spent.length || 1),
-                      ).toLocaleString()
-                    : "0"}
-                </p>
-              </div>
-              {byCategory.length > 0 && (
-                <div className="p-3 bg-violet-50 dark:bg-violet-500/10 rounded-lg">
-                  <p className="text-xs text-gray-500">Top Category</p>
-                  <p className="text-lg font-bold text-violet-600 dark:text-violet-400">
-                    {byCategory[0].label}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {currencySymbol}{" "}
-                    {(byCategory[0].total || 0).toLocaleString()} ·{" "}
-                    {byCategory[0].count} entr
-                    {byCategory[0].count !== 1 ? "ies" : "y"}
-                  </p>
-                </div>
-              )}
-              {monthlyBudget > 0 && (
-                <div className="p-3 bg-blue-50 dark:bg-blue-500/10 rounded-lg">
-                  <p className="text-xs text-gray-500">
-                    Budget Utilization ({currencySymbol}
-                    {(monthlyBudget || 0).toLocaleString()})
-                  </p>
-                  <div className="mt-1 h-2 bg-gray-200 dark:bg-gray-600 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${monthSpend > monthlyBudget ? "bg-red-500" : monthSpend > monthlyBudget * 0.8 ? "bg-amber-500" : "bg-green-500"}`}
-                      style={{
-                        width: `${Math.min(100, (monthSpend / monthlyBudget) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="text-xs mt-1 text-gray-500">
-                    {Math.min(100, (monthSpend / monthlyBudget) * 100).toFixed(
-                      0,
-                    )}
-                    % used
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Form Modal */}
-      {showForm && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md">
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-gray-900 dark:text-white">
-                  {editingId ? "Edit" : "New"} Expense
-                </h3>
-                <button
-                  onClick={() => setShowForm(false)}
-                  className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Date
-                    </label>
-                    <input
-                      type="date"
-                      value={formData.date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, date: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Amount ({currencySymbol}) *
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.amount || ""}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          amount:
-                            e.target.value === ""
-                              ? undefined
-                              : Number(e.target.value),
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Category
-                    </label>
-                    <select
-                      value={formData.category}
-                      onChange={(e) =>
-                        setFormData({ ...formData, category: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    >
-                      {EXPENSE_CATEGORIES.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Payment Method
-                    </label>
-                    <select
-                      value={formData.paymentMethod}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          paymentMethod: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    >
-                      {PAYMENT_METHODS.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs text-gray-500 mb-1 block">
-                    Description *
-                  </label>
-                  <textarea
-                    value={formData.description}
-                    onChange={(e) =>
-                      setFormData({ ...formData, description: e.target.value })
-                    }
-                    rows={2}
-                    className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Reference #
-                    </label>
-                    <input
-                      value={formData.reference}
-                      onChange={(e) =>
-                        setFormData({ ...formData, reference: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-500 mb-1 block">
-                      Approved By
-                    </label>
-                    <input
-                      value={formData.approvedBy}
-                      onChange={(e) =>
-                        setFormData({ ...formData, approvedBy: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg text-sm dark:bg-gray-700 dark:text-gray-900 dark:text-white"
-                    />
-                  </div>
-                </div>
-                {formError && (
-                  <div className="text-xs text-red-500 bg-red-50 dark:bg-red-900/30 rounded-lg px-3 py-2">
-                    {formError}
-                  </div>
-                )}
-                <div>
-                  <label className="text-xs text-gray-500 mb-1 block">
-                    Receipt
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <label className="flex items-center gap-2 px-3 py-2 border border-dashed border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-600 dark:text-gray-300 cursor-pointer hover:border-amber-400">
-                      <Upload size={14} />{" "}
-                      {receiptUploading
-                        ? "Uploading…"
-                        : formData.receiptUrl
-                          ? "Replace"
-                          : "Attach receipt"}
-                      <input
-                        type="file"
-                        accept="image/*,application/pdf"
-                        className="hidden"
-                        disabled={receiptUploading}
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleReceiptUpload(f);
-                          e.target.value = "";
-                        }}
-                      />
-                    </label>
-                    {formData.receiptUrl ? (
-                      <>
+                            <Pencil size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            className="p-2 text-red-600"
+                            aria-label={`Delete ${s.description}`}
+                            onClick={() => setDeleting(e)}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => viewReceipt(formData.receiptUrl!)}
-                          className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1"
+                          className="p-2"
+                          aria-label={`Open ${SOURCE_LABELS[s.source]} of ${s.date}`}
+                          onClick={() => switchToTab(s.tab)}
                         >
-                          <ImageIcon size={14} /> View
+                          <ExternalLink size={16} />
                         </button>
-                        <button
-                          onClick={() =>
-                            setFormData((f) => ({
-                              ...f,
-                              receiptUrl: undefined,
-                            }))
-                          }
-                          className="text-xs text-gray-500 hover:text-red-500"
-                        >
-                          Remove
-                        </button>
-                      </>
-                    ) : (
-                      <span className="text-xs text-gray-400">
-                        photo or PDF receipt
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <button
-                  onClick={handleSave}
-                  className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-gray-900 dark:text-white rounded-xl font-medium transition-all flex items-center justify-center gap-2"
-                >
-                  <Save size={16} /> Save
-                </button>
-              </div>
-            </div>
-          </div>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {shown.length > limit && (
+            <button
+              type="button"
+              className="btn btn-outline w-full"
+              onClick={() => setLimit(limit + 30)}
+            >
+              Show more ({shown.length - limit} left)
+            </button>
+          )}
         </div>
+      )}
+      {deleting && (
+        <Ask
+          title="Delete this expense?"
+          yes="Delete expense"
+          onNo={() => setDeleting(null)}
+          onYes={() => {
+            setData((list) => (list || []).filter((e) => e.id !== deleting.id));
+            setDeleting(null);
+            toastSuccess("Expense deleted.");
+          }}
+        >
+          {deleting.description}, {money(deleting.amount)}.
+        </Ask>
       )}
     </div>
   );
