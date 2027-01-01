@@ -46,6 +46,7 @@ import * as route44 from "../src/server/vercel-api/external-mini-site.js";
 import * as route45 from "../src/server/vercel-api/velgg.js";
 import * as route46 from "../src/server/vercel-api/game-mirror.js";
 import * as route47 from "../src/server/vercel-api/station-lookup.js";
+import * as route48 from "../src/server/vercel-api/picture.js";
 
 type RouteDef = {
   pattern: RegExp;
@@ -347,6 +348,12 @@ const routes: RouteDef[] = [
     params: [],
     module: route47,
     name: "station-lookup.ts",
+  },
+  {
+    pattern: new RegExp("^/api/picture/?$"),
+    params: [],
+    module: route48,
+    name: "picture.ts",
   },
 ];
 

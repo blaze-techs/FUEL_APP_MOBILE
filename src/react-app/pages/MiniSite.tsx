@@ -64,6 +64,9 @@ import {
   type PublishedMiniSite,
   type MiniSiteSectionKey,
 } from "@/react-app/lib/mini-site-service";
+import PictureViewer, {
+  type ViewedPicture,
+} from "@/react-app/components/PictureViewer";
 import { PromoVideo } from "@/react-app/components/PromoVideo";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import { intlPhone } from "@/react-app/lib/intl-phone";
@@ -369,6 +372,12 @@ export function StationPageView({
   doc: PublishedMiniSite;
   slug: string;
 }) {
+  const [album, setAlbum] = useState("");
+  const [viewing, setViewing] = useState<{
+    list: ViewedPicture[];
+    at: number;
+  } | null>(null);
+  const [noLogo, setNoLogo] = useState(false);
   const [showQr, setShowQr] = useState(false);
   const [copied, setCopied] = useState(false);
   const qrRef = useRef<HTMLCanvasElement | null>(null);
@@ -459,6 +468,12 @@ export function StationPageView({
   const primary = doc.theme?.primary || "#c5a059";
   const today = todayLocalISO();
   const lasts = (x: { until?: string }) => !x.until || x.until >= today;
+  const albums = [
+    ...new Set(doc.gallery.map((g) => g.category || "").filter(Boolean)),
+  ];
+  const pictures = doc.gallery.filter(
+    (g) => g.imageUrl && (!album || g.category === album),
+  );
   const offers = (doc.offers || []).filter(lasts);
   const videos = (doc.videos || []).filter((v) => !v.top && lasts(v));
 
@@ -486,8 +501,9 @@ export function StationPageView({
         <div className="relative mx-auto w-full max-w-5xl px-4 sm:px-6 py-10 sm:py-16">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              {doc.logoUrl ? (
+              {doc.logoUrl && !noLogo ? (
                 <img
+                  onError={() => setNoLogo(true)}
                   src={doc.logoUrl}
                   alt={`${doc.siteName} logo`}
                   className="h-12 w-12 shrink-0 rounded-xl bg-white object-contain p-0.5"
@@ -640,12 +656,24 @@ export function StationPageView({
                 className={`overflow-hidden rounded-2xl border ${preset.card}`}
               >
                 {o.imageUrl && (
-                  <img
-                    src={o.imageUrl}
-                    alt=""
-                    loading="lazy"
-                    className="max-h-72 w-full bg-white object-contain"
-                  />
+                  <button
+                    type="button"
+                    className="block w-full cursor-zoom-in"
+                    aria-label={`Look at the picture of ${o.title}`}
+                    onClick={() =>
+                      setViewing({
+                        list: [{ url: o.imageUrl!, caption: o.title }],
+                        at: 0,
+                      })
+                    }
+                  >
+                    <img
+                      src={o.imageUrl}
+                      alt=""
+                      loading="lazy"
+                      className="max-h-72 w-full bg-white object-contain"
+                    />
+                  </button>
                 )}
                 <div className="p-4">
                   {o.price && (
@@ -928,28 +956,52 @@ export function StationPageView({
       {/* ── Gallery ──────────────────────────────────────────────────────── */}
       {sections.has("gallery") && doc.gallery.length > 0 && (
         <MiniSiteSection id="gallery">
-          <SectionHeading icon={Images} title="Gallery" accent={primary} />
+          <SectionHeading icon={Images} title="Pictures" accent={primary} />
+          {albums.length > 1 && (
+            <div className="mb-4 flex flex-wrap gap-2">
+              {["", ...albums].map((a) => (
+                <button
+                  key={a || "all"}
+                  type="button"
+                  aria-pressed={album === a}
+                  onClick={() => setAlbum(a)}
+                  className={`min-h-10 rounded-full border px-4 text-sm font-medium ${
+                    album === a
+                      ? "border-slate-900 text-slate-900 dark:border-white dark:text-white"
+                      : "border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  {a || "All"}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            {doc.gallery.map((g, i) =>
-              g.imageUrl ? (
-                <figure
-                  key={`${g.projectName}-${i}`}
-                  className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
+            {pictures.map((g, i) => (
+              <figure
+                key={`${g.imageUrl}-${i}`}
+                className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewing({ list: shown(pictures), at: i })}
+                  aria-label={`Look at ${g.projectName || `picture ${i + 1}`}`}
+                  className="block w-full cursor-zoom-in"
                 >
                   <img
                     src={g.imageUrl}
-                    alt={g.projectName || `Gallery image ${i + 1}`}
+                    alt={g.projectName || `Gallery picture ${i + 1}`}
                     loading="lazy"
-                    className="h-36 w-full object-cover"
+                    className="aspect-[4/3] w-full object-cover transition-transform duration-200 hover:scale-105"
                   />
-                  {g.projectName && (
-                    <figcaption className="px-2 py-1.5 text-xs text-slate-500 truncate">
-                      {g.projectName}
-                    </figcaption>
-                  )}
-                </figure>
-              ) : null,
-            )}
+                </button>
+                {g.projectName && (
+                  <figcaption className="truncate px-2 py-1.5 text-xs text-slate-600 dark:text-slate-300">
+                    {g.projectName}
+                  </figcaption>
+                )}
+              </figure>
+            ))}
           </div>
         </MiniSiteSection>
       )}
@@ -969,12 +1021,24 @@ export function StationPageView({
                 className={`overflow-hidden rounded-2xl border ${preset.card}`}
               >
                 {b.imageUrl && (
-                  <img
-                    src={b.imageUrl}
-                    alt=""
-                    loading="lazy"
-                    className="h-36 w-full object-cover"
-                  />
+                  <button
+                    type="button"
+                    className="block w-full cursor-zoom-in"
+                    aria-label={`Look at the picture of ${b.title}`}
+                    onClick={() =>
+                      setViewing({
+                        list: [{ url: b.imageUrl!, caption: b.title }],
+                        at: 0,
+                      })
+                    }
+                  >
+                    <img
+                      src={b.imageUrl}
+                      alt=""
+                      loading="lazy"
+                      className="h-36 w-full object-cover"
+                    />
+                  </button>
                 )}
                 <div className="p-4">
                   <h3 className="font-semibold text-slate-900 dark:text-white">
@@ -1183,6 +1247,14 @@ export function StationPageView({
         </div>
       </footer>
 
+      {viewing && (
+        <PictureViewer
+          pictures={viewing.list}
+          start={viewing.at}
+          onClose={() => setViewing(null)}
+        />
+      )}
+
       {/* ── QR modal ─────────────────────────────────────────────────────── */}
       {showQr && (
         <div
@@ -1232,6 +1304,10 @@ export function StationPageView({
     </div>
   );
 }
+
+/** The gallery as the viewer wants it. */
+const shown = (g: PublishedMiniSite["gallery"]): ViewedPicture[] =>
+  g.map((x) => ({ url: x.imageUrl!, caption: x.projectName || undefined }));
 
 function dayAbbrev(day: number): string {
   return ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][((day % 7) + 7) % 7];
