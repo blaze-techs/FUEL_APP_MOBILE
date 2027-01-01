@@ -19,14 +19,16 @@ import NozzleAnalysis from "@/react-app/components/NozzleAnalysis";
 import PaymentReconByPump from "@/react-app/components/PaymentReconByPump";
 import SubTabBar from "@/react-app/components/SubTabBar";
 import VehicleSalesTracker from "@/react-app/components/VehicleSalesTracker";
-import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 
-export default function FuelSalesReport() {
-  const [innerView, setInnerView] = useState<
-    "report" | "analysis" | "vehicles" | "services" | "payrecon" | "mix"
-  >("report");
-  // Deep-link: QuickSearch/AIChatbot can jump straight into a sub-tab.
-  useSubTabDeepLink("sales", setInnerView);
+export type ReportView =
+  "report" | "analysis" | "vehicles" | "services" | "payrecon" | "mix";
+
+export default function FuelSalesReport({
+  initialView = "report",
+}: {
+  initialView?: ReportView;
+}) {
+  const [innerView, setInnerView] = useState<ReportView>(initialView);
   return (
     <div className="p-4 md:p-6 space-y-6 text-gray-900 dark:text-white min-h-screen">
       <SubTabBar

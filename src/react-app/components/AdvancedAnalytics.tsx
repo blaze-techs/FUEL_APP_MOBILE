@@ -123,7 +123,7 @@ function HowItWent({ money }: { money: (n: number) => string }) {
     const c = changeOf(a, b);
     return c === null
       ? "nothing to compare with"
-      : `${c >= 0 ? "+" : ""}${c.toFixed(1)}% on the ${before.days} days before`;
+      : `${c >= 0 ? "+" : ""}${c.toFixed(1)}% on the ${before.days === 1 ? "day" : `${before.days} days`} before`;
   };
   const mix = fuelMix(now);
   const week = byWeekday(days);
@@ -183,7 +183,7 @@ function HowItWent({ money }: { money: (n: number) => string }) {
             <Stat
               label="A day on average"
               value={money(total / days.length)}
-              note={`${days.length} days with sales`}
+              note={`${days.length} ${days.length === 1 ? "day" : "days"} with sales`}
             />
             <Stat
               label="Best day"
@@ -319,7 +319,7 @@ function Bars({
             type="button"
             role="listitem"
             aria-label={`${b.name}: ${money(b.total)}`}
-            className="flex h-full min-w-0 flex-1 items-end"
+            className="flex h-full min-w-0 max-w-12 flex-1 items-end"
             onPointerEnter={() => setOn(i)}
             onFocus={() => setOn(i)}
             onClick={() => setOn(i)}

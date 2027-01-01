@@ -1,5 +1,6 @@
 import { useState } from "react";
-import FuelSalesReport from "./FuelSalesReport";
+import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import FuelSalesReport, { type ReportView } from "./FuelSalesReport";
 import SalesTracking from "./SalesTracking";
 
 interface UnifiedSalesTrackingProps {
@@ -7,6 +8,14 @@ interface UnifiedSalesTrackingProps {
   initialView?: "tracking" | "report";
 }
 
+const REPORT_VIEWS: ReportView[] = [
+  "report",
+  "analysis",
+  "vehicles",
+  "services",
+  "payrecon",
+  "mix",
+];
 type SalesTrackingTab = "fuel-report" | "sales-record";
 
 /**
@@ -23,6 +32,14 @@ export default function UnifiedSalesTracking({
   const [activeTab, setActiveTab] = useState<SalesTrackingTab>(
     initialView === "report" ? "fuel-report" : "sales-record",
   );
+
+  // The search finds the report's own views: open the report with that view.
+  const [view, setView] = useState<ReportView>("report");
+  useSubTabDeepLink("sales", (v: string) => {
+    if (!REPORT_VIEWS.includes(v as ReportView)) return;
+    setView(v as ReportView);
+    setActiveTab("fuel-report");
+  });
 
   return (
     <section className="space-y-4" aria-label="Sales Tracking">
@@ -69,7 +86,7 @@ export default function UnifiedSalesTracking({
           id="fuel-sales-report-panel"
           aria-labelledby="fuel-sales-report-tab"
         >
-          <FuelSalesReport />
+          <FuelSalesReport key={view} initialView={view} />
         </div>
       ) : (
         <div
