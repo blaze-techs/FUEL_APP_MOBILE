@@ -15,8 +15,8 @@
  * manager does every shift comes first, then periodic work, then reporting,
  * then configuration. The first module is where a workspace lands when its
  * tab is clicked, so it should be the busiest screen, e.g. Fuel Offloading
- * (daily) ahead of Stock Management (weekly), Invoice and M-PESA (every sale)
- * ahead of the monthly Fuel Sales Report.
+ * (daily) ahead of Stock Management (weekly), Invoice (every sale) ahead of the
+ * monthly Fuel Sales Report.
  */
 export interface NavigationWorkspace {
   id: string;
@@ -35,11 +35,13 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
   {
     id: "forecourt",
     label: "Forecourt",
-    description: "Run pumps, sales, terminal sessions, fuel types and prices.",
+    description:
+      "Run pumps, sales, M-PESA payments, terminal sessions and prices.",
     modules: [
       "pos",
       "sales",
       "livetransaction",
+      "mpesa",
       "terminal",
       "pumpmapping",
       "fueltypes",
@@ -58,7 +60,7 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
     label: "Sales & Payments",
     description:
       "Invoice customers, collect payments and manage customer credit.",
-    modules: ["invoice", "mpesa", "credit", "delivery", "customers"],
+    modules: ["invoice", "credit", "delivery", "customers"],
   },
   {
     id: "people",
