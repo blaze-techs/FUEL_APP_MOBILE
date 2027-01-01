@@ -6,6 +6,7 @@ import {
   fromText,
   looksLikeCertificate,
   looksLikeStatement,
+  missingIn,
   tidyItem,
   toDay,
   toNumber,
@@ -14,6 +15,7 @@ import {
   type IntakeItem,
   type IntakeKind,
 } from "@/react-app/lib/document-intake";
+import { categoryOfText } from "@/react-app/lib/document-filing";
 import {
   isPdf,
   isPicture,
@@ -174,10 +176,25 @@ async function read(
     if (out.items.length) return finish();
   }
 
+  // Printed and complete: nothing is left for the AI reader to find out.
+  if (printed && !hasShifts(out.shifts)) {
+    const items = fromText(text, today);
+    if (
+      items.length &&
+      categoryOfText(text, file.name) !== "General" &&
+      items.every((i) => !missingIn(i).length && !i.check.length)
+    ) {
+      out.items = items;
+      return finish();
+    }
+  }
+
   const ai = await import("@/react-app/lib/gemini-vision-ocr");
   try {
+    // The words of a PDF are sent instead of the PDF: a hundredth of the size.
+    const words = isPdf(file) && text.trim().length > 600;
     const sent =
-      isPicture(file) || isPdf(file)
+      isPicture(file) || (isPdf(file) && !words)
         ? file
         : new File([text.slice(0, 400_000)], `${file.name}.txt`, {
             type: "text/plain",

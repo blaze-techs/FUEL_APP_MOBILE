@@ -73,33 +73,45 @@ export interface GeminiMpesaResult {
   notes: string[];
 }
 
-// The AI proxy rejects bodies over ~4.5 MB (6.1 MB base64). Full-resolution
-// phone photos routinely exceed that and then fail silently. Photos under the
-// limit are sent untouched; only oversize photos are re-encoded, at high
-// quality and resolution, so handwriting detail is preserved.
+// The AI proxy rejects bodies over ~4.5 MB (6.1 MB base64).
 const MAX_UPLOAD_BYTES = 3_800_000;
+/**
+ * The longest side, in pixels, that a page is sent with. A phone photo is 4000
+ * and 3 to 6 MB: on a mobile line the sending took longer than the reading, and
+ * the reader scales it down anyway. Handwriting keeps more.
+ */
+const SIDE: Record<GeminiOcrTask, number> = {
+  shift_notebook: 2400,
+  fuel_sales: 2400,
+  mpesa_statement: 2200,
+  generic_document: 2000,
+  fuel_quality: 2000,
+  document_intake: 1900,
+};
 
-async function shrinkIfOversize(file: File): Promise<File> {
-  if (file.size <= MAX_UPLOAD_BYTES || !file.type.startsWith("image/"))
-    return file;
+async function readyToSend(file: File, task: GeminiOcrTask): Promise<File> {
   if (
+    !file.type.startsWith("image/") ||
+    file.size < 350_000 ||
     typeof createImageBitmap !== "function" ||
     typeof document === "undefined"
   )
     return file;
   try {
     const bitmap = await createImageBitmap(file);
-    let scale = Math.min(1, 3000 / Math.max(bitmap.width, bitmap.height));
+    let scale = Math.min(1, SIDE[task] / Math.max(bitmap.width, bitmap.height));
     for (let attempt = 0; attempt < 4; attempt++) {
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      canvas
-        .getContext("2d")
-        ?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       const blob: Blob | null = await new Promise((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", 0.92),
+        canvas.toBlob(resolve, "image/jpeg", 0.86),
       );
+      if (blob && blob.size >= file.size) return file;
       if (blob && blob.size <= MAX_UPLOAD_BYTES)
         return new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", {
           type: "image/jpeg",
@@ -114,8 +126,9 @@ async function shrinkIfOversize(file: File): Promise<File> {
 
 async function fileToBase64(
   original: File,
+  task: GeminiOcrTask,
 ): Promise<{ mimeType: string; data: string }> {
-  const source = await shrinkIfOversize(original);
+  const source = await readyToSend(original, task);
   const file = source;
   const bytes = new Uint8Array(await source.arrayBuffer());
   let binary = "";
@@ -134,13 +147,57 @@ function authTokenFromBrowser(): string | null {
   return getAccessToken();
 }
 
+/** Readings of this visit, by what is in the file. The same one is not read
+ * twice, also when it is chosen again. */
+const known = new Map<string, Promise<unknown>>();
+async function fingerprint(file: File): Promise<string> {
+  try {
+    const sum = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    return Array.from(new Uint8Array(sum), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+  } catch {
+    return "";
+  }
+}
+/** The reader did not answer: do not wait for it again with every file. */
+let restUntil = 0;
+export const aiIsResting = () => Date.now() < restUntil;
+export const forgetReadings = () => {
+  known.clear();
+  restUntil = 0;
+};
+/** Asked for again because the first reading was wrong: read it afresh. */
+const ALWAYS_FRESH = new Set<GeminiOcrTask>(["shift_notebook", "fuel_sales"]);
+
 async function callGemini<T>(
   file: File,
   task: GeminiOcrTask,
   context?: Record<string, unknown>,
   accessToken?: string | null,
 ): Promise<T> {
-  const { mimeType, data } = await fileToBase64(file);
+  const print = ALWAYS_FRESH.has(task) ? "" : await fingerprint(file);
+  const id = print && `${task}:${print}:${JSON.stringify(context ?? null)}`;
+  const had = id && known.get(id);
+  if (had) return structuredClone(await had) as T;
+  const asked = askGemini<T>(file, task, context, accessToken);
+  if (id) {
+    known.set(id, asked);
+    if (known.size > 40) known.delete(known.keys().next().value!);
+    asked.catch(() => known.delete(id));
+  }
+  return structuredClone(await asked);
+}
+
+async function askGemini<T>(
+  file: File,
+  task: GeminiOcrTask,
+  context?: Record<string, unknown>,
+  accessToken?: string | null,
+): Promise<T> {
+  if (aiIsResting())
+    throw new Error("The AI reader did not answer a moment ago.");
+  const { mimeType, data } = await fileToBase64(file, task);
   const token = accessToken ?? authTokenFromBrowser();
   const body = JSON.stringify({ mimeType, data, task, context });
   const headers: Record<string, string> = {
@@ -150,7 +207,7 @@ async function callGemini<T>(
   const attempt = async (url: string): Promise<T> => {
     const signal =
       typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-        ? AbortSignal.timeout(90_000)
+        ? AbortSignal.timeout(65_000)
         : undefined;
     const response = await fetch(url, {
       method: "POST",
@@ -183,18 +240,37 @@ async function callGemini<T>(
       );
     return payload.extracted as T;
   };
+  // The other site only passes the file on, so it went over the line twice.
+  const here = "/api/gemini-ocr";
+  const isUpstream =
+    typeof location !== "undefined" &&
+    location.origin === new URL(DIRECT_AI_ENDPOINT).origin;
+  const isSite =
+    typeof location !== "undefined" && location.hostname.endsWith(".pages.dev");
+  const [one, two] = isSite
+    ? [DIRECT_AI_ENDPOINT, here]
+    : [here, DIRECT_AI_ENDPOINT];
+  const rest = (e: unknown) => {
+    const status = e instanceof AiRelayError ? e.status : undefined;
+    // Not for a file it refuses: the next one can be fine.
+    if (!status || status >= 500) restUntil = Date.now() + 60_000;
+  };
   try {
-    return await attempt("/api/gemini-ocr");
+    return await attempt(one);
   } catch (first) {
     const retryable = !(first instanceof AiRelayError) || first.retryDirect;
-    const sameAsUpstream =
-      typeof location !== "undefined" &&
-      location.origin === new URL(DIRECT_AI_ENDPOINT).origin;
     // Auth / size / unsupported-type errors will not change on another host.
-    if (!retryable || sameAsUpstream) throw first;
+    if (!retryable) throw first;
+    // A reader that took its full time and failed is the same one over there.
+    const late = first instanceof AiRelayError && first.status === 502;
+    if (isUpstream || late) {
+      rest(first);
+      throw first;
+    }
     try {
-      return await attempt(DIRECT_AI_ENDPOINT);
+      return await attempt(two);
     } catch (second) {
+      rest(second);
       throw new Error(
         `${(first as Error).message} | direct retry: ${(second as Error).message}`,
       );

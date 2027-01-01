@@ -29,7 +29,7 @@ import {
   Film,
   Gamepad2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { usePermissions } from "@/react-app/context/PermissionContext";
 import { useTenant } from "@/react-app/context/TenantContext";
@@ -204,7 +204,7 @@ export default function MobileBottomNav({
   const groupedSecondaryNav = MOBILE_GROUPS.map((group) => ({
     ...group,
     items: group.ids
-      .map((id) => secondaryNav.find((item) => item.id === id))
+      .map((id) => allNav.find((item) => item.id === id))
       .filter((item): item is NavItem => Boolean(item)),
   })).filter((group) => group.items.length > 0);
 
@@ -276,6 +276,16 @@ export default function MobileBottomNav({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.tabConfigurations, featureFlags, canAccessTab]);
 
+  // Open the sheet at the workspace of the tab that is open. Every tab is in it,
+  // also the ones of the bar below, so the one you are on is always there.
+  const rail = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const here = rail.current?.querySelector<HTMLElement>(
+      '[data-current="true"]',
+    );
+    if (here && rail.current) rail.current.scrollLeft = here.offsetLeft;
+  }, [showMoreMenu, activeTab]);
   const isMoreActive = secondaryNav.some((item) => item.id === activeTab);
   const showMoreButton = secondaryNav.length > 0;
 
@@ -360,16 +370,21 @@ export default function MobileBottomNav({
               features (aria-label on the list, aria-current on the active). */}
           <div className="relative">
             <ul
-              className="flex gap-1.5 p-2 overflow-x-auto snap-x scrollbar-hide"
+              ref={rail}
+              className="relative flex gap-1.5 p-2 overflow-x-auto snap-x scrollbar-hide"
               aria-label="All features"
               style={{ WebkitOverflowScrolling: "touch" }}
             >
               {groupedSecondaryNav.map((group) => (
-                <li key={group.label} className="shrink-0 snap-start w-full">
+                <li
+                  key={group.label}
+                  className="w-full shrink-0 snap-start"
+                  data-current={group.items.some((i) => i.id === activeTab)}
+                >
                   <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
                     {group.label}
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       const isActive = activeTab === item.id;

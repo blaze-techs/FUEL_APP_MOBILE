@@ -36,6 +36,7 @@ import {
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
+import type { Facts } from "@/react-app/lib/document-filing";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
   droppedFiles,
@@ -422,8 +423,22 @@ function Library() {
         file: File;
         doc: DocMetadata;
         kept: boolean;
+        facts: Promise<Facts | null>;
       }> = [];
       let sent = 0;
+      // Three are read at a time, while the next ones are being stored.
+      let running = 0;
+      const waiting: Array<() => void> = [];
+      const inTurn = async <T,>(job: () => Promise<T>): Promise<T> => {
+        if (running >= 3) await new Promise<void>((go) => waiting.push(go));
+        running += 1;
+        try {
+          return await job();
+        } finally {
+          running -= 1;
+          waiting.shift()?.();
+        }
+      };
       while (queue.current.length || stored.length) {
         const next = queue.current.shift();
         if (next) {
@@ -435,7 +450,14 @@ function Library() {
               stationId: forStation,
               folderPath: next.target,
             });
-            stored.push({ ...next, doc, kept: !!next.target });
+            const ai = readsUploads() && sent < AI_AT_ONCE;
+            if (ai) sent += 1;
+            const facts = inTurn(() =>
+              examine(next.file, { ai, today: todayLocalISO(), own }),
+            );
+            // Dealt with below, when it is this file's turn.
+            facts.catch(() => {});
+            stored.push({ ...next, doc, kept: !!next.target, facts });
             patch(next.id, { state: "reading" });
           } catch (e) {
             patch(next.id, {
@@ -448,13 +470,7 @@ function Library() {
         }
         const s = stored.shift()!;
         try {
-          const ai = readsUploads() && sent < AI_AT_ONCE;
-          if (ai) sent += 1;
-          const facts = await examine(s.file, {
-            ai,
-            today: todayLocalISO(),
-            own,
-          });
+          const facts = await s.facts;
           const folder = facts
             ? await fileAway(s.doc, facts, {
                 stationId: forStation,

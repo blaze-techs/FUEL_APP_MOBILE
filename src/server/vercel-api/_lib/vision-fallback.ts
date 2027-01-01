@@ -103,7 +103,7 @@ async function ask(
   jsonMode: boolean,
 ): Promise<Response> {
   const text = `${r.prompt}\n\nThe JSON must match this schema, with every field present:\n${JSON.stringify(r.schema)}`;
-  const signal = AbortSignal.timeout(80_000);
+  const signal = AbortSignal.timeout(40_000);
   const plain =
     r.mimeType === "text/plain"
       ? Buffer.from(r.data, "base64").toString("utf8")

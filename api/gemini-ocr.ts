@@ -405,6 +405,14 @@ function promptFor(task: string, context?: Record<string, unknown>) {
   };
 }
 
+// What answered last time is asked first. Before, a refused model was asked
+// again for every document, up to nine times, before the one that works.
+let worked: { model: string; form: number } | null = null;
+/** Handwriting needs some thought; printed paper is read straight off. */
+const CAREFUL = new Set(["shift_notebook", "fuel_sales"]);
+const ONE_TRY_MS = 32_000;
+const ALL_TRIES_MS = 55_000;
+
 export default async function handler(req: RequestLike, res: ResponseLike) {
   const originHeader = req.headers.origin;
   const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
@@ -549,11 +557,13 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
   const callGemini = (
     model: string,
     generationConfig: Record<string, unknown>,
+    ms: number,
   ) =>
     fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(ms),
         headers: {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,
@@ -602,35 +612,64 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
     // rejection (404 unknown model, 400 unsupported thinking/schema option, 429
     // quota, 5xx overload) moves to the next candidate instead of failing the
     // whole scan; only an exhausted chain returns an error.
-    const candidates: Array<[string, Record<string, unknown>]> = [];
     const base = {
       responseMimeType: "application/json",
       responseSchema: schema,
     };
-    for (const m of [requestedModel, "gemini-3.6-flash", "gemini-2.5-flash"]) {
-      if (candidates.some(([name]) => name === m)) continue;
-      candidates.push([
-        m,
-        {
-          ...base,
-          thinkingConfig: m.includes("2.5")
-            ? { thinkingBudget: 8192 }
-            : { thinkingLevel: "medium" },
-        },
-      ]);
-      candidates.push([m, { ...base }]);
+    const careful = CAREFUL.has(task);
+    const forms = (m: string): Record<string, unknown>[] => [
+      {
+        ...base,
+        thinkingConfig: m.includes("2.5")
+          ? { thinkingBudget: careful ? 4096 : 0 }
+          : { thinkingLevel: careful ? "medium" : "low" },
+      },
+      base,
       // Plain JSON, should a model refuse the schema itself.
-      candidates.push([m, { responseMimeType: "application/json" }]);
+      { responseMimeType: "application/json" },
+    ];
+    const models = [
+      ...new Set([requestedModel, "gemini-3.6-flash", "gemini-2.5-flash"]),
+    ];
+    const order = models.flatMap((m) =>
+      forms(m).map((config, form) => ({ model: m, form, config })),
+    );
+    if (worked) {
+      const w = worked;
+      const at = order.findIndex(
+        (c) => c.model === w.model && c.form === w.form,
+      );
+      if (at > 0) order.unshift(...order.splice(at, 1));
     }
+    const until = Date.now() + ALL_TRIES_MS;
+    const skip = new Set<string>();
     let model = requestedModel;
     let upstream: Response | undefined;
-    for (const [candidate, config] of candidates) {
-      model = candidate;
-      upstream = await callGemini(candidate, config);
-      if (upstream.ok) break;
+    let failure = "";
+    for (const c of order) {
+      const left = until - Date.now();
+      if (skip.has(c.model) || left < 4_000) continue;
+      model = c.model;
+      try {
+        upstream = await callGemini(
+          c.model,
+          c.config,
+          Math.min(ONE_TRY_MS, left),
+        );
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+        skip.add(c.model);
+        continue;
+      }
+      if (upstream.ok) {
+        worked = { model: c.model, form: c.form };
+        break;
+      }
       if (upstream.status === 401 || upstream.status === 403) break;
+      // Only a refused option is worth asking the same model again without it.
+      if (upstream.status !== 400) skip.add(c.model);
     }
-    if (!upstream) throw new Error("No Gemini model available.");
+    if (!upstream) return others(failure || "No Gemini model available.");
     const raw = await upstream.text();
     if (!upstream.ok) return others(`Gemini upstream ${upstream.status}`);
     const response = JSON.parse(raw);

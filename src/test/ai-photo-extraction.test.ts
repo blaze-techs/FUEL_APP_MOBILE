@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractSalesSheetFromText } from "@/react-app/lib/sales-scan-parser";
-import { geminiExtractFuelSales } from "@/react-app/lib/gemini-vision-ocr";
+import { geminiExtractFuelSales   forgetReadings,
+  readAnyDocument,
+} from "@/react-app/lib/gemini-vision-ocr";
 import handler from "../../api/gemini-ocr";
 
 // Handwritten sheet the operator photographed (closing line written FIRST).
@@ -69,7 +71,10 @@ const ok = (extracted: unknown) =>
   new Response(JSON.stringify({ success: true, extracted }), { status: 200 });
 
 describe("client AI relay", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    forgetReadings();
+  });
   it("falls back to the direct endpoint when the host serves HTML for /api", async () => {
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
@@ -103,18 +108,35 @@ describe("client AI relay", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
-  it("reports both attempts when the service is down", async () => {
-    vi.stubGlobal(
-      "fetch",
+  const down = (status: number) =>
+    vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ success: false, error: "Gemini upstream 503" }),
-          { status: 502 },
+          JSON.stringify({ success: false, error: `Gemini upstream ${status}` }),
+          { status },
         ),
     );
+  it("reports both attempts when this host cannot serve it", async () => {
+    vi.stubGlobal("fetch", down(503));
     await expect(geminiExtractFuelSales(jpeg(), {}, "tok")).rejects.toThrow(
       /503.*direct retry/,
     );
+  });
+  it("does not wait twice for a reader that failed, nor with the next file", async () => {
+    const fetchMock = down(502);
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(geminiExtractFuelSales(jpeg(), {}, "tok")).rejects.toThrow();
+    await expect(geminiExtractFuelSales(jpeg(), {}, "tok")).rejects.toThrow(
+      /a moment ago/,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("reads the same document once", async () => {
+    const fetchMock = vi.fn(async () => ok({ document_type: "invoice" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await readAnyDocument(jpeg());
+    await readAnyDocument(jpeg());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
