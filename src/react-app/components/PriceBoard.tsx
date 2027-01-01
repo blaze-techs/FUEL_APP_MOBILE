@@ -5,7 +5,6 @@ import { useAuth } from "@/react-app/context/AuthContext";
 import {
   CANONICAL_FUEL_TYPES,
   isSameFuelType,
-  isPlausibleStationPrice,
 } from "@/react-app/config/pricing";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import { ensurePriceChangeAAL2 } from "@/react-app/lib/price-security";
@@ -28,31 +27,17 @@ import {
   ArrowUpRight,
   ArrowDownRight,
 } from "lucide-react";
-import { useAutoSync } from "@/react-app/hooks/useAutoSync";
-import { useLocation } from "@/react-app/context/LocationContext";
+import { useStationRegulator } from "@/react-app/hooks/useStationRegulator";
 import { useStations } from "@/react-app/context/StationContext";
-import {
-  getCurrencySymbol,
-  getDetectedCountryCode,
-  isKenyaStation,
-} from "@/react-app/lib/currency";
-import { getCountryById } from "@/react-app/config/countries";
+import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { useFuel } from "@/react-app/context/FuelContext";
-import {
-  emitFuelPriceChange,
-  onFuelPriceChange,
-} from "@/react-app/lib/fuel-interlink-bus";
-import { normalizeFuelType } from "@/react-app/config/pricing";
+import { boardFromFuelList } from "@/react-app/lib/price-board-sync";
+import { regulatorRows } from "@/react-app/lib/regulator-price";
 import { recordPriceChange } from "@/react-app/lib/price-history";
 import { emit } from "@/react-app/lib/automation-engine";
-import {
-  getPricingModeSync,
-  canAutoSyncPrice,
-} from "@/react-app/lib/pricing-mode";
-import { resolveMarketCountry } from "@/react-app/lib/station-market";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
-interface PriceEntry {
+export interface PriceEntry {
   id: string;
   fuelType: string;
   grade: string;
@@ -68,6 +53,8 @@ interface PriceEntry {
    *  "scheduled" = applied by the Price Scheduler (never auto-overwritten);
    *  "auto" = last set by the EPRA/regulator auto-sync (may be refreshed). */
   source?: "user" | "scheduled" | "auto";
+  /** Hidden from customers on this board only. */
+  hidden?: boolean;
 }
 
 interface PriceHistory {
@@ -138,6 +125,7 @@ function normalizePriceEntry(
       p?.source === "user" || p?.source === "auto" || p?.source === "scheduled"
         ? p.source
         : "auto",
+    ...(p?.hidden ? { hidden: true } : {}),
   };
 }
 
@@ -188,10 +176,6 @@ function loadHistory(): PriceHistory[] {
 }
 
 export default function PriceBoard() {
-  const location = useLocation();
-  const { isSyncing, syncNow, refreshPrices, arePricesStale } = useAutoSync(
-    location.currentCountry.id,
-  );
   const { user } = useAuth();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
@@ -255,16 +239,26 @@ export default function PriceBoard() {
   const localModifiedRef = useRef(false);
   const pricesRef = useRef(prices);
   pricesRef.current = prices;
-  const [showAutoUpdateNotice, setShowAutoUpdateNotice] = useState(false);
   // True once the initial cloud load has completed (drives the seed-from-fuel-
   // types effect so it never races the cloud load and gets overwritten).
   const [cloudLoaded, setCloudLoaded] = useState(false);
 
-  const isKenya = isKenyaStation();
-  const countryProfile = getCountryById(getDetectedCountryCode());
-  const regulatorName =
-    countryProfile?.fuelRegulations?.priceSettingBody ||
-    (isKenya ? "EPRA" : "fuel regulator");
+  const regulator = useStationRegulator();
+  const epraNote = (() => {
+    if (!regulator.official) return null;
+    const rows = regulatorRows(
+      fuelTypeApi.fuelTypes,
+      regulator.official.prices,
+    );
+    if (!rows.length) return null;
+    const off = rows.filter((r) => r.price !== r.official);
+    return {
+      same: !off.length,
+      text: off.length
+        ? `${off.map((r) => r.name).join(", ")}: not EPRA's price for ${regulator.official.town}`
+        : `Same as EPRA's prices for ${regulator.official.town}`,
+    };
+  })();
 
   // Regulator/market results are advisory only. This component never
   // silently writes them into the station's operational price board.
@@ -274,17 +268,6 @@ export default function PriceBoard() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prices));
     if (!cloudLoadCompleteRef.current) return; // skip until cloud load done
     cloudStorageService.set(CLOUD_KEY, prices, stationId).catch(() => {});
-    // Broadcast each active price on the interlink bus so FuelTypesManager,
-    // Dashboard, POS, Invoice, Reports see PriceBoard edits instantly.
-    for (const p of prices) {
-      if (!p.isActive) continue;
-      emitFuelPriceChange({
-        fuelType: p.fuelType,
-        canonical: normalizeFuelType(p.fuelType),
-        price: p.price,
-        source: "PriceBoard.persist",
-      });
-    }
   }, [prices, stationId]);
   // Rate History is persisted only by price-history.ts. Keeping a local
   // copy for the modal is fine, but this component must never write that
@@ -292,52 +275,6 @@ export default function PriceBoard() {
   useEffect(() => {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
   }, [history]);
-
-  // Interlink receiver: when a price changes elsewhere (FuelTypesManager,
-  // Dashboard, "Set as my price", FuelContext sync), mirror it into the
-  // matching PriceBoard entry so the board stays in sync.
-  useEffect(() => {
-    return onFuelPriceChange((p) => {
-      if (p.source === "PriceBoard.persist") return; // skip our own echo
-      const canonical = p.canonical ?? normalizeFuelType(p.fuelType);
-      if (!canonical) return;
-
-      // PriceBoard is not allowed to turn a foreign-market bus event into
-      // persisted station price data. The station's market is authoritative;
-      // an unresolved market means "do not accept the bus event".
-      const market = resolveMarketCountry(stationId);
-      if (
-        !stationId ||
-        !market ||
-        typeof p.price !== "number" ||
-        !Number.isFinite(p.price) ||
-        !isPlausibleStationPrice(p.price, market, p.fuelType)
-      ) {
-        return;
-      }
-
-      setPrices((prev) => {
-        const idx = prev.findIndex(
-          (entry) => normalizeFuelType(entry.fuelType) === canonical,
-        );
-        if (idx < 0 || prev[idx].price === p.price) return prev;
-        const next = prev.slice();
-        // A price propagated from the Price Scheduler is marked "scheduled";
-        // everything else (FuelTypesManager / "Set as my price") is an
-        // explicit user choice — either way the EPRA auto-sync must NOT
-        // overwrite it (canAutoSyncPrice only allows "auto"/unset).
-        const isScheduler =
-          typeof p.source === "string" && p.source.includes("Scheduler");
-        next[idx] = {
-          ...next[idx],
-          price: p.price,
-          updatedAt: new Date().toISOString(),
-          source: isScheduler ? "scheduled" : "user",
-        };
-        return next;
-      });
-    });
-  }, [stationId]);
 
   // Load from cloud on mount (cross-device sync)
   useEffect(() => {
@@ -387,66 +324,9 @@ export default function PriceBoard() {
   // after a refresh or cross-device update.
   useEffect(() => {
     if (!cloudLoaded || !fuelTypeApi.fuelTypes.length) return;
-    setPrices((prev) => {
-      const next = prev.map((entry) => ({ ...entry }));
-      const byCanonical = new Map<string, number>();
-      next.forEach((entry, index) => {
-        const key = normalizeFuelType(entry.fuelType);
-        if (key) byCanonical.set(key, index);
-      });
-      let changed = false;
-      for (const ft of fuelTypeApi.fuelTypes) {
-        const canonical = normalizeFuelType(ft.name);
-        if (!canonical) continue;
-        const index = byCanonical.get(canonical);
-        if (index !== undefined) {
-          const entry = next[index];
-          if (ft.price > 0 && entry.price !== ft.price) {
-            next[index] = {
-              ...entry,
-              price: ft.price,
-              previousPrice: entry.price > 0 ? entry.price : ft.price,
-              source:
-                ft.source === "scheduled"
-                  ? "scheduled"
-                  : ft.source === "auto"
-                    ? "auto"
-                    : "user",
-              updatedAt: new Date().toISOString(),
-              updatedBy: "Fuel Type Manager",
-            };
-            changed = true;
-          }
-          if (entry.isActive !== !!ft.active) {
-            next[index] = { ...next[index], isActive: !!ft.active };
-            changed = true;
-          }
-          continue;
-        }
-        next.push({
-          id: `pb_${ft.id || canonical}`,
-          fuelType: ft.name,
-          grade: ft.code || "Regular",
-          price: ft.price || 0,
-          previousPrice: ft.price || 0,
-          currency: getCurrencySymbol(),
-          displayOrder: next.length + 1,
-          isActive: !!ft.active,
-          effectiveDate: todayLocalISO(),
-          updatedBy: "Fuel Type Manager",
-          updatedAt: new Date().toISOString(),
-          source:
-            ft.source === "scheduled"
-              ? "scheduled"
-              : ft.source === "auto"
-                ? "auto"
-                : "user",
-        });
-        byCanonical.set(canonical, next.length - 1);
-        changed = true;
-      }
-      return changed ? next : prev;
-    });
+    setPrices((prev) =>
+      boardFromFuelList(prev, fuelTypeApi.fuelTypes, getCurrencySymbol()),
+    );
   }, [fuelTypeApi.fuelTypes, cloudLoaded]);
   const showNotification = (
     message: string,
@@ -572,19 +452,42 @@ export default function PriceBoard() {
     setChangeReason("");
   };
 
-  const handleDelete = (id: string) => {
-    if (confirm("Delete this price entry?")) {
-      localModifiedRef.current = true;
-      setPrices((prev) => prev.filter((p) => p.id !== id));
-      showNotification("Price entry deleted");
+  const setHidden = (entry: PriceEntry, hidden: boolean) => {
+    const ft = fuelTypeApi.findFuelType(entry.fuelType);
+    if (ft && !ft.active) {
+      showNotification(
+        `${ft.name} is switched off in Fuel Types. Switch it on there first.`,
+        "warning",
+      );
+      return;
     }
-  };
-
-  const toggleActive = (id: string) => {
     localModifiedRef.current = true;
     setPrices((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, isActive: !p.isActive } : p)),
+      prev.map((p) =>
+        p.id === entry.id ? { ...p, hidden, isActive: !hidden } : p,
+      ),
     );
+  };
+
+  const handleDelete = (entry: PriceEntry) => {
+    const sameFuel = prices.filter(
+      (p) => p.id !== entry.id && isSameFuelType(p.fuelType, entry.fuelType),
+    );
+    if (fuelTypeApi.findFuelType(entry.fuelType) && !sameFuel.length) {
+      // The board follows the fuel list, so a deleted row would come back.
+      if (
+        confirm(
+          `Hide ${entry.fuelType} on the Price Board? To remove the fuel itself, delete it in Fuel Types.`,
+        )
+      )
+        setHidden(entry, true);
+      return;
+    }
+    if (confirm("Delete this price entry?")) {
+      localModifiedRef.current = true;
+      setPrices((prev) => prev.filter((p) => p.id !== entry.id));
+      showNotification("Price entry deleted");
+    }
   };
 
   const sortedPrices = [...prices].sort(
@@ -619,34 +522,40 @@ export default function PriceBoard() {
         <div>
           <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Monitor size={22} className="text-amber-500" /> Price Board
-            {isSyncing && (
-              <RefreshCw size={16} className="text-blue-500 animate-spin" />
-            )}
           </h2>
           <p className="text-sm text-gray-500 mt-1">
             Manage fuel prices displayed to customers
           </p>
         </div>
         <div className="flex gap-2 items-center">
-          {/* Auto-update status indicator */}
-          <div className="flex items-center gap-1.5 mr-2">
-            <div
-              className={`w-2 h-2 rounded-full ${arePricesStale ? "bg-amber-500" : "bg-green-500"}`}
-            ></div>
-            <span className="text-xs text-gray-500">
-              {arePricesStale ? "Prices need update" : "Prices current"}
-            </span>
-          </div>
+          {epraNote && (
+            <div className="flex items-center gap-1.5 mr-2">
+              <div
+                className={`w-2 h-2 rounded-full ${epraNote.same ? "bg-green-500" : "bg-amber-500"}`}
+              ></div>
+              <span className="text-xs text-gray-500">{epraNote.text}</span>
+            </div>
+          )}
           <button
-            onClick={() => refreshPrices()}
-            disabled={isSyncing}
+            onClick={() => void fuelTypeApi.refresh()}
+            disabled={fuelTypeApi.loading}
             className="px-3 py-2 bg-blue-100 dark:bg-blue-900/30 hover:bg-blue-200 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-xl text-sm font-medium flex items-center gap-1.5 transition-all disabled:opacity-50"
           >
-            <RefreshCw size={14} className={isSyncing ? "animate-spin" : ""} />{" "}
+            <RefreshCw
+              size={14}
+              className={fuelTypeApi.loading ? "animate-spin" : ""}
+            />{" "}
             Refresh Prices
           </button>
           <button
-            onClick={() => setShowHistory(true)}
+            onClick={() => {
+              setShowHistory(true);
+              // Changes made on other screens are added to the same record.
+              void cloudStorageService
+                .get<PriceHistory[]>(CLOUD_HISTORY_KEY, stationId)
+                .then((h) => h && setHistory(normalizePriceHistoryList(h)))
+                .catch(() => {});
+            }}
             className="px-3 py-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-600 dark:text-gray-300 rounded-xl text-sm font-medium flex items-center gap-1.5 transition-all"
           >
             <History size={14} /> History
@@ -685,21 +594,6 @@ export default function PriceBoard() {
           </button>
         </div>
       </div>
-
-      {/* Auto-update notification */}
-      {showAutoUpdateNotice && (
-        <div className="bg-green-500/10 border border-green-500/30 rounded-xl p-3 flex items-center gap-3">
-          <CheckCircle2 size={20} className="text-green-500" />
-          <div>
-            <p className="text-sm font-medium text-green-400">
-              Prices Auto-Updated from {regulatorName}
-            </p>
-            <p className="text-xs text-green-400/70">
-              Fuel prices have been synced with the latest government rates
-            </p>
-          </div>
-        </div>
-      )}
 
       {/* Digital Price Board Preview */}
       {showPreview && (
@@ -824,7 +718,7 @@ export default function PriceBoard() {
                     </td>
                     <td className="px-4 py-3 text-center">
                       <button
-                        onClick={() => toggleActive(price.id)}
+                        onClick={() => setHidden(price, price.isActive)}
                         className={`px-2 py-0.5 rounded-full text-[10px] font-medium transition-all ${price.isActive ? "bg-emerald-500/10 text-emerald-600" : "bg-gray-500/10 text-gray-500"}`}
                       >
                         {price.isActive ? "Active" : "Hidden"}
@@ -853,7 +747,8 @@ export default function PriceBoard() {
                           <CheckCircle2 size={12} />
                         </button>
                         <button
-                          onClick={() => handleDelete(price.id)}
+                          onClick={() => handleDelete(price)}
+                          aria-label={`Remove ${price.fuelType} from the board`}
                           className="p-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded-lg transition-colors"
                         >
                           <Trash2 size={12} />

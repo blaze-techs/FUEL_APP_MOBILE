@@ -168,12 +168,10 @@ export default function FuelTracker() {
       <div className="mt-4 text-xs text-gray-500 bg-gray-50 rounded-lg p-4">
         <p className="font-medium text-gray-600 mb-1">How it works</p>
         <p>
-          Your GPS is reverse-geocoded to the nearest village/town. The server
-          searches for official local fuel prices, an AI extracts the numbers,
-          and the result is cached in a PostGIS spatial index. When a remote
-          village has no direct data, the nearest town's price (within 50 km) is
-          shown with an “Approximate” badge. Prices refresh automatically on the
-          1st of every month.
+          In Kenya you see EPRA&apos;s price for the town at your location, or
+          for the nearest town that EPRA lists. In other countries the price
+          comes from published local prices, and one from a town nearby is
+          marked as approximate.
         </p>
       </div>
     </div>

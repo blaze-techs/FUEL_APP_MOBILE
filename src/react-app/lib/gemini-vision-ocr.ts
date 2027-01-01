@@ -2,7 +2,11 @@ import { getAccessToken } from "@/react-app/lib/auth-token";
 import { type PageReading, type ReadBlock } from "@/react-app/lib/shift-close";
 
 export type GeminiOcrTask =
-  "generic_document" | "fuel_sales" | "mpesa_statement" | "shift_notebook";
+  | "generic_document"
+  | "fuel_sales"
+  | "mpesa_statement"
+  | "shift_notebook"
+  | "fuel_quality";
 
 export interface GeminiGenericOcrResult {
   text: string;
@@ -340,6 +344,11 @@ export async function readShiftNotebook(
     await callGemini<unknown>(file, "shift_notebook", undefined, accessToken),
   );
 }
+/** A fuel certificate, as the model returned it. See lib/fuel-quality. */
+export async function readQualityDocument(file: File): Promise<unknown> {
+  return callGemini<unknown>(file, "fuel_quality");
+}
+
 export function fuelGeminiResultToSalesText(result: GeminiFuelResult): string {
   const lines: string[] = [];
   if (result.date) lines.push(`Date: ${result.date}`);

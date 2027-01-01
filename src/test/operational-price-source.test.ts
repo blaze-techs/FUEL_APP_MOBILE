@@ -98,10 +98,10 @@ describe("operational prices are never seeded from reference data", () => {
 });
 
 describe("legacy price consumers validate before falling back", () => {
-  it("PriceBoard rejects implausible bus prices before persistence", () => {
+  it("PriceBoard takes prices from the station's fuel list only", () => {
     const src = read("src/react-app/components/PriceBoard.tsx");
-    expect(src).toMatch(/resolveMarketCountry\(stationId\)/);
-    expect(src).toMatch(/isPlausibleStationPrice\(/);
+    expect(src).toContain("boardFromFuelList(");
+    expect(src).not.toMatch(/onFuelPriceChange|emitFuelPriceChange/);
   });
 
   it("SalesTracking validates the legacy scalar", () => {

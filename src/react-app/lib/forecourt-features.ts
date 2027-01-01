@@ -125,12 +125,14 @@ export interface PriceSchedule {
   price: number;
   /** ISO date when the change should activate */
   effectiveOn: string;
-  status: "pending" | "applied" | "cancelled" | "unverified";
+  status: "pending" | "applied" | "cancelled" | "unverified" | "missed";
   createdAt: string;
   /** Proof fields written only after the corresponding action succeeds. */
   appliedAt?: string;
   cancelledAt?: string;
   executionId?: string;
+  /** Why a due change was not applied. */
+  missedReason?: string;
   appliedFromPrice?: number;
   appliedToPrice?: number;
   /** Explicit user confirmation captured when the schedule was authorized. */

@@ -55,9 +55,18 @@ export interface RecordPriceChangeInput {
  * price didn't actually change or when the same change was just recorded.
  * Never throws — history must never break the price update itself.
  */
-export async function recordPriceChange(
+export function recordPriceChange(
   input: RecordPriceChangeInput,
 ): Promise<void> {
+  // One after the other: two fuels changed together each read the same old
+  // list, and the second save dropped the first one's record.
+  writing = writing.then(() => record(input));
+  return writing;
+}
+
+let writing: Promise<void> = Promise.resolve();
+
+async function record(input: RecordPriceChangeInput): Promise<void> {
   try {
     const { fuelType, newPrice, stationId } = input;
     if (!fuelType || !Number.isFinite(newPrice) || newPrice <= 0) return;
@@ -69,11 +78,12 @@ export async function recordPriceChange(
 
     const key = normalizeFuelType(fuelType) ?? fuelType.trim().toLowerCase();
     const now = Date.now();
-    const prev = lastWrite.get(key);
+    const writeKey = `${stationId ?? ""}:${key}`;
+    const prev = lastWrite.get(writeKey);
     if (prev && prev.newPrice === newPrice && now - prev.at < DEDUP_WINDOW_MS) {
       return; // same logical change already recorded
     }
-    lastWrite.set(key, { newPrice, at: now });
+    lastWrite.set(writeKey, { newPrice, at: now });
 
     const existing =
       (await cloudStorageService.get<PriceChangeRecord[]>(

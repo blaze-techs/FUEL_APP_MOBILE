@@ -25,6 +25,12 @@
  */
 import { getHyperLocalPrices } from "./_lib/hybrid-fetcher.js";
 import { getExactLocation } from "./_lib/geocoding.js";
+import { epraPriceAt, getLocalFuelPrices } from "./_lib/fuel-engine.js";
+import {
+  EPRA_CYCLE,
+  EPRA_TOWNS,
+  epraTownFromText,
+} from "../../react-app/config/epra-prices.js";
 import {
   fetchPublishedPrice,
   isFreshObservation,
@@ -42,10 +48,11 @@ const CODES = {
  * is never presented as current. Update the cycle label whenever this is
  * refreshed.
  */
-const KENYA_REFERENCE_PETROL = 214.03;
-const KENYA_REFERENCE_DIESEL = 217.86;
-const KENYA_REFERENCE_KEROSENE = 191.38;
-const KENYA_REFERENCE_CYCLE = "15 Sep – 14 Oct 2026";
+const NAIROBI = EPRA_TOWNS.find((t) => t.town === "Nairobi")!;
+const KENYA_REFERENCE_PETROL = NAIROBI.petrol;
+const KENYA_REFERENCE_DIESEL = NAIROBI.diesel;
+const KENYA_REFERENCE_KEROSENE = NAIROBI.kerosene;
+const KENYA_REFERENCE_CYCLE = `${EPRA_CYCLE.from} to ${EPRA_CYCLE.to}`;
 
 /**
  * Resolve Kenya national prices from keyless published sources.
@@ -220,12 +227,24 @@ export async function GET(request: Request): Promise<Response> {
       // Try the smart-cache hybrid fetcher (needs the service-role key).
       if (locName && locCountry) {
         try {
-          const result = await getHyperLocalPrices(
-            latNum,
-            lngNum,
-            locName,
-            locCountry,
-          );
+          const kenya = /^(kenya|ke)$/i.test(locCountry.trim())
+            ? await getLocalFuelPrices(latNum, lngNum)
+            : null;
+          const result = kenya
+            ? {
+                location_name: kenya.location,
+                country: kenya.country,
+                currency: kenya.currency,
+                prices: {
+                  petrol: kenya.prices.super_petrol ?? null,
+                  diesel: kenya.prices.diesel ?? null,
+                  kerosene: kenya.prices.kerosene ?? null,
+                },
+                source: kenya.source,
+                distance_km: kenya.distance_km,
+                last_updated: kenya.last_updated,
+              }
+            : await getHyperLocalPrices(latNum, lngNum, locName, locCountry);
           return new Response(
             JSON.stringify({
               success: true,
@@ -405,7 +424,38 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  // ── Mode 1: Kenya EPRA national prices (existing behavior) ──
+  // ── Mode 1: Kenya. EPRA's own table for the asked town, else Nairobi ──
+  const epraRow = await epraPriceAt(
+    epraTownFromText(url.searchParams.get("town") || "") || {
+      town: "Nairobi",
+      via: "town",
+    },
+  );
+  if (epraRow)
+    return new Response(
+      JSON.stringify({
+        success: true,
+        mode: "kenya-epra",
+        petrolPrice: epraRow.prices.super_petrol,
+        dieselPrice: epraRow.prices.diesel,
+        kerosenePrice: epraRow.prices.kerosene,
+        keroseneprice: epraRow.prices.kerosene,
+        currency: "KES",
+        currencySymbol: "KSh",
+        town: epraRow.pricing_town,
+        validFrom: epraRow.valid_from,
+        validTo: epraRow.valid_to,
+        source: epraRow.source,
+        fetchedAt: new Date().toISOString(),
+      }),
+      {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          "Cache-Control": "public, max-age=3600, s-maxage=3600",
+        },
+      },
+    );
   const apiKey = process.env.OILPRICE_API_KEY;
 
   if (!apiKey) {

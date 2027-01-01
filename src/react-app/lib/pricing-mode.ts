@@ -25,13 +25,13 @@ export const PRICING_MODES: PricingModeMeta[] = [
     id: "manual",
     label: "Manual",
     description:
-      "Prices only change when you set them (or a scheduled change applies). Regulator auto-sync is OFF — nothing overwrites your prices.",
+      "Prices only change when you change them, or at a time you scheduled.",
   },
   {
     id: "auto",
     label: "Auto (regulator)",
     description:
-      "Published regulator/EPRA prices may populate fuels you have not manually set. Manual and scheduled prices remain protected.",
+      "Petrol, diesel and kerosene follow EPRA's price for your town and change when EPRA changes them. A price you type yourself stays yours.",
   },
 ];
 

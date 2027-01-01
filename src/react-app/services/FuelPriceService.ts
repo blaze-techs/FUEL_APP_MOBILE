@@ -11,6 +11,7 @@ import { getCountryFromLocation } from "../lib/world-country-utils";
 import { getCurrencySymbol } from "../lib/currency";
 import { detectCountryFromTimezone } from "../config/countries";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { epraTownFromText } from "@/react-app/config/epra-prices";
 
 // Storage keys
 const PRICES_CACHE_KEY = "fuelpro_daily_prices";
@@ -21,6 +22,7 @@ const LOCATION_CACHE_KEY = "fuelpro_user_location";
 export interface FuelPrices {
   petrolPrice: number;
   dieselPrice: number;
+  kerosenePrice?: number | null;
   currency: string;
   currencySymbol: string;
   location: string;
@@ -216,16 +218,23 @@ async function detectUserLocation(
 }
 
 // Scrape fuel prices using hidden iframe approach
-async function scrapeFuelPrices(location: LocationData): Promise<FuelPrices> {
+async function scrapeFuelPrices(
+  location: LocationData,
+  /** The station's typed address, which names its town best. */
+  place?: string,
+): Promise<FuelPrices> {
   // This service is a verified live-price reader. Missing upstream data is
   // unknown; it must never be replaced with static/regional/world estimates.
   if (location.countryCode === "KE") {
     try {
-      const res = await fetch("/api/fuel-prices");
+      const res = await fetch(
+        `/api/fuel-prices?town=${encodeURIComponent(place || location.city)}`,
+      );
       if (res.ok) {
         const live = await res.json();
         if (
           live.success &&
+          !live.unverified &&
           typeof live.petrolPrice === "number" &&
           Number.isFinite(live.petrolPrice) &&
           typeof live.dieselPrice === "number" &&
@@ -234,9 +243,10 @@ async function scrapeFuelPrices(location: LocationData): Promise<FuelPrices> {
           return {
             petrolPrice: live.petrolPrice,
             dieselPrice: live.dieselPrice,
-            currency: getCurrencySymbol(),
-            currencySymbol: getCurrencySymbol(),
-            location: `${location.city}, ${location.country}`,
+            kerosenePrice: live.kerosenePrice ?? null,
+            currency: "KES",
+            currencySymbol: "KSh",
+            location: `${live.town || location.city}, Kenya`,
             countryCode: "KE",
             fetchedAt: live.fetchedAt || new Date().toISOString(),
             source: live.source || "EPRA (live)",
@@ -278,8 +288,9 @@ export async function getFuelPrices(
   // below remains the fallback when GPS is unavailable or the engine has no
   // data for the region.
   try {
+    // A typed address says where the station is; the phone may be elsewhere.
     const coordsRaw =
-      typeof localStorage !== "undefined"
+      typeof localStorage !== "undefined" && !epraTownFromText(locationHint)
         ? localStorage.getItem("fuelpro_user_coords")
         : null;
     if (coordsRaw) {
@@ -310,6 +321,7 @@ export async function getFuelPrices(
             const prices: FuelPrices = {
               petrolPrice: local.prices.super_petrol,
               dieselPrice: local.prices.diesel,
+              kerosenePrice: local.prices.kerosene ?? null,
               currency: cur.currency,
               currencySymbol: cur.symbol,
               location: `${local.location}, ${local.country}`,
@@ -345,7 +357,7 @@ export async function getFuelPrices(
     console.log("[FuelPrice] Detected location:", location);
 
     // Step 2: Scrape/fetch fuel prices
-    const prices = await scrapeFuelPrices(location);
+    const prices = await scrapeFuelPrices(location, locationHint);
 
     // Step 3: Cache the results
     savePricesToCache(prices);
@@ -382,23 +394,4 @@ export async function fetchPricesInBackground(): Promise<FuelPrices | null> {
 export function resetPriceCache(): void {
   localStorage.removeItem(PRICES_CACHE_KEY);
   localStorage.removeItem(LAST_FETCH_KEY);
-}
-
-// Get prices with fallback for UI display
-export function getDisplayPrices(): {
-  pmsPrice: number;
-  agoPrice: number;
-  currencySymbol: string;
-} {
-  const cached = getCachedPrices();
-  if (!cached) {
-    throw new Error(
-      "No verified live fuel prices are cached; current price data is unavailable.",
-    );
-  }
-  return {
-    pmsPrice: cached.petrolPrice,
-    agoPrice: cached.dieselPrice,
-    currencySymbol: cached.currencySymbol,
-  };
 }

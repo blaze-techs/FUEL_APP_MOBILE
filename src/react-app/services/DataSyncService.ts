@@ -3,6 +3,7 @@ import {
   KENYA_BASE_PRICES,
   KENYA_CITIES as BASE_CITIES,
 } from "@/react-app/config/pricing";
+import { EPRA_CYCLE } from "@/react-app/config/epra-prices";
 // DataSyncService - Comprehensive auto-update engine for FuelPro
 // Fetches real-time data from credible internet sources
 // Auto-syncs with precise location for exact fuel prices
@@ -970,108 +971,39 @@ function proxiedCorsUrls(rawUrl: string): string[] {
   ];
 }
 
-/**
- * Fetch Kenya fuel prices from EPRA or use AI estimation
- * EPRA announces prices on 14th of every month
- * If official prices not available, uses AI estimation based on:
- * - Time since last known prices
- * - Exchange rate changes
- * - Oil price trends
- */
+/** Kenya's prices: EPRA's own table, from the server or stored in the app. */
 async function fetchKenyaFuelPrices(): Promise<FuelPriceData | null> {
   const key = "fuel_price_KE";
   markSyncing(key, "EPRA Kenya");
 
   try {
-    // EPRA website and public data sources
-    const urls = [
-      "https://www.epra.go.ke/api/fuel-prices/current",
-      ...proxiedCorsUrls(
-        "https://www.epra.go.ke/index.php/component/content/article/25-pump-prices",
-      ),
-    ];
-
-    let petrolPrice = 0;
-    let dieselPrice = 0;
-    let priceSource = "Unknown";
-
-    const response = await fetchWithFallback(urls);
-    if (response) {
-      const text = await response.text();
-      // Try to extract prices from HTML
-      const petrolMatch = text.match(
-        /(?:super\s*petrol|petrol).*?([\d,]+\.\d{2})/i,
-      );
-      const dieselMatch = text.match(/(?:diesel|ago).*?([\d,]+\.\d{2})/i);
-      if (petrolMatch)
-        petrolPrice = parseFloat(petrolMatch[1].replace(/,/g, ""));
-      if (dieselMatch)
-        dieselPrice = parseFloat(dieselMatch[1].replace(/,/g, ""));
-
-      if (petrolPrice > 0 && dieselPrice > 0) {
-        priceSource = "EPRA Official";
-      }
-    }
-
-    // If official prices not available, use AI estimation
-    if (petrolPrice === 0 || dieselPrice === 0) {
-      // Try web search for latest prices
-      try {
-        const searchResponse = await fetchWithFallback(
-          proxiedCorsUrls(
-            "https://www.google.com/search?q=kenya+fuel+prices+epra+" +
-              new Date().toISOString().slice(0, 7),
-          ),
-        );
-        if (searchResponse?.ok) {
-          const html = await searchResponse.text();
-          // Extract prices from search results
-          const priceMatches = html.matchAll(
-            /KES?\s*([\d,]+\.?\d*)\s*(?:per|\/)?\s*liter/gi,
-          );
-          const prices = Array.from(priceMatches)
-            .map((m) => parseFloat(m[1].replace(/,/g, "")))
-            .filter((p) => p > 100 && p < 500);
-          if (prices.length >= 2) {
-            petrolPrice = prices[0];
-            dieselPrice = prices[1];
-            priceSource = "Web Search";
-          }
-        }
-      } catch {
-        // Web search failed
-      }
-    }
-
-    // Plausibility guard: extracted prices (EPRA page regex / web search) can
-    // be stale (previous cycle) or regex garbage. EPRA monthly adjustments are
-    // small (single-digit KSh), so anything outside ±15% of the current
-    // official base is discarded in favour of the real published reference.
-    const plausible = (v: number, base: number) =>
-      v > 0 && Math.abs(v - base) / base <= 0.15;
+    let petrolPrice = KENYA_BASE_PRICES.petrol;
+    let dieselPrice = KENYA_BASE_PRICES.diesel;
+    let kerosenePrice = KENYA_BASE_PRICES.kerosene;
+    let priceSource = `EPRA (${EPRA_CYCLE.from} to ${EPRA_CYCLE.to})`;
+    const response = await fetchWithFallback(["/api/fuel-prices"]);
+    const live = response ? await response.json().catch(() => null) : null;
     if (
-      !plausible(petrolPrice, KENYA_BASE_PRICES.petrol) ||
-      !plausible(dieselPrice, KENYA_BASE_PRICES.diesel)
+      live?.success &&
+      !live.unverified &&
+      [live.petrolPrice, live.dieselPrice, live.kerosenePrice].every(
+        (v) => typeof v === "number" && v > 0,
+      )
     ) {
-      petrolPrice = KENYA_BASE_PRICES.petrol;
-      dieselPrice = KENYA_BASE_PRICES.diesel;
-      priceSource = "EPRA Published (15 Aug – 14 Sep 2026)";
+      petrolPrice = live.petrolPrice;
+      dieselPrice = live.dieselPrice;
+      kerosenePrice = live.kerosenePrice;
+      priceSource = live.source;
     }
-
-    // Regional prices always come from the REAL published EPRA town table
-    // (KENYA_CITIES) — the single source of truth, refreshed each cycle.
-    let regionalPrices: FuelPriceData["regionalPrices"] = [];
-    {
-      regionalPrices = KENYA_CITIES.map((c) => ({
+    const regionalPrices: FuelPriceData["regionalPrices"] = KENYA_CITIES.map(
+      (c) => ({
         city: c.name,
         petrolPrice: c.petrolPrice,
         dieselPrice: c.dieselPrice,
         kerosenePrice: c.kerosenePrice,
         transportSurcharge: c.transportSurcharge,
-      }));
-    }
-
-    const kerosenePrice = KENYA_BASE_PRICES.kerosene; // EPRA published kerosene price
+      }),
+    );
 
     const data: FuelPriceData = {
       countryCode: "KE",

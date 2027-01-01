@@ -44,6 +44,11 @@ import {
   fetchPublishedPrice,
   isFreshObservation,
 } from "./fuel-fallback-sources.js";
+import { currentEpraTable, townPrice } from "./epra-live.js";
+import {
+  resolveEpraTown,
+  type EpraMatch,
+} from "../../../react-app/config/epra-prices.js";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -112,6 +117,11 @@ export interface LocalFuelPrices {
   nearest_town?: string;
   distance_km?: number;
   no_real_data?: boolean;
+  /** Kenya: the EPRA town whose price applies, and the dates it is valid. */
+  pricing_town?: string;
+  pricing_via?: EpraMatch["via"];
+  valid_from?: string;
+  valid_to?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -452,70 +462,6 @@ async function fetchFreeWebPrices(countryCode: string): Promise<string> {
   return chunks.join("\n---\n");
 }
 
-// Kenya county -> the EPRA-gazetted pricing town for that county. When the
-// reverse-geocoder resolves a village/ward (e.g. "Carlifonia" near Lodwar)
-// that is not itself a gazetted pricing town, the parent town/county is used
-// so the village still resolves to its REAL published EPRA prices.
-const KE_COUNTY_TO_TOWN: Record<string, string> = {
-  nairobi: "Nairobi",
-  mombasa: "Mombasa",
-  kisumu: "Kisumu",
-  nakuru: "Nakuru",
-  "uasin gishu": "Eldoret",
-  kakamega: "Kakamega",
-  nyeri: "Nyeri",
-  machakos: "Machakos",
-  meru: "Meru",
-  turkana: "Lodwar",
-  garissa: "Garissa",
-  kilifi: "Kilifi",
-  "tana river": "Malindi",
-  lamu: "Malindi",
-  "taita taveta": "Voi",
-  "taita-taveta": "Voi",
-  kajiado: "Nairobi",
-  kiambu: "Thika",
-  kisii: "Kisii",
-  nyamira: "Kisii",
-  migori: "Migori",
-  "homa bay": "Kisii",
-  kericho: "Kericho",
-  bomet: "Kericho",
-  embu: "Embu",
-  "tharaka-nithi": "Embu",
-  isiolo: "Isiolo",
-  marsabit: "Isiolo",
-  mandera: "Mandera",
-  wajir: "Garissa",
-  makueni: "Machakos",
-  kitui: "Machakos",
-  narok: "Narok",
-  laikipia: "Nanyuki",
-  "trans nzoia": "Kitale",
-  "trans-nzoia": "Kitale",
-  transnzoia: "Kitale",
-  bungoma: "Bungoma",
-  busia: "Bungoma",
-  vihiga: "Kakamega",
-  baringo: "Nakuru",
-  nyandarua: "Nakuru",
-  "west pokot": "Kitale",
-  "elgeyo-marakwet": "Eldoret",
-  "elgeyo marakwet": "Eldoret",
-  nandi: "Eldoret",
-  samburu: "Isiolo",
-  "murang'a": "Nyeri",
-  muranga: "Nyeri",
-  kirinyaga: "Nyeri",
-  kwale: "Mombasa",
-  siaya: "Kisumu",
-};
-
-// Static reference: EPRA Kenya max retail prices (KES/litre) for the
-// August 15 – September 14, 2026 pricing cycle (announced 14 Aug 2026:
-// diesel −KSh5.00 vs the Jul–Aug cycle; super petrol & kerosene unchanged).
-// These are REAL published town prices (not estimates). Refreshed monthly.
-// Never hard-code a monthly regulatory price range into the validator.
 /**
  * A currency-relative sanity band for a scraped price.
  *
@@ -746,141 +692,48 @@ function rowToPrices(
   };
 }
 
-/**
- * Is a cached row safe to serve for THIS query?
- *
- * For Kenya a village-level lookup must never be answered from a row whose
- * provenance cannot prove it is town-specific. "AI-Verified" means the figure
- * was extracted from a web snippet, which may have been a NATIONAL price
- * attributed to the village — that is precisely how a Nairobi figure (214)
- * ended up cached against a Turkana coordinate. Those rows are re-resolved so
- * the gazette (C) / published (C2) steps can correct them.
- *
- * Non-Kenya rows are unaffected: the gazette only publishes KE town prices,
- * so there is no town-specific source to prefer over the cached value.
- */
-function cacheIsTrustworthy(
-  row: FuelPriceRow,
-  countryCode: string,
-  hasGazette: boolean,
-): boolean {
-  if (countryCode.toUpperCase() !== "KE") return true;
-  // The gazette is both authoritative and current, so when it covers this
-  // location a cached row cannot beat it — it can only be staler or less
-  // precise. Deferring to the gazette also lets a bad row self-correct instead
-  // of persisting for the full 24h TTL.
-  if (hasGazette) return false;
-  const src = (row.source || "").toLowerCase();
-  // With no gazette match the cached row is the best available, but only if
-  // its provenance is a real published source. An "AI-Verified" row may be a
-  // NATIONAL figure attributed to the village.
-  return src.includes("gazette") || src.includes("epra official");
+/** Today's EPRA price for a named town or a place on the map. */
+export async function epraPriceAt(
+  match: EpraMatch | null,
+): Promise<LocalFuelPrices | null> {
+  if (!match) return null;
+  const table = await currentEpraTable();
+  const row = table && townPrice(table, match.town);
+  if (!table || !row) return null;
+  return {
+    location: row.town,
+    country: "Kenya",
+    country_code: "KE",
+    lat: 0,
+    lon: 0,
+    prices: {
+      super_petrol: row.petrol,
+      diesel: row.diesel,
+      kerosene: row.kerosene,
+    },
+    currency: "KES",
+    source: `${table.source}: ${row.town}, ${table.from} to ${table.to}`,
+    last_updated: new Date().toISOString(),
+    pricing_town: row.town,
+    pricing_via: match.via,
+    distance_km: match.km,
+    valid_from: table.from,
+    valid_to: table.to,
+  };
 }
 
-interface EpraTownPrice {
-  town: string;
-  prices: FuelPriceSet;
-}
-
-let gazetteCache: { at: number; table: EpraTownPrice[] } | null = null;
-const GAZETTE_TTL_MS = 10 * 60 * 1000;
-
-/**
- * The published EPRA gazette as a whole table, memoized.
- *
- * Fetching per-town meant a separate page load for every candidate we tried,
- * and left no way to answer "is this price plausible ANYWHERE in Kenya?". One
- * fetch serves every lookup and provides the reference band below.
- */
-async function fetchEpraGazetteTable(): Promise<EpraTownPrice[]> {
-  if (gazetteCache && Date.now() - gazetteCache.at < GAZETTE_TTL_MS) {
-    return gazetteCache.table;
-  }
-  const table: EpraTownPrice[] = [];
-  try {
-    const res = await fetch("https://www.epra.go.ke/index.php/pump-prices", {
-      headers: { "User-Agent": "FuelPro/1.0 (contact@fuelpro.com)" },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (res.ok) {
-      const html = await res.text();
-      for (const row of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
-        const cells = [
-          ...row[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi),
-        ].map((m) =>
-          m[1]
-            .replace(/<[^>]+>/g, " ")
-            .replace(/&nbsp;/gi, " ")
-            .replace(/&amp;/gi, "&")
-            .replace(/\s+/g, " ")
-            .trim(),
-        );
-        if (cells.length < 5) continue;
-        const town = cells[2].toLowerCase();
-        if (!town) continue;
-        const prices: FuelPriceSet = {};
-        const petrol = Number(cells[3].replace(/,/g, ""));
-        const diesel = Number(cells[4].replace(/,/g, ""));
-        const kerosene = Number(cells[5]?.replace(/,/g, ""));
-        if (Number.isFinite(petrol)) prices.super_petrol = petrol;
-        if (Number.isFinite(diesel)) prices.diesel = diesel;
-        if (Number.isFinite(kerosene)) prices.kerosene = kerosene;
-        if (Object.keys(prices).length) table.push({ town, prices });
-      }
-    }
-  } catch {
-    /* fall through with whatever we have */
-  }
-  // Only memoize a non-empty table, so a transient failure is retried rather
-  // than cached as "no gazette".
-  if (table.length) gazetteCache = { at: Date.now(), table };
-  return table;
-}
-
-async function fetchOfficialEpraTownPrice(
-  townName: string,
-  countryCode: string,
-): Promise<FuelPriceSet | null> {
-  if (countryCode.toUpperCase() !== "KE") return null;
-  const wanted = townName.trim().toLowerCase();
-  if (!wanted) return null;
-  const table = await fetchEpraGazetteTable();
-  return table.find((t) => t.town === wanted)?.prices ?? null;
-}
-
-/**
- * Which gazetted town actually prices this location, and by what precedence?
- *
- * The gazette is a TOWN table, so the pricing town must be derived from the
- * finest administrative match available. `state` is the weakest key — in Kenya
- * a whole county shares one state name, so using it can price a location from
- * a town hundreds of kilometres away. It is therefore used only as a last
- * resort, and the caller reports which key matched so the UI can be honest
- * about it.
- */
-async function resolveGazetteTown(
-  place: PlaceInfo,
-): Promise<{ prices: FuelPriceSet; town: string; via: string } | null> {
-  const exact = [place.name, place.town]
-    .filter((v): v is string => Boolean(v && v.trim()))
-    .map((v) => v.trim());
-  for (const candidate of exact) {
-    const prices = await fetchOfficialEpraTownPrice(
-      candidate,
-      place.countryCode,
-    );
-    if (prices) return { prices, town: candidate, via: "town" };
-  }
-  for (const candidate of [place.county, place.state].filter((v): v is string =>
-    Boolean(v && v.trim()),
-  )) {
-    const town = KE_COUNTY_TO_TOWN[candidate.trim().toLowerCase()];
-    if (!town) continue;
-    const prices = await fetchOfficialEpraTownPrice(town, place.countryCode);
-    if (prices) return { prices, town, via: "county" };
-  }
-  return null;
-}
+const noPrice = (place: PlaceInfo, lat: number, lon: number) => ({
+  location: place.name,
+  country: place.country,
+  country_code: place.countryCode,
+  lat,
+  lon,
+  prices: { super_petrol: null, diesel: null, kerosene: null },
+  currency: currencyForCountry(place.countryCode).code,
+  source: "No published price",
+  last_updated: new Date().toISOString(),
+  no_real_data: true,
+});
 
 // ---------------------------------------------------------------------------
 // 🚀 MAIN ORCHESTRATOR
@@ -900,9 +753,20 @@ export async function getLocalFuelPrices(
 
   const supabase = getServerSupabase();
 
-  // Resolved once, up-front: the cache-trust guard and the gazette step both
-  // need it, and a cache hit must still be able to report its pricing town.
-  const gazette = await resolveGazetteTown(place);
+  // Kenya is regulated: the price is EPRA's for this town, or it is unknown.
+  if (place.countryCode.toUpperCase() === "KE") {
+    const epra = await epraPriceAt(
+      resolveEpraTown({
+        names: [place.name, place.town],
+        counties: [place.county, place.region, place.state],
+        lat,
+        lng: lon,
+      }),
+    );
+    return epra
+      ? { ...epra, location: place.name, lat, lon }
+      : noPrice(place, lat, lon);
+  }
 
   // B. Exact-match cache check (server-side, service_role).
   if (supabase) {
@@ -916,11 +780,7 @@ export async function getLocalFuelPrices(
     if (!error && cached) {
       const row = cached as FuelPriceRow;
       const age = Date.now() - new Date(row.last_updated).getTime();
-      if (
-        age >= 0 &&
-        age < CACHE_TTL_MS &&
-        cacheIsTrustworthy(row, place.countryCode, Boolean(gazette))
-      ) {
+      if (age >= 0 && age < CACHE_TTL_MS) {
         // Bump the query_count so the monthly cron refreshes busy spots first.
         try {
           await supabase.rpc("bump_fuel_query_count", {
@@ -933,54 +793,6 @@ export async function getLocalFuelPrices(
         return rowToPrices(row, lat, lon);
       }
     }
-  }
-
-  // C. Read the current EPRA gazetted table directly. This prevents a
-  // hard-coded monthly reference from silently becoming stale after the
-  // regulatory rollover on the 15th of each month.
-  const refPrices = gazette?.prices ?? null;
-  const refTown = gazette?.town ?? "";
-  if (refPrices) {
-    const currency = currencyForCountry(place.countryCode);
-    const result: LocalFuelPrices = {
-      location: place.name,
-      country: place.country,
-      country_code: place.countryCode,
-      lat,
-      lon,
-      prices: refPrices,
-      currency: currency.code,
-      source:
-        refTown === place.name
-          ? "EPRA official current gazette"
-          : `EPRA official current gazette — pricing town: ${refTown}` +
-            (gazette?.via === "county" ? " (matched by county)" : ""),
-      last_updated: new Date().toISOString(),
-    };
-    if (supabase) {
-      const { data: saved } = await supabase
-        .from("fuel_prices")
-        .upsert(
-          {
-            location_name: place.name,
-            country: place.country,
-            country_code: place.countryCode,
-            lat,
-            lon,
-            location: `POINT(${lon} ${lat})`,
-            prices: refPrices,
-            currency: currency.code,
-            source: result.source,
-            last_updated: new Date().toISOString(),
-            query_count: 1,
-          },
-          { onConflict: "location_name,country" },
-        )
-        .select()
-        .single();
-      if (saved) return rowToPrices(saved as FuelPriceRow, lat, lon);
-    }
-    return result;
   }
 
   // C2. Keyless published national price. This is a genuine fail-safe for the
@@ -1045,30 +857,6 @@ export async function getLocalFuelPrices(
   }
 
   // D. Fetch fresh REAL data: web search → AI extraction (no estimation).
-  //
-  // Skipped entirely for Kenya. The regulated sources are both authoritative
-  // and complete there — the gazette covers towns, the published reference
-  // covers the country — so a web extraction cannot improve on them and can
-  // only degrade the answer. That is how an implausible 167.5 KES (a figure
-  // for no Kenyan town) reached a real station: the AI path ran BEFORE the
-  // national fallback and its output was accepted.
-  if (place.countryCode.toUpperCase() === "KE") {
-    // No gazette town and no published reference — report honestly rather
-    // than substituting a scraped figure of unknown provenance.
-    return {
-      location: place.name,
-      country: place.country,
-      country_code: place.countryCode,
-      lat,
-      lon,
-      prices: { super_petrol: null, diesel: null, kerosene: null },
-      currency: currencyForCountry(place.countryCode).code,
-      source: "No published price",
-      last_updated: new Date().toISOString(),
-      no_real_data: true,
-    };
-  }
-
   // Prices come only from verbatim source data (search snippets / published
   // EPRA tables). If the exact location is not found in the sources, the AI
   // returns null and we fall through to the PostGIS nearest- REAL-price
@@ -1196,19 +984,7 @@ export async function getLocalFuelPrices(
     // "no published price" result with null prices instead of throwing —
     // this lets the API respond success:true so the frontend shows "N/A"
     // rather than falling back to a client-side estimate. We never fabricate.
-    const currency = currencyForCountry(place.countryCode);
-    return {
-      location: place.name,
-      country: place.country,
-      country_code: place.countryCode,
-      lat,
-      lon,
-      prices: { super_petrol: null, diesel: null, kerosene: null },
-      currency: currency.code,
-      source: "No published price",
-      last_updated: new Date().toISOString(),
-      no_real_data: true,
-    };
+    return noPrice(place, lat, lon);
   }
 }
 

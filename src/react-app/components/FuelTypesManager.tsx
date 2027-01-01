@@ -1,8 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import {
-  CANONICAL_FUEL_TYPES,
-  isPlausibleStationPrice,
-} from "@/react-app/config/pricing";
+import { CANONICAL_FUEL_TYPES } from "@/react-app/config/pricing";
 import {
   Fuel,
   Plus,
@@ -39,10 +36,9 @@ import PriceScheduler from "@/react-app/components/PriceScheduler";
 import FuelQualityTesting from "@/react-app/components/FuelQualityTesting";
 import FuelRateHistory from "@/react-app/components/FuelRateHistory";
 import {
-  emitFuelTypeChange,
   emitFuelPriceChange,
-  onFuelPriceChange,
-  onFuelTypeChange,
+  onFuelListChange,
+  emitFuelListChange,
   type FuelPricePrefill,
 } from "@/react-app/lib/fuel-interlink-bus";
 import {
@@ -56,8 +52,15 @@ import {
 } from "@/react-app/config/pricing";
 import type { CanonicalFuelType } from "@/react-app/config/pricing";
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
-import { resolveMarketCountry } from "@/react-app/lib/station-market";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
+import { findInFuelList, isFuelNamed } from "@/react-app/lib/station-fuel-list";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import {
+  QUALITY_KEY,
+  judgeTest,
+  type QualityTest,
+} from "@/react-app/lib/fuel-quality";
+import { marginInfo } from "@/react-app/lib/forecourt-features";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import { ensurePriceChangeAAL2 } from "@/react-app/lib/price-security";
 import {
@@ -402,49 +405,27 @@ export default function FuelTypesManager() {
   const cloudLoadCompleteRef = useRef(false);
   const [cloudLoaded, setCloudLoaded] = useState(false);
   const localModifiedRef = useRef(false);
+  const saveTurnRef = useRef(0);
   const fuelTypesRef = useRef(fuelTypes);
   fuelTypesRef.current = fuelTypes;
 
   // Fuel Quality ↔ Fuel Types data-sharing: latest quality test result per
   // fuel type, surfaced as a badge on each row so a failed test is visible
   // where the fuel is managed (not only inside the Quality sub-tab).
-  const [qualityTests, setQualityTests] = useState<
-    { fuelType: string; passed: boolean; date: string }[]
-  >([]);
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const tests = await cloudStorageService.get<
-          { fuelType: string; passed: boolean; date: string }[]
-        >("fuel_quality_tests", stationId);
-        if (!cancelled && Array.isArray(tests)) setQualityTests(tests);
-      } catch {
-        /* best-effort badge */
-      }
-    })();
-    const unsub = cloudStorageService.subscribe<
-      { fuelType: string; passed: boolean; date: string }[]
-    >("fuel_quality_tests", stationId, (val) => {
-      if (Array.isArray(val)) setQualityTests(val);
-    });
-    return () => {
-      cancelled = true;
-      unsub?.();
-    };
-  }, [user, stationId]);
+  const { data: qualityTests } = useCloudKV<QualityTest[]>(
+    QUALITY_KEY,
+    stationId,
+    [],
+  );
 
-  const qualityByCanonical = useMemo(() => {
-    const map = new Map<string, { passed: boolean; date: string }>();
-    const sorted = [...qualityTests].sort((a, b) =>
-      (a.date || "").localeCompare(b.date || ""),
+  const qualityOf = useMemo(() => {
+    const sorted = (Array.isArray(qualityTests) ? [...qualityTests] : []).sort(
+      (a, b) => (b.date || "").localeCompare(a.date || ""),
     );
-    for (const t of sorted) {
-      const canonical = normalizeFuelType(t.fuelType || "");
-      if (canonical) map.set(canonical, { passed: t.passed, date: t.date });
-    }
-    return map;
+    return (ft: CustomFuelType) => {
+      const t = sorted.find((q) => isFuelNamed(ft, q.fuelType || ""));
+      return t && { passed: judgeTest(t, ft.name).passed, date: t.date };
+    };
   }, [qualityTests]);
 
   const persist = (types: CustomFuelType[]) => {
@@ -467,21 +448,30 @@ export default function FuelTypesManager() {
     }
     setFuelTypes(types);
     saveFuelTypes(types);
-    if (cloudLoadCompleteRef.current)
+    // Hand the new list to every open screen first: one that still held the
+    // old list could save it over this change.
+    if (stationId)
+      emitFuelListChange({
+        stationId,
+        list: types,
+        source: "FuelTypesManager",
+      });
+    if (cloudLoadCompleteRef.current) {
+      const turn = ++saveTurnRef.current;
       cloudStorageService
         .set(FUEL_TYPES_CLOUD_KEY, types, stationId)
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          // Saved: changes made elsewhere may show here again.
+          if (turn === saveTurnRef.current) localModifiedRef.current = false;
+        });
+    }
     // Broadcast each active fuel's price on the interlink bus so same-page
     // consumers (Dashboard, PriceBoard, POS, Invoice, Reports) update
     // instantly without waiting for the cloud real-time round-trip.
     for (const ft of types) {
       if (!ft.active) continue;
-      emitFuelTypeChange({
-        id: ft.id,
-        fuelType: ft.name,
-        canonical: normalizeFuelType(ft.name),
-        source: "FuelTypesManager.persist",
-      });
+      if (prevById.get(ft.id)?.price === ft.price) continue;
       emitFuelPriceChange({
         fuelType: ft.name,
         canonical: normalizeFuelType(ft.name),
@@ -598,38 +588,10 @@ export default function FuelTypesManager() {
   // by default in low-bandwidth mode), so without this the Fuel Type Manager
   // would never see price changes made elsewhere.
   useEffect(() => {
-    const unsubPrice = onFuelPriceChange((p) => {
-      const list = fuelTypesRef.current;
-      if (!list.length) return;
-      const canonical = p.canonical ?? normalizeFuelType(p.fuelType);
-      if (!canonical) return;
-      const idx = list.findIndex(
-        (ft) => normalizeFuelType(ft.name) === canonical,
-      );
-      if (idx >= 0 && list[idx].price !== p.price) {
-        const market = resolveMarketCountry(stationId);
-        if (market && !isPlausibleStationPrice(p.price, market, p.fuelType)) {
-          return;
-        }
-        const next = list.slice();
-        next[idx] = { ...next[idx], price: p.price };
-        setFuelTypes(next);
-      }
+    return onFuelListChange((p) => {
+      if (p.stationId === stationId && p.source !== "FuelTypesManager")
+        setFuelTypes(normalizeCustomFuelTypes(p.list));
     });
-    const unsubType = onFuelTypeChange(() => {
-      // A fuel-type add/edit/delete/activate elsewhere — re-read the latest
-      // list from the cloud cache so this view reflects it immediately.
-      const cached = cloudStorageService.getCached<unknown[]>(
-        FUEL_TYPES_CLOUD_KEY,
-        stationId,
-      );
-      if (Array.isArray(cached) && !localModifiedRef.current)
-        setFuelTypes(normalizeCustomFuelTypes(cached));
-    });
-    return () => {
-      unsubPrice();
-      unsubType();
-    };
   }, [stationId]);
 
   // Interlink receiver: when another tab calls navigateToTab("fueltypes",
@@ -685,7 +647,17 @@ export default function FuelTypesManager() {
   };
 
   const handleAdd = () => {
-    if (!formCode.trim() || !formName.trim()) return;
+    if (!formCode.trim() || !formName.trim()) {
+      toastError("Enter a code and a name for the fuel.");
+      return;
+    }
+    const twin = findInFuelList(fuelTypes, formName);
+    if (twin) {
+      toastError(
+        `${formName.trim()} is the same fuel as ${twin.name}, which is already in your list.`,
+      );
+      return;
+    }
     const newFuel: CustomFuelType = {
       id: `fuel_${Date.now()}`,
       code: formCode.toUpperCase(),
@@ -765,13 +737,6 @@ export default function FuelTypesManager() {
         payload: { ...state.fuelPumpsByType, [canonical]: newPumps },
       });
     }
-    // 3. Broadcast the fuel-type change so same-page consumers refresh.
-    emitFuelTypeChange({
-      id: ft.id,
-      fuelType: ft.name,
-      canonical,
-      source: "FuelTypesManager.handlePumpCountChange",
-    });
   };
 
   // Inline price editor handlers — open/save/cancel the draft values for a
@@ -818,7 +783,8 @@ export default function FuelTypesManager() {
               price,
               costPrice: cost,
               taxRate: tax,
-              source: "user",
+              // Only a new price takes this fuel off automatic pricing.
+              source: price === f.price ? f.source : "user",
             }
           : f,
       ),
@@ -881,7 +847,9 @@ export default function FuelTypesManager() {
   };
 
   const handleAddPreset = (preset: CustomFuelType) => {
-    const exists = fuelTypes.some((f) => f.code === preset.code);
+    const exists =
+      fuelTypes.some((f) => f.code === preset.code) ||
+      Boolean(findInFuelList(fuelTypes, preset.name));
     if (exists) {
       toastError(`${preset.name} already exists!`);
       return;
@@ -889,8 +857,28 @@ export default function FuelTypesManager() {
     persist([...fuelTypes, { ...preset, id: `fuel_${Date.now()}` }]);
   };
 
+  // Share of the selling price, as in Price Scheduler's margin table.
   const marginPercent = (price: number, cost: number) =>
-    cost > 0 ? (((price - cost) / cost) * 100).toFixed(1) : "0";
+    marginInfo(price, cost).marginPct.toFixed(1);
+  const petrol = findInFuelList(fuelTypes, "petrol");
+  const petrolMargin =
+    petrol && petrol.price > 0 && petrol.costPrice > 0
+      ? `${marginPercent(petrol.price, petrol.costPrice)}%`
+      : "—";
+
+  /** The pumps this fuel really has, also when they were added elsewhere. */
+  const pumpsOf = (ft: CustomFuelType): number => {
+    const fuel = normalizeFuelType(ft.name);
+    const pumps =
+      fuel === "petrol"
+        ? state.pmsPumps
+        : fuel === "diesel"
+          ? state.agoPumps
+          : fuel
+            ? state.fuelPumpsByType?.[fuel]
+            : undefined;
+    return pumps?.length || ft.pumpCount || 0;
+  };
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
@@ -912,7 +900,7 @@ export default function FuelTypesManager() {
                 ? "bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
                 : "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
             }`}
-            title="How prices are populated. Manual = only you (or a scheduled change) set prices. Auto = the regulator source may fill unset prices."
+            title="How prices are populated. Manual = only you (or a scheduled change) set prices. Auto = EPRA's price for your town is used for fuels you put on automatic."
           >
             Pricing: {pricingModeLabel(pricingMode)}
           </span>
@@ -967,19 +955,15 @@ export default function FuelTypesManager() {
             </div>
             <div className="bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-200 dark:border-gray-700 text-center">
               <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-                {(fuelTypes || []).reduce((s, f) => s + (f.pumpCount || 0), 0)}
+                {(fuelTypes || []).reduce((s, f) => s + pumpsOf(f), 0)}
               </p>
               <p className="text-[10px] text-gray-500">Total Pumps</p>
             </div>
             <div className="bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-200 dark:border-gray-700 text-center">
               <p className="text-2xl font-bold text-purple-600 dark:text-purple-400">
-                {marginPercent(
-                  fuelTypes.find((f) => f.id === "pms")?.price || 0,
-                  fuelTypes.find((f) => f.id === "pms")?.costPrice || 0,
-                )}
-                %
+                {petrolMargin}
               </p>
-              <p className="text-[10px] text-gray-500">PMS Margin</p>
+              <p className="text-[10px] text-gray-500">Petrol margin</p>
             </div>
           </div>
 
@@ -1229,9 +1213,7 @@ export default function FuelTypesManager() {
                           </span>
                         )}
                         {(() => {
-                          const q = qualityByCanonical.get(
-                            normalizeFuelType(ft.name) || "",
-                          );
+                          const q = qualityOf(ft);
                           if (!q) return null;
                           return (
                             <button
@@ -1254,8 +1236,11 @@ export default function FuelTypesManager() {
                       </div>
                       <p className="text-xs text-gray-500 dark:text-gray-500 dark:text-gray-400">
                         {ft.localName || ""} | {currencySymbol}{" "}
-                        {(ft.price || 0).toFixed(2)}/L | {ft.pumpCount || 0}{" "}
-                        pump{(ft.pumpCount || 0) !== 1 ? "s" : ""}
+                        {(ft.price || 0).toFixed(2)}/L | {pumpsOf(ft)} pump
+                        {pumpsOf(ft) !== 1 ? "s" : ""}
+                        {pricingMode === "auto" && ft.source === "auto"
+                          ? " | EPRA price, updates itself"
+                          : ""}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1434,10 +1419,7 @@ export default function FuelTypesManager() {
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handlePumpCountChange(
-                                  ft,
-                                  (ft.pumpCount || 0) - 1,
-                                );
+                                handlePumpCountChange(ft, pumpsOf(ft) - 1);
                               }}
                               className="p-2 bg-white dark:bg-gray-700 border border-blue-300 dark:border-blue-700 rounded-lg hover:bg-blue-100 dark:hover:bg-gray-600 transition-colors"
                               aria-label="Decrease pump count"
@@ -1448,15 +1430,12 @@ export default function FuelTypesManager() {
                               />
                             </button>
                             <span className="text-2xl font-bold text-blue-700 dark:text-blue-200 w-10 text-center">
-                              {ft.pumpCount || 0}
+                              {pumpsOf(ft)}
                             </span>
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handlePumpCountChange(
-                                  ft,
-                                  (ft.pumpCount || 0) + 1,
-                                );
+                                handlePumpCountChange(ft, pumpsOf(ft) + 1);
                               }}
                               className="p-2 bg-white dark:bg-gray-700 border border-blue-300 dark:border-blue-700 rounded-lg hover:bg-blue-100 dark:hover:bg-gray-600 transition-colors"
                               aria-label="Increase pump count"
@@ -1478,7 +1457,7 @@ export default function FuelTypesManager() {
                           name/label to each pump for this fuel type. The
                           custom name propagates to Sales Tracking, POS,
                           Dashboard, and Reports. */}
-                      {(ft.pumpCount || 0) > 0 &&
+                      {pumpsOf(ft) > 0 &&
                         hasPermission("canChangePumpCount") && (
                           <div className="mt-2">
                             <button
@@ -1509,7 +1488,7 @@ export default function FuelTypesManager() {
                                       state.fuelPumpsByType?.[canonical] || [];
                                   // If the pump store hasn't been seeded yet,
                                   // synthesize display rows from the count.
-                                  if (pumps.length < (ft.pumpCount || 0)) {
+                                  if (pumps.length < pumpsOf(ft)) {
                                     const code =
                                       ft.code ||
                                       (canonical
@@ -1517,7 +1496,7 @@ export default function FuelTypesManager() {
                                         : "PMP");
                                     const label = getFuelLabel(ft.name);
                                     pumps = Array.from(
-                                      { length: ft.pumpCount || 0 },
+                                      { length: pumpsOf(ft) },
                                       (_, i) =>
                                         pumps[i] || {
                                           id: `${code}-${i + 1}`,
@@ -1532,7 +1511,7 @@ export default function FuelTypesManager() {
                                     );
                                   }
                                   return pumps
-                                    .slice(0, ft.pumpCount || 0)
+                                    .slice(0, pumpsOf(ft))
                                     .map((pump, idx) => (
                                       <div
                                         key={pump.id || idx}

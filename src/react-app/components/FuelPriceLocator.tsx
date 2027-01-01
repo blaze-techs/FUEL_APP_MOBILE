@@ -42,7 +42,7 @@ function fuelApiBase(): string {
   if (typeof window === "undefined") return VERCEL_API_ORIGIN;
   const host = window.location.hostname;
   // Same-origin on Vercel → relative path (avoids CORS + extra latency)
-  if (host.includes("vercel.app")) return "";
+  if (host.includes("vercel.app") || host.endsWith("pages.dev")) return "";
   // Cloudflare Pages, local dev, or any other origin → absolute Vercel URL
   return VERCEL_API_ORIGIN;
 }
@@ -242,22 +242,7 @@ export default function FuelPriceLocator() {
         let response: Response | null = null;
 
         if (apiBase) {
-          // Cross-origin (Cloudflare → Vercel): the deployed Vercel API may
-          // not have CORS headers yet. Try direct first, then fall back to a
-          // CORS proxy if the browser blocks the cross-origin response.
-          try {
-            response = await fetch(`${apiBase}${apiPath}`);
-          } catch {
-            // Network/CORS error — try via CORS proxy
-          }
-          if (!response || !response.ok) {
-            try {
-              const proxied = `https://api.allorigins.win/raw?url=${encodeURIComponent(`${apiBase}${apiPath}`)}`;
-              response = await fetch(proxied);
-            } catch {
-              // Proxy also failed — fall through to offline fallback
-            }
-          }
+          response = await fetch(`${apiBase}${apiPath}`);
         } else {
           // Same-origin on Vercel — direct fetch, no CORS issues
           response = await fetch(apiPath);

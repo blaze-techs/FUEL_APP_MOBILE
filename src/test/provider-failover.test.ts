@@ -410,19 +410,13 @@ describe("fuel path wires the fail-safes in", () => {
     expect(src).not.toMatch(/source: "EPRA Published Reference \(15 Aug/);
   });
 
-  it("fuel-engine refuses to serve a Kenya row with unverifiable provenance", async () => {
-    // A cached "AI-Verified" row for a Kenyan village cannot prove the figure
-    // was town-specific — that is how a Nairobi price (214) got cached against
-    // a Turkana coordinate. Such rows must be re-resolved, not served.
+  it("fuel-engine answers Kenya from EPRA before looking at the cache", async () => {
+    // A cached row for a Kenyan village may hold a national figure: that is how
+    // a Nairobi price (214) was once saved against a Turkana coordinate.
     const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
-    expect(src).toContain("cacheIsTrustworthy");
-    const fn = src.slice(src.indexOf("function cacheIsTrustworthy"));
-    const body = fn.slice(0, fn.indexOf("\n}"));
-    expect(body).toContain("gazette");
-    expect(body).toContain('!== "KE"');
-    // And the cache hit must actually consult it.
-    const cache = src.slice(src.indexOf("// B. Exact-match cache check"));
-    expect(cache.slice(0, 1200)).toContain("cacheIsTrustworthy(row");
+    const kenya = src.indexOf('if (place.countryCode.toUpperCase() === "KE")');
+    expect(kenya).toBeGreaterThan(-1);
+    expect(kenya).toBeLessThan(src.indexOf("// B. Exact-match cache check"));
   });
 
   it("every new _lib module uses an explicit .js import extension", async () => {
@@ -513,20 +507,39 @@ describe("price + location accuracy fixes", () => {
       "utf8",
     );
 
-  it("fuel-engine skips the AI extraction path for Kenya", async () => {
-    // A web extraction produced an implausible 167.5 KES (a figure for no
-    // Kenyan town) because the AI path ran BEFORE the national fallback and
-    // its output was accepted. For Kenya the regulated sources are
-    // authoritative, so the AI path must not be reachable.
-    const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
-    const gate = src.indexOf(
-      'if (place.countryCode.toUpperCase() === "KE") {\n    // No gazette town',
-    );
-    expect(gate).toBeGreaterThan(-1);
-    const ai = src.indexOf("const prices = await extractPricesWithAI(");
-    expect(ai).toBeGreaterThan(-1);
-    // The gate must come BEFORE the AI call.
-    expect(gate).toBeLessThan(ai);
+  it("prices a Kenyan village from EPRA and asks nobody else", async () => {
+    vi.useFakeTimers({
+      now: new Date("2027-01-05T09:00:00Z"),
+      toFake: ["Date"],
+    });
+    const hosts: string[] = [];
+    vi.stubGlobal("fetch", async (u: string) => {
+      hosts.push(new URL(u).host);
+      return new Response(
+        JSON.stringify({
+          address: {
+            village: "Hill Village",
+            state: "Turkana",
+            country: "Kenya",
+            country_code: "ke",
+          },
+        }),
+      );
+    });
+    try {
+      const { getLocalFuelPrices } =
+        await import("@/server/vercel-api/_lib/fuel-engine");
+      expect(await getLocalFuelPrices(3.72, 34.87)).toMatchObject({
+        location: "Hill Village",
+        pricing_town: "Kakuma",
+        prices: { super_petrol: 232.46, diesel: 233.66, kerosene: 204.23 },
+        valid_to: "2027-01-14",
+      });
+      expect(new Set(hosts)).toEqual(new Set(["nominatim.openstreetmap.org"]));
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("no plausibility band is left guarding an unreachable path", async () => {
@@ -535,30 +548,6 @@ describe("price + location accuracy fixes", () => {
     const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
     expect(src).not.toContain("isPlausibleKenyaPrice");
     expect(src).not.toContain("KENYA_PRICE_MIN");
-  });
-
-  it("the cache defers to the gazette rather than serving a stale row", async () => {
-    // The gazette is authoritative AND current, so a cached row cannot beat
-    // it — this is what let a stale 214 "AI-Verified" survive the fail-safes.
-    const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
-    const fn = src.slice(src.indexOf("function cacheIsTrustworthy"));
-    const body = fn.slice(0, fn.indexOf("\n}"));
-    expect(body).toContain("hasGazette");
-    expect(body).toMatch(/if \(hasGazette\) return false;/);
-  });
-
-  it("the gazette is fetched as one memoized table", async () => {
-    // Per-town fetching meant a page load per candidate AND left no way to
-    // judge plausibility. One fetch serves every lookup.
-    const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
-    expect(src).toContain("async function fetchEpraGazetteTable");
-    expect(src).toContain("gazetteCache");
-    // The per-town helper must delegate to the table, not re-fetch.
-    const town = src.slice(
-      src.indexOf("async function fetchOfficialEpraTownPrice"),
-    );
-    expect(town.slice(0, 500)).toContain("fetchEpraGazetteTable()");
-    expect(town.slice(0, 500)).not.toContain("epra.go.ke");
   });
 
   it("LocationContext reverse-geocodes through the failover chain", async () => {
@@ -608,18 +597,5 @@ describe("non-Kenya scraped prices are validated", () => {
     expect(body).toContain('typeof rate !== "number"');
     expect(body).toContain("rate <= 0");
     expect(body).toMatch(/return true;/);
-  });
-
-  it("Kenya is answered by regulated sources before the AI path", async () => {
-    const src = await read("../server/vercel-api/_lib/fuel-engine.ts");
-    // The gazette and the published reference must both be consulted before
-    // the gate, so the gate only ever reports honestly.
-    const gazette = src.indexOf("const refPrices = gazette?.prices ?? null;");
-    const published = src.indexOf("await fetchPublishedPrice(place.country");
-    const gate = src.indexOf('if (place.countryCode.toUpperCase() === "KE") {');
-    expect(gazette).toBeGreaterThan(-1);
-    expect(published).toBeGreaterThan(-1);
-    expect(gate).toBeGreaterThan(gazette);
-    expect(gate).toBeGreaterThan(published);
   });
 });
