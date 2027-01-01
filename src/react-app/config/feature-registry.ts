@@ -176,6 +176,20 @@ export const FEATURE_REGISTRY: FeatureContract[] = [
     },
   ),
   F(
+    "generator",
+    "stock-supply",
+    "Track the generator's fuel, running time and burn rate",
+    "Add gauge reading",
+    "station",
+    {
+      workflowStage: "operate",
+      supportsOffline: true,
+      offlineMode: "full",
+      relatedModules: ["maintenance", "expenses"],
+      dataSharing: ["equipment", "fuel", "expenses"],
+    },
+  ),
+  F(
     "maintenance",
     "stock-supply",
     "Track equipment maintenance",

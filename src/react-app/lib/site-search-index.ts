@@ -124,6 +124,12 @@ export const SITE_ACTIONS: QuickActionEntry[] = [
     keywords: "po restock",
   },
   {
+    label: "Generator Fuel",
+    description: "Runtime, refuels and readings",
+    hostTab: "generator",
+    keywords: "generator power fuel runtime diesel gauge kva outage",
+  },
+  {
     label: "Record Maintenance",
     description: "Equipment service",
     hostTab: "maintenance",

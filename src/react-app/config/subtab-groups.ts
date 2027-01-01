@@ -43,6 +43,13 @@ export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
     pricelists: "Customer-facing",
     fleet: "Customer-facing",
   },
+  generator: {
+    runtime: "Daily",
+    fuel: "Daily",
+    readings: "Daily",
+    cuts: "Daily",
+    setup: "Setup",
+  },
   suppliers: {
     suppliers: "Suppliers",
     contracts: "Suppliers",

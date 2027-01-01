@@ -770,6 +770,14 @@ const initialState: FuelState = {
       visible: true,
     },
     {
+      id: "generator",
+      label: "Generator / Power Fuel Tracker",
+      originalLabel: "Generator / Power Fuel Tracker",
+      description: "How long the generator's fuel lasts, refuels and burn rate",
+      order: 17,
+      visible: true,
+    },
+    {
       id: "maintenance",
       label: "Maintenance",
       originalLabel: "Maintenance",

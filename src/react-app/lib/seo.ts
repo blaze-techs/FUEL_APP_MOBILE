@@ -184,6 +184,11 @@ export const TAB_SEO: Record<string, TabSeo> = {
     description:
       "Team access: invite links, access codes, roles, permissions, and shift scheduling.",
   },
+  generator: {
+    title: "Generator / Power Fuel Tracker",
+    description:
+      "How long the generator's fuel lasts, with refuels, gauge readings and measured burn rate.",
+  },
   maintenance: {
     title: "Maintenance",
     description:

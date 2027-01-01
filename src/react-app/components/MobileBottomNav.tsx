@@ -21,6 +21,7 @@ import {
   Plug,
   Globe,
   Wrench,
+  Zap,
   Monitor,
   Receipt,
   Settings,
@@ -82,6 +83,7 @@ export default function MobileBottomNav({
       regional: "compliance",
       fueltypes: "fueltypes",
       maintenance: "maintenance",
+      generator: "maintenance",
     };
     const flag = flagMap[tabId];
     if (flag && !featureFlags[flag]) return false;
@@ -112,6 +114,7 @@ export default function MobileBottomNav({
       analytics: "Analytics",
       communication: "Comms",
       maintenance: "Maint.",
+      generator: "Generator",
       expenses: "Expenses",
       data: "Data",
       news: "News",
@@ -146,6 +149,7 @@ export default function MobileBottomNav({
       analytics: LineChart,
       communication: Activity,
       maintenance: Wrench,
+      generator: Zap,
       mpesa: CreditCard,
       invoice: FileText,
       offloading: Fuel,

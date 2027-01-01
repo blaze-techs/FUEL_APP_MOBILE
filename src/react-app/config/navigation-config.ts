@@ -51,7 +51,13 @@ export const NAVIGATION_WORKSPACES: NavigationWorkspace[] = [
     label: "Stock & Supply",
     description:
       "Receive fuel and manage tanks, shop stock, suppliers and equipment.",
-    modules: ["offloading", "inventory", "suppliers", "maintenance"],
+    modules: [
+      "offloading",
+      "inventory",
+      "suppliers",
+      "generator",
+      "maintenance",
+    ],
   },
   {
     id: "sales-payments",
