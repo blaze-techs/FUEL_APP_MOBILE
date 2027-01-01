@@ -1249,6 +1249,7 @@ export default function MPESAAnalyzer() {
           <input
             ref={fileInputRef}
             type="file"
+            data-intake="payment"
             accept=".pdf,image/*"
             multiple
             onChange={(e) => {

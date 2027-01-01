@@ -15,7 +15,6 @@ import { useFuel } from "@/react-app/context/FuelContext";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getFuelLabel, normalizeFuelType } from "@/react-app/config/pricing";
-import { resolveCurrencySymbol } from "@/react-app/lib/currency";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import {
@@ -25,9 +24,14 @@ import {
   TEMP_MIN,
   TEMP_MAX,
   VARIANCE_ALERT_PCT,
+  capacities,
   WATER_ALERT_MM,
+  type TankCalibration,
   type TankReading,
 } from "@/react-app/lib/forecourt-features";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
+import { useWindowedList } from "@/react-app/hooks/useWindowedList";
+import { dailyUse } from "@/react-app/lib/tank-book";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
 /**
@@ -35,29 +39,29 @@ import { todayLocalISO } from "@/react-app/lib/dates";
  * Reverse-engineered from Shell eVMI, Crone SmartFuel and Advatech ATG:
  * per-fuel-type ATG-style readings (dip level, temperature, free water),
  * variance vs book stock, alert classification and reading history.
- * Book (expected) stock is derived from the station's own Sales Tracking
- * tank readings (pms/ago legacy + fuelTankValuesByType) so it always
- * reflects real user data — never fabricated.
+ * Book stock is the last dipstick of a shift, plus deliveries, minus sales
+ * (lib/tank-book). It used to be the closing dip of whatever shift was open.
  */
 export default function TankMonitor() {
   const { currentStation } = useStations();
   const { state } = useFuel();
   const stationId = currentStation?.id;
   const fuelTypeApi = useStationFuelTypes();
-  const currencySymbol = useMemo(
-    () =>
-      resolveCurrencySymbol(
-        state.companyData?.currency,
-        currentStation?.currency,
-      ),
-    [state.companyData?.currency, currentStation?.currency],
-  );
 
   const {
-    data: readings,
-    setData: setReadings,
+    readings,
+    setTyped: setReadings,
+    book,
     loading,
-  } = useCloudKV<TankReading[]>(CLOUD_KEYS.tankReadings, stationId, []);
+  } = useTankReadings(stationId);
+  const { data: tanks } = useCloudKV<TankCalibration[]>(
+    CLOUD_KEYS.tankCalibration,
+    stationId,
+    [],
+  );
+  const capacity = useMemo(() => capacities(tanks), [tanks]);
+  const use = useMemo(() => dailyUse(state.salesHistory), [state.salesHistory]);
+  const list = useWindowedList(readings, stationId ?? "", 20);
 
   const [form, setForm] = useState({
     fuelType: "",
@@ -67,22 +71,8 @@ export default function TankMonitor() {
   });
   const [saving, setSaving] = useState(false);
 
-  // Expected (book) stock per fuel type from Sales Tracking tank readings.
-  const expectedByType = useMemo(() => {
-    const map: Record<string, number> = {};
-    const tank = state.fuelTankValuesByType || {};
-    for (const [k, v] of Object.entries(tank)) {
-      map[k] = v?.closing ?? 0;
-    }
-    if (map.petrol == null && (state.agoTankClosing ?? 0) > 0) {
-      // legacy fallback
-    }
-    if ((state as any).pmsTankClosing != null)
-      map.petrol = (state as any).pmsTankClosing;
-    if ((state as any).agoTankClosing != null)
-      map.diesel = (state as any).agoTankClosing;
-    return map;
-  }, [state]);
+  // Last dipstick, plus deliveries, minus sales since.
+  const bookOf = (id: string): number | null => book[id]?.litres ?? null;
 
   const activeTypes = useMemo(
     () => fuelTypeApi.activeFuelTypes,
@@ -90,12 +80,7 @@ export default function TankMonitor() {
   );
   const chosenFuel = form.fuelType || activeTypes[0]?.name || "petrol";
   const canonical = normalizeFuelType(chosenFuel) || chosenFuel.toLowerCase();
-  const expected = expectedByType[canonical] ?? 0;
-
-  const alerts = useMemo(
-    () => readings.filter((r) => r.status !== "ok").slice(0, 6),
-    [readings],
-  );
+  const expected = bookOf(canonical) ?? 0;
 
   const latestByFuel = useMemo(() => {
     const m = new Map<string, TankReading>();
@@ -105,6 +90,11 @@ export default function TankMonitor() {
     }
     return m;
   }, [readings]);
+
+  const alerts = useMemo(
+    () => [...latestByFuel.values()].filter((r) => r.status !== "ok"),
+    [latestByFuel],
+  );
 
   const handleSave = async () => {
     const measured = parseFloat(form.measuredLevel);
@@ -221,7 +211,9 @@ export default function TankMonitor() {
         {activeTypes.map((ft) => {
           const c = normalizeFuelType(ft.name) || ft.name.toLowerCase();
           const latest = latestByFuel.get(c);
-          const exp = expectedByType[c] ?? 0;
+          const exp = bookOf(c);
+          const size = capacity[c];
+          const days = exp !== null && use[c] > 0 ? exp / use[c] : null;
           return (
             <div
               key={ft.name}
@@ -245,16 +237,42 @@ export default function TankMonitor() {
               <div className="text-sm text-gray-600 dark:text-gray-300">
                 Book stock:{" "}
                 <span className="font-semibold text-gray-900 dark:text-white">
-                  {exp.toLocaleString()} L
+                  {exp === null
+                    ? "no dipstick yet"
+                    : `${exp.toLocaleString()} L`}
                 </span>
               </div>
+              {exp !== null && size > 0 && (
+                <div>
+                  <div className="h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                    <div
+                      className={`h-full ${exp / size < 0.15 ? "bg-red-500" : "bg-green-600"}`}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, (exp / size) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                    {Math.round((exp / size) * 100)}% of {size.toLocaleString()}{" "}
+                    L, room for{" "}
+                    {Math.max(0, Math.round(size - exp)).toLocaleString()} L
+                  </p>
+                </div>
+              )}
+              {days !== null && (
+                <p className="text-xs text-gray-600 dark:text-gray-300">
+                  About {days < 1 ? "less than 1" : Math.floor(days)} day
+                  {days >= 2 || days < 1 ? "s" : ""} at{" "}
+                  {Math.round(use[c]).toLocaleString()} L a day
+                </p>
+              )}
               {latest ? (
                 <div className="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
                   <div>
-                    Last ATG reading:{" "}
-                    <strong>{latest.measuredLevel.toLocaleString()} L</strong> (
-                    {latest.variance >= 0 ? "+" : ""}
-                    {latest.variancePct.toFixed(1)}%)
+                    Last reading:{" "}
+                    <strong>{latest.measuredLevel.toLocaleString()} L</strong>
+                    {latest.expectedLevel > 0 &&
+                      ` (${latest.variance >= 0 ? "+" : ""}${latest.variance.toLocaleString(undefined, { maximumFractionDigits: 1 })} L, ${latest.variancePct.toFixed(1)}%)`}
                   </div>
                   <div>
                     {latest.waterMm != null && (
@@ -273,7 +291,7 @@ export default function TankMonitor() {
               ) : (
                 <div className="text-xs text-gray-400">No readings yet.</div>
               )}
-              {exp <= 0 && (
+              {exp !== null && exp <= 0 && (
                 <button
                   onClick={() => switchToTab("suppliers")}
                   className="text-xs font-semibold text-red-600 dark:text-red-400 inline-flex items-center gap-1"
@@ -289,7 +307,7 @@ export default function TankMonitor() {
       {/* New ATG reading form */}
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
         <h4 className="font-semibold text-gray-900 dark:text-white mb-3 text-sm">
-          Record ATG / Dip Reading
+          Record a dipstick or gauge reading
         </h4>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <select
@@ -313,7 +331,8 @@ export default function TankMonitor() {
             onChange={(e) =>
               setForm((f) => ({ ...f, measuredLevel: e.target.value }))
             }
-            placeholder={`Measured level (L) — book ${expected.toLocaleString()} L`}
+            aria-label="Measured litres"
+            placeholder={`Litres measured (book ${expected.toLocaleString()})`}
             className="px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm text-gray-900 dark:text-white placeholder-gray-400"
           />
           <input
@@ -352,8 +371,9 @@ export default function TankMonitor() {
         </div>
         <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-2">
           A variance above {VARIANCE_ALERT_PCT}% vs book stock or water above{" "}
-          {WATER_ALERT_MM} mm raises an exception. Currency context:{" "}
-          {currencySymbol}.
+          {WATER_ALERT_MM} mm is marked. Dipsticks of closed shifts are here by
+          themselves. Book stock is the last dipstick, plus deliveries, minus
+          sales.
         </p>
       </div>
 
@@ -396,7 +416,7 @@ export default function TankMonitor() {
                 </tr>
               </thead>
               <tbody>
-                {readings.map((r) => (
+                {list.visible.map((r) => (
                   <tr
                     key={r.id}
                     className="border-b border-gray-100 dark:border-gray-700/50"
@@ -411,13 +431,16 @@ export default function TankMonitor() {
                       {r.measuredLevel.toLocaleString()} L
                     </td>
                     <td className="px-4 py-2 text-right">
-                      {r.expectedLevel.toLocaleString()} L
+                      {r.expectedLevel > 0
+                        ? `${r.expectedLevel.toLocaleString()} L`
+                        : "—"}
                     </td>
                     <td
                       className={`px-4 py-2 text-right font-medium ${Math.abs(r.variancePct) > VARIANCE_ALERT_PCT ? "text-amber-600" : "text-green-600"}`}
                     >
-                      {r.variancePct >= 0 ? "+" : ""}
-                      {r.variancePct.toFixed(1)}%
+                      {r.expectedLevel > 0
+                        ? `${r.variancePct >= 0 ? "+" : ""}${r.variancePct.toFixed(1)}%`
+                        : "—"}
                     </td>
                     <td className="px-4 py-2 text-gray-600 dark:text-gray-300">
                       {r.waterMm != null ? `${r.waterMm} mm` : "—"}
@@ -431,18 +454,33 @@ export default function TankMonitor() {
                       </span>
                     </td>
                     <td className="px-4 py-2 text-right">
-                      <button
-                        onClick={() => handleDelete(r.id)}
-                        className="text-gray-400 hover:text-red-500"
-                        aria-label="Delete reading"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {r.source?.startsWith("shift:") ? (
+                        <span className="whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
+                          from shift
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => handleDelete(r.id)}
+                          className="p-2 text-gray-500 hover:text-red-500"
+                          aria-label="Delete reading"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {list.hasMore && (
+              <button
+                type="button"
+                className="btn btn-outline m-3"
+                onClick={list.loadMore}
+              >
+                Show older ({list.total - list.shown})
+              </button>
+            )}
           </div>
         )}
       </div>

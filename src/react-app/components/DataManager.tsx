@@ -861,6 +861,7 @@ export default function DataManager() {
                   <input
                     ref={fileInputRef}
                     type="file"
+                    data-intake="off"
                     accept=".json"
                     onChange={importData}
                     className="hidden"
@@ -991,6 +992,7 @@ export default function DataManager() {
                   Restore from File
                   <input
                     type="file"
+                    data-intake="off"
                     accept=".json"
                     onChange={importData}
                     className="hidden"

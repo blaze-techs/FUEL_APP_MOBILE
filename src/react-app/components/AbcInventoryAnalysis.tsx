@@ -4,13 +4,19 @@
  * C (remainder). Helps buyers focus stock/cash on the movers.
  */
 import { Package } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { qty } from "@/react-app/components/StockForms";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { localDateISO } from "@/react-app/lib/dates";
+import { fetchSales } from "@/react-app/lib/pos-service";
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
 
 interface PosTxnLike {
   id?: string;
+  timestamp?: string;
   items?: { name?: string; desc?: string; total?: number; amount?: number }[];
   total?: number;
   payment?: string;
@@ -24,19 +30,54 @@ interface AbcRow {
   klass: "A" | "B" | "C";
 }
 
-export default function AbcInventoryAnalysis() {
+export default function AbcInventoryAnalysis({
+  products,
+}: {
+  products: any[];
+}) {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const currency = getCurrencySymbol();
+  const currency = `${getCurrencySymbol(currentStation?.currency)} `;
+  const [days, setDays] = useState(30);
   const { data: txns } = useCloudKV<PosTxnLike[]>(
     "pos_transactions",
     stationId,
     [],
   );
 
+  // The Enhanced POS keeps its sales in the database.
+  const [enhanced, setEnhanced] = useState<PosTxnLike[]>([]);
+  useEffect(() => {
+    if (!stationId) return;
+    let live = true;
+    void fetchSales(stationId, localDateISO(daysAgo(days)))
+      .then(
+        (d) =>
+          live &&
+          setEnhanced(
+            d.map((s) => ({
+              timestamp: s.created_at,
+              items: (s.sale_items || []).map((i: any) => ({
+                name: i.product_name,
+                total:
+                  Number(i.total_amount) ||
+                  Number(i.quantity) * Number(i.unit_price) ||
+                  0,
+              })),
+            })),
+          ),
+      )
+      .catch(() => live && setEnhanced([]));
+    return () => {
+      live = false;
+    };
+  }, [stationId, days]);
+
   const rows = useMemo<AbcRow[]>(() => {
     const byName = new Map<string, number>();
-    for (const t of txns || []) {
+    const since = daysAgo(days).getTime();
+    for (const t of [...(txns || []), ...enhanced]) {
+      if (new Date(t.timestamp || 0).getTime() < since) continue;
       for (const item of t.items || []) {
         const name = item.name || item.desc || "Item";
         const amt = item.total ?? item.amount ?? 0;
@@ -63,7 +104,10 @@ export default function AbcInventoryAnalysis() {
         klass,
       };
     });
-  }, [txns]);
+  }, [txns, enhanced, days]);
+  const stockOf = (name: string) =>
+    products.find((p) => p.name?.toLowerCase() === name.toLowerCase())
+      ?.stock_quantity;
 
   const counts = {
     A: rows.filter((r) => r.klass === "A").length,
@@ -77,9 +121,23 @@ export default function AbcInventoryAnalysis() {
         <Package size={16} /> ABC Inventory Analysis
       </h3>
       <p className="text-xs text-gray-500 mb-3">
-        Pareto classification of product revenue from POS history: A = top 80%,
-        B = next 15%, C = remainder.
+        A products bring in the first 80% of your sales: never let them run out.
+        B the next 15%. C the rest: keep little of them.
       </p>
+      <label className="mb-3 block text-xs">
+        Sales of the last
+        <select
+          value={days}
+          onChange={(e) => setDays(Number(e.target.value))}
+          className="ml-2 rounded border border-gray-300 bg-white p-2 text-sm dark:border-gray-600 dark:bg-gray-900"
+        >
+          {[7, 30, 90, 365].map((d) => (
+            <option key={d} value={d}>
+              {d} days
+            </option>
+          ))}
+        </select>
+      </label>
       <div className="flex gap-3 mb-3">
         {(["A", "B", "C"] as const).map((k) => (
           <div
@@ -94,10 +152,7 @@ export default function AbcInventoryAnalysis() {
         ))}
       </div>
       {rows.length === 0 ? (
-        <p className="text-sm text-gray-500">
-          No POS transactions yet — classification appears after the first
-          sales.
-        </p>
+        <p className="text-sm text-gray-500">No sales in these days yet.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -105,6 +160,7 @@ export default function AbcInventoryAnalysis() {
               <tr className="text-left text-gray-500 border-b dark:border-gray-700">
                 <th className="py-2">Class</th>
                 <th>Product</th>
+                <th className="text-right">In stock</th>
                 <th className="text-right">Revenue</th>
                 <th className="text-right">Share</th>
                 <th className="text-right">Cumulative</th>
@@ -127,8 +183,11 @@ export default function AbcInventoryAnalysis() {
                     {r.name}
                   </td>
                   <td className="text-right">
+                    {stockOf(r.name) === undefined ? "—" : qty(stockOf(r.name))}
+                  </td>
+                  <td className="text-right">
                     {currency}
-                    {r.revenue.toLocaleString()}
+                    {qty(r.revenue)}
                   </td>
                   <td className="text-right">{r.share.toFixed(1)}%</td>
                   <td className="text-right">{r.cumShare.toFixed(1)}%</td>

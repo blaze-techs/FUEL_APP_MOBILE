@@ -18,6 +18,7 @@ import {
   type SplitResult,
 } from "@/react-app/lib/shift-batch";
 import { FORMAT_LABELS, longShift } from "@/react-app/lib/shift-formats";
+import { textOfFile } from "@/react-app/lib/file-text";
 import { toastSuccess } from "@/react-app/lib/toast";
 
 interface ReadFile {
@@ -27,6 +28,11 @@ interface ReadFile {
   error?: string;
 }
 
+/** Open these reports in Batch entry, to compare them with what is saved. */
+export function handToBatch(station: string, text: string) {
+  kept = { station, text, files: [] };
+}
+
 /** What was pasted survives a look at another tab. */
 let kept: { station: string; text: string; files: ReadFile[] } = {
   station: "",
@@ -34,30 +40,7 @@ let kept: { station: string; text: string; files: ReadFile[] } = {
   files: [],
 };
 
-const ACCEPT = ".txt,.csv,.xlsx,.xls,.pdf,text/plain,image/*";
-
-async function textOf(file: File): Promise<string> {
-  const name = file.name.toLowerCase();
-  if (/\.(xlsx|xls|csv)$/.test(name)) {
-    const XLSX = await import("xlsx");
-    const book = XLSX.read(await file.arrayBuffer(), { type: "array" });
-    return book.SheetNames.map((s) =>
-      XLSX.utils.sheet_to_csv(book.Sheets[s], { FS: "\t", blankrows: false }),
-    ).join("\n\n");
-  }
-  if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    const { extractPdfLines, ocrPdf } =
-      await import("@/react-app/lib/ocr-service");
-    const text = await extractPdfLines(file, 60);
-    // A scanned PDF has pictures instead of text.
-    return /\d/.test(text) ? text : ocrPdf(file);
-  }
-  if (file.type.startsWith("image/")) {
-    const { ocrImage } = await import("@/react-app/lib/ocr-service");
-    return ocrImage(file);
-  }
-  return file.text();
-}
+const ACCEPT = ".txt,.csv,.xlsx,.xls,.pdf,.docx,text/plain,image/*";
 
 const STATUS: Record<BatchItem["status"], [string, string]> = {
   new: [
@@ -283,7 +266,7 @@ export default function BatchEntry({ stationId }: { stationId: string }) {
       const id = nextId.current++;
       let read: ReadFile;
       try {
-        read = { id, name: file.name, text: await textOf(file) };
+        read = { id, name: file.name, text: await textOfFile(file) };
         const found = splitBatch(read.text, file.name);
         if (!found.reports.length && !found.months.length)
           read.error = "No report was found in it.";
@@ -360,6 +343,7 @@ export default function BatchEntry({ stationId }: { stationId: string }) {
         <input
           ref={input}
           type="file"
+          data-intake="shift"
           multiple
           accept={ACCEPT}
           className="hidden"
@@ -392,8 +376,8 @@ export default function BatchEntry({ stationId }: { stationId: string }) {
           </button>
         )}
         <p className="text-sm text-gray-600 dark:text-gray-300">
-          Text, WhatsApp export, PDF, Excel or a screenshot of a report. For
-          notebook photos use Close Shift.
+          Text, WhatsApp export, PDF, Word, Excel or a screenshot of a report.
+          For notebook photos use Close Shift.
         </p>
       </div>
       {files.length > 0 && (

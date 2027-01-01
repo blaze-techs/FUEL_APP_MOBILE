@@ -14,9 +14,11 @@ import {
   type TankCalibration,
   dipToVolume,
   ullage,
+  cylinderLitres,
   cylinderVolumeFraction,
   downloadCsv,
 } from "@/react-app/lib/forecourt-features";
+import { toastError } from "@/react-app/lib/toast";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 
 export default function TankCalibration() {
@@ -55,14 +57,35 @@ export default function TankCalibration() {
   const addCalibration = () => {
     const cap = Number(capacity);
     const dia = Number(diameter);
-    if (!fuel || !(cap > 0) || !(dia > 0)) return;
+    const len = Number(length) || 0;
+    if (!fuel || !(dia > 0) || !(cap > 0 || len > 0)) {
+      toastError(
+        "Enter the fuel, the diameter, and the capacity or the length.",
+      );
+      return;
+    }
+    // Millimetres: a tank of 2.5 was typed in metres.
+    if (dia < 500 || dia > 5000) {
+      toastError("The diameter is in millimetres, such as 2500.");
+      return;
+    }
+    const computed = len > 0 ? Math.round(cylinderLitres(dia, len)) : 0;
+    if (
+      cap > 0 &&
+      computed > 0 &&
+      Math.abs(cap - computed) / computed > 0.1 &&
+      !window.confirm(
+        `A tank of ${dia} x ${len} mm holds about ${formatNumber(computed, 0)} L, not ${formatNumber(cap, 0)} L. Save it anyway?`,
+      )
+    )
+      return;
+    const size = cap > 0 ? cap : computed;
     const entry: TankCalibration = {
       id: `cal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       fuelType: fuel,
       label:
-        label ||
-        `${fuel} tank (${formatNumber(cap || 0, 0)} L, ∅ ${diameter} mm)`,
-      capacity: cap,
+        label || `${fuel} tank (${formatNumber(size, 0)} L, ∅ ${diameter} mm)`,
+      capacity: size,
       diameterMm: dia,
       lengthMm: Number(length) || 0,
     };
@@ -118,7 +141,7 @@ export default function TankCalibration() {
           />
           <input
             className="h-12 px-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm"
-            placeholder="Capacity (L)"
+            placeholder="Capacity (L), or give the length"
             value={capacity}
             onChange={(e) => setCapacity(e.target.value)}
             inputMode="decimal"
@@ -176,7 +199,10 @@ export default function TankCalibration() {
                     </p>
                   </div>
                   <button
-                    onClick={() => removeCalibration(c.id)}
+                    onClick={() =>
+                      window.confirm(`Remove ${c.label}?`) &&
+                      removeCalibration(c.id)
+                    }
                     className="text-red-500 hover:text-red-600"
                     aria-label="remove calibration"
                   >
@@ -200,7 +226,7 @@ export default function TankCalibration() {
             value={dip}
             onChange={(e) => setDip(e.target.value)}
             inputMode="decimal"
-            placeholder="Water level / dip (mm)"
+            placeholder="Dip (mm)"
             className="h-12 px-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm w-56"
           />
           <span className="text-xs text-gray-500">
@@ -227,6 +253,26 @@ export default function TankCalibration() {
               </thead>
               <tbody>
                 {calibrations.map((c) => {
+                  if (!(dipNum > 0) || dipNum > c.diameterMm)
+                    return (
+                      <tr
+                        key={c.id}
+                        className="border-b border-gray-100 dark:border-gray-700/60"
+                      >
+                        <td className="py-2 pr-4 font-medium">{c.label}</td>
+                        <td className="py-2 pr-4 text-gray-500">
+                          {c.fuelType}
+                        </td>
+                        <td
+                          colSpan={3}
+                          className="py-2 pr-4 text-right text-gray-500"
+                        >
+                          {dipNum > c.diameterMm
+                            ? `higher than the tank (${c.diameterMm} mm)`
+                            : "enter a dip"}
+                        </td>
+                      </tr>
+                    );
                   const vol = dipToVolume(dipNum, c.diameterMm, c.capacity);
                   const u = ullage(dipNum, c.diameterMm, c.capacity);
                   const pct =

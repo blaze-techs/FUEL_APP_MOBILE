@@ -393,6 +393,7 @@ export default function CustomReceipt() {
                     <Upload size={15} /> Upload logo
                     <input
                       type="file"
+                      data-intake="off"
                       accept="image/*"
                       className="hidden"
                       onChange={(e) => uploadLogo(e.target.files?.[0])}

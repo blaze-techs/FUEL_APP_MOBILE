@@ -633,6 +633,7 @@ export default function Header({
                       </span>
                       <input
                         type="file"
+                        data-intake="off"
                         accept="image/*"
                         onChange={(e) => {
                           handleLogoChange(e);
@@ -938,6 +939,7 @@ export default function Header({
                   </span>
                   <input
                     type="file"
+                    data-intake="off"
                     accept="image/*"
                     disabled={logoUploading}
                     onChange={(e) => {

@@ -323,6 +323,7 @@ export default function FuelQualityTesting() {
         <input
           ref={camera}
           type="file"
+          data-intake="quality"
           accept="image/*"
           capture="environment"
           className="hidden"
@@ -335,6 +336,7 @@ export default function FuelQualityTesting() {
         <input
           ref={picker}
           type="file"
+          data-intake="quality"
           accept="image/*,application/pdf"
           className="hidden"
           aria-label="Upload photo or PDF"

@@ -352,6 +352,7 @@ export default function SyncDashboard() {
         <input
           ref={fileRef}
           type="file"
+          data-intake="off"
           accept=".json"
           onChange={handleFileImport}
           style={{ display: "none" }}

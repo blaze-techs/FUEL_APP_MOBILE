@@ -7,7 +7,13 @@
  */
 import { Download, Scale } from "lucide-react";
 import { useMemo } from "react";
-import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
+import { resolveCurrencySymbol } from "@/react-app/lib/currency";
+import { buildUnitCost } from "@/react-app/lib/fuel-cost";
+import { fuelId } from "@/react-app/lib/tank-book";
 import { toastSuccess } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
 
@@ -26,11 +32,37 @@ export default function StockValuationReport({
 }: {
   products: ProductLike[];
 }) {
-  const currency = getCurrencySymbol();
+  const { currentStation } = useStations();
+  const { state } = useFuel();
+  const stationId = currentStation?.id;
+  const currency = `${resolveCurrencySymbol(state.companyData?.currency, currentStation?.currency)} `;
+  const { book } = useTankReadings(stationId);
+  const { activeFuelTypes, getPriceFor } = useStationFuelTypes(stationId);
+  // Fuel in the tanks is most of what a station owns.
+  const fuel = useMemo<ProductLike[]>(() => {
+    const cost = buildUnitCost(state.offloadingRecords, activeFuelTypes);
+    return activeFuelTypes.flatMap((f) => {
+      const litres = book[fuelId(f.name)]?.litres;
+      if (litres === undefined) return [];
+      return [
+        {
+          id: `tank-${f.id}`,
+          name: `${f.name} in tank`,
+          category: "Fuel in tanks",
+          stock_quantity: litres,
+          cost_price: cost(f.name, todayLocalISO()) ?? 0,
+          selling_price: getPriceFor(f.name) ?? 0,
+        },
+      ];
+    });
+  }, [activeFuelTypes, book, state.offloadingRecords, getPriceFor]);
 
   const rows = useMemo(
     () =>
-      (products || []).map((p) => {
+      [
+        ...fuel,
+        ...(products || []).filter((p) => Number(p.stock_quantity) !== 0),
+      ].map((p) => {
         const qty = Number(p.stock_quantity) || 0;
         const cost = Number(p.cost_price) || 0;
         const sell = Number(p.selling_price) || 0;
@@ -46,8 +78,9 @@ export default function StockValuationReport({
           margin: qty * (sell - cost),
         };
       }),
-    [products],
+    [products, fuel],
   );
+  const uncosted = rows.filter((r) => r.qty > 0 && !r.cost);
 
   const totals = useMemo(
     () =>
@@ -121,8 +154,8 @@ export default function StockValuationReport({
               Stock Valuation (Purchase vs Sale Rate)
             </h4>
             <p className="text-xs text-gray-500">
-              Closing stock valued at cost and selling rates. Computed live from
-              products.
+              What the fuel in your tanks and the goods in your shop are worth
+              now, at cost and at selling price.
             </p>
           </div>
         </div>
@@ -135,10 +168,16 @@ export default function StockValuationReport({
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded border border-gray-200 dark:border-gray-700 p-3">
-          <p className="text-xs text-gray-500">Units on hand</p>
-          <p className="text-lg font-bold">{totals.qty.toLocaleString()}</p>
+          <p className="text-xs text-gray-500">Fuel in tanks, at cost</p>
+          <p className="text-lg font-bold">
+            {fmt(
+              rows
+                .filter((r) => r.category === "Fuel in tanks")
+                .reduce((s, r) => s + r.atCost, 0),
+            )}
+          </p>
         </div>
         <div className="rounded border border-gray-200 dark:border-gray-700 p-3">
           <p className="text-xs text-gray-500">Value @ cost</p>
@@ -158,7 +197,17 @@ export default function StockValuationReport({
         </div>
       </div>
 
-      <div className="max-h-80 overflow-auto rounded border border-gray-200 dark:border-gray-700">
+      {uncosted.length > 0 && (
+        <p className="text-sm text-amber-800 dark:text-amber-200">
+          No cost price, so worth 0 here and the margin is too high:{" "}
+          {uncosted
+            .slice(0, 5)
+            .map((r) => r.name)
+            .join(", ")}
+          {uncosted.length > 5 && ` and ${uncosted.length - 5} more`}.
+        </p>
+      )}
+      <div className="overflow-auto rounded border border-gray-200 dark:border-gray-700">
         {rows.length === 0 ? (
           <p className="p-3 text-xs text-gray-500">No products loaded.</p>
         ) : (

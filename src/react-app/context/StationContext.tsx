@@ -2114,6 +2114,10 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** The open station, or undefined where there is none to choose. */
+export const useCurrentStationId = (): string | undefined =>
+  useContext(StationContext)?.currentStation?.id;
+
 export function useStations() {
   const ctx = useContext(StationContext);
   if (!ctx) throw new Error("useStations must be used within StationProvider");

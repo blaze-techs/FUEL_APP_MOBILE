@@ -6,7 +6,8 @@ export type GeminiOcrTask =
   | "fuel_sales"
   | "mpesa_statement"
   | "shift_notebook"
-  | "fuel_quality";
+  | "fuel_quality"
+  | "document_intake";
 
 export interface GeminiGenericOcrResult {
   text: string;
@@ -344,6 +345,17 @@ export async function readShiftNotebook(
     await callGemini<unknown>(file, "shift_notebook", undefined, accessToken),
   );
 }
+/** Every word of a document, in reading order. */
+export async function readWords(file: File): Promise<string> {
+  const r = await callGemini<GeminiGenericOcrResult>(file, "generic_document");
+  return String(r?.text || "");
+}
+
+/** Any document, sorted by where it belongs. See lib/document-intake. */
+export async function readAnyDocument(file: File): Promise<unknown> {
+  return callGemini<unknown>(file, "document_intake");
+}
+
 /** A fuel certificate, as the model returned it. See lib/fuel-quality. */
 export async function readQualityDocument(file: File): Promise<unknown> {
   return callGemini<unknown>(file, "fuel_quality");

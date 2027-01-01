@@ -4635,6 +4635,7 @@ export default function PayrollSystem() {
         <input
           ref={logoInputRef}
           type="file"
+          data-intake="off"
           accept="image/*"
           onChange={handleLogoUpload}
           className="hidden"
@@ -6678,6 +6679,7 @@ export default function PayrollSystem() {
       <input
         ref={importInputRef}
         type="file"
+        data-intake="employee"
         accept=".xlsx,.xls,.csv,.pdf,image/*"
         onChange={handleImportExcel}
         className="hidden"

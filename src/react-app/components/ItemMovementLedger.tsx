@@ -1,354 +1,336 @@
-/* ItemMovementLedger — reverse-engineered Codelab FMS "Item Ledger Report /
- * Item Movement Report": a per-product chronological ledger of every stock
- * movement (purchase, sale, adjustment, transfer, wastage) with running
- * balance. Complements the existing History sub-tab (raw inventory
- * transactions) by grouping movements per item with running totals.
- * Cloud KV `item_movement_entries` (station-scoped).
+/**
+ * Every movement of each product with the stock after it. The balance is the
+ * one saved with the movement, not a sum that starts at zero.
  */
-import { BookOpen, Download, Plus, Trash2 } from "lucide-react";
+import { BookOpen, Download, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useStations } from "@/react-app/context/StationContext";
+import { qty } from "@/react-app/components/StockForms";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import { fetchInventoryTransactions } from "@/react-app/lib/pos-service";
-import { toastSuccess, toastError } from "@/react-app/lib/toast";
+import { useWindowedList } from "@/react-app/hooks/useWindowedList";
+import { emit } from "@/react-app/lib/automation-engine";
 import { todayLocalISO } from "@/react-app/lib/dates";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
+import {
+  adjustStock,
+  fetchInventoryTransactions,
+  receiveStock,
+  recordWastage,
+} from "@/react-app/lib/pos-service";
 import { foldRepeats } from "@/react-app/lib/stock-repeats";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
-const KEY = "item_movement_entries";
-
-export type MovementType =
-  "purchase" | "sale" | "adjustment" | "transfer" | "wastage";
-
-interface MovementEntry {
+/** Notes typed here before, which never changed the stock. */
+interface OldEntry {
   id: string;
   item: string;
-  type: MovementType;
+  type: string;
   date: string;
   qty: number;
   reference: string;
-  /** "auto" = derived from the real stock/payment matrix (inventory
-   *  transactions) — read-only. undefined = manual entry. */
-  source?: "auto" | "manual";
 }
-
-/** Maps the real inventory_transactions.transaction_type onto the ledger's
- *  movement vocabulary so actual stock operations show up automatically. */
-function mapTransactionType(raw: string): MovementType {
-  const t = (raw || "").toLowerCase();
-  if (t === "sale" || t === "sell") return "sale";
-  if (t === "restock" || t === "purchase" || t === "receive") return "purchase";
-  if (t === "transfer") return "transfer";
-  if (t === "wastage" || t === "waste" || t === "damage") return "wastage";
-  return "adjustment";
+interface Movement {
+  id: string;
+  item: string;
+  type: string;
+  date: string;
+  change: number;
+  balance: number | null;
+  reference: string;
+  old?: boolean;
 }
-
-function id() {
-  return `mv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-}
-
-const TYPE_SIGN: Record<MovementType, 1 | -1> = {
-  purchase: 1,
-  sale: -1,
-  adjustment: 1,
-  transfer: -1,
-  wastage: -1,
+const TYPES: Record<string, string> = {
+  sale: "Sale",
+  restock: "Received",
+  purchase: "Received",
+  adjustment: "Adjustment",
+  adjustment_in: "Added",
+  adjustment_out: "Removed",
+  count: "Count",
+  wastage: "Wastage",
+  transfer_in: "Transfer in",
+  transfer_out: "Transfer out",
+  transfer: "Transfer",
 };
+const LESS = ["sale", "wastage", "transfer", "transfer_out"];
 
-export default function ItemMovementLedger() {
+export default function ItemMovementLedger({
+  products,
+  onChanged,
+}: {
+  products: any[];
+  onChanged: () => void;
+}) {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const { data: entries, setData: setEntries } = useCloudKV<MovementEntry[]>(
-    KEY,
+  const { data: old, setData: setOld } = useCloudKV<OldEntry[]>(
+    "item_movement_entries",
     stationId,
     [],
   );
-
-  const [form, setForm] = useState({
-    item: "",
-    type: "purchase" as MovementType,
-    qty: "",
-    reference: "",
-  });
-  const [filterItem, setFilterItem] = useState("");
-
-  // Data-sharing matrix: pull REAL stock movements from the
-  // inventory_transactions table (written by Products adjustments, stock
-  // transfers, wastage logs, reorder fulfillment, POS checkout) so the
-  // ledger reflects actual operations without double data entry.
-  const [autoEntries, setAutoEntries] = useState<MovementEntry[]>([]);
+  const [product, setProduct] = useState("");
+  const [moves, setMoves] = useState<any[]>([]);
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     if (!stationId) return;
-    let cancelled = false;
-    (async () => {
-      const txns = await fetchInventoryTransactions(stationId, undefined, 200);
-      if (cancelled) return;
-      setAutoEntries(
-        foldRepeats(txns).map((t: any) => ({
-          id: `auto_${t.id}`,
-          item: t.products?.name || "Unknown item",
-          type: mapTransactionType(t.transaction_type || ""),
-          date: t.created_at || "",
-          qty: Math.abs(t.quantity_change ?? 0),
-          reference: t.notes || t.reference_type || "",
-          source: "auto" as const,
-        })),
-      );
-    })();
+    let live = true;
+    void fetchInventoryTransactions(stationId, product || undefined, 1000).then(
+      (d) => live && setMoves(foldRepeats(d)),
+    );
     return () => {
-      cancelled = true;
+      live = false;
     };
-  }, [stationId]);
+  }, [stationId, product, again]);
 
-  // Manual entries + auto-derived movements, unified (auto rows are
-  // read-only; manual rows keep full CRUD).
-  const allEntries = useMemo(() => {
-    const manual = (entries || []).map((e) => ({
-      ...e,
-      source: "manual" as const,
-    }));
-    return [...autoEntries, ...manual];
-  }, [entries, autoEntries]);
-
-  const items = useMemo(
-    () => Array.from(new Set(allEntries.map((e) => e.item))).sort(),
-    [allEntries],
-  );
-
-  const visible = useMemo(
+  const name = products.find((p) => p.id === product)?.name;
+  const rows = useMemo<Movement[]>(
     () =>
-      allEntries
-        .filter((e) => !filterItem || e.item === filterItem)
-        .sort((a, b) => a.date.localeCompare(b.date)),
-    [allEntries, filterItem],
+      [
+        ...moves.map((t) => ({
+          id: t.id,
+          item:
+            t.products?.name ??
+            products.find((p) => p.id === t.product_id)?.name ??
+            "Deleted product",
+          type: t.transaction_type || "adjustment",
+          date: t.created_at || "",
+          change: Number(t.quantity_change) || 0,
+          balance: t.new_quantity == null ? null : Number(t.new_quantity),
+          reference: t.notes || "",
+        })),
+        ...(old || [])
+          .filter((e) => !product || e.item === name)
+          .map((e) => ({
+            id: e.id,
+            item: e.item,
+            type: e.type,
+            date: e.date,
+            change: LESS.includes(e.type) ? -e.qty : e.qty,
+            balance: null,
+            reference: e.reference,
+            old: true,
+          })),
+      ].sort((a, b) => (a.date < b.date ? 1 : -1)),
+    [moves, old, product, name, products],
   );
+  const list = useWindowedList(rows, product, 50);
+  const sum = (f: (r: Movement) => boolean) =>
+    rows.filter((r) => !r.old && f(r)).reduce((s, r) => s + r.change, 0);
 
-  const balances = useMemo(() => {
-    const map = new Map<string, number>();
-    const sorted = [...allEntries].sort((a, b) => a.date.localeCompare(b.date));
-    for (const e of sorted) {
-      map.set(e.id, (map.get(e.item) ?? 0) + TYPE_SIGN[e.type] * e.qty);
-      map.set(e.item, map.get(e.id)!);
-    }
-    return map;
-  }, [allEntries]);
-
-  const addEntry = () => {
-    const item = form.item.trim();
-    const qty = parseFloat(form.qty);
-    if (!item) return toastError("Item name is required.");
-    if (!Number.isFinite(qty) || qty <= 0)
-      return toastError("Quantity must be greater than 0.");
-    setEntries([
-      {
-        id: id(),
-        item,
-        type: form.type,
-        date: todayLocalISO(),
-        qty,
-        reference: form.reference.trim(),
-      },
-      ...(entries || []),
-    ]);
-    setForm({ item: "", type: form.type, qty: "", reference: "" });
-    toastSuccess("Movement recorded.");
+  const blank = { id: "", type: "restock", amount: "", reference: "" };
+  const [form, setForm] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const record = async () => {
+    const p = products.find((x) => x.id === form.id);
+    const amount = Number(form.amount);
+    if (!stationId || !p) return toastError("Choose a product.");
+    if (!(amount > 0)) return toastError("Enter a quantity above 0.");
+    const note = form.reference.trim() || "Item Ledger";
+    setBusy(true);
+    const r =
+      form.type === "restock"
+        ? await receiveStock(stationId, p.id, amount, note)
+        : form.type === "wastage"
+          ? await recordWastage(stationId, p.id, amount, note)
+          : await adjustStock(stationId, [
+              {
+                productId: p.id,
+                previousQuantity: Number(p.stock_quantity) || 0,
+                newQuantity: amount,
+                reason: note,
+              },
+            ]);
+    setBusy(false);
+    if (!r.success) return toastError(r.error || "It could not be saved.");
+    emit({
+      type: "stock:adjusted",
+      productId: p.id,
+      stationId,
+      newQty: null,
+      reason: note,
+    });
+    toastSuccess(`The stock of ${p.name} is updated.`);
+    setForm({ ...blank, type: form.type });
+    setAgain((n) => n + 1);
+    onChanged();
   };
 
-  const removeEntry = (entry: MovementEntry) => {
-    setEntries((entries || []).filter((e) => e.id !== entry.id));
-    toastSuccess("Movement removed.");
-  };
-
-  const exportCsv = () => {
-    const rows = [
-      ["Item", "Date", "Type", "Qty", "Reference", "Running Balance"],
-      ...visible.map((e) => [
-        e.item,
-        e.date,
-        e.type,
-        e.qty,
-        e.reference,
-        balances.get(e.id) ?? 0,
-      ]),
-    ];
-    const csv = rows
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `item-movement-ledger-${todayLocalISO()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toastSuccess("Ledger exported.");
-  };
-
+  const field =
+    "mt-1 w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-sm dark:border-gray-600 dark:bg-gray-900";
   return (
-    <div className="card space-y-4 rounded border">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <BookOpen className="w-5 h-5 text-indigo-500" />
+    <div className="card space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-start gap-2">
+          <BookOpen className="mt-1 h-5 w-5 text-indigo-500" />
           <div>
-            <h4 className="font-bold text-gray-900 dark:text-white">
-              Item Movement Ledger
-            </h4>
-            <p className="text-xs text-gray-500">
-              Per-item chronological movements with running balance. Real stock
-              operations (adjustments, transfers, wastage, restocks) appear
-              automatically; manual entries can also be recorded.
+            <h4 className="font-bold">Item Movement Ledger</h4>
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              Each movement with the stock after it, newest first.
             </p>
           </div>
         </div>
         <button
-          onClick={exportCsv}
-          className="btn btn-secondary !p-2 !text-xs"
-          disabled={visible.length === 0}
+          type="button"
+          className="btn btn-outline"
+          disabled={!rows.length}
+          onClick={() =>
+            downloadCsv(`item-ledger-${todayLocalISO()}.csv`, [
+              ["Date", "Item", "Type", "Change", "Stock after", "Reference"],
+              ...rows.map((r) => [
+                r.date ? new Date(r.date).toLocaleString() : "",
+                r.item,
+                TYPES[r.type] ?? r.type,
+                r.change,
+                r.balance ?? "",
+                r.reference,
+              ]),
+            ])
+          }
         >
-          <Download className="w-3 h-3" /> Export
+          <Download size={16} /> Export
         </button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
-        <div className="form-group !mb-0 col-span-2 sm:col-span-1">
-          <p className="text-xs text-gray-500">Item</p>
-          <input
-            value={form.item}
-            onChange={(e) => setForm((f) => ({ ...f, item: e.target.value }))}
-            list="movement-items"
-            placeholder="e.g. Engine Oil 5L"
-            className="px-2 py-1 rounded text-xs"
-          />
-          <datalist id="movement-items">
-            {items.map((i) => (
-              <option key={i} value={i} />
-            ))}
-          </datalist>
-        </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Type</p>
-          <select
-            value={form.type}
-            onChange={(e) =>
-              setForm((f) => ({ ...f, type: e.target.value as MovementType }))
-            }
-            className="px-2 py-1 rounded text-xs !min-h-0 h-8"
+      <details className="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+        <summary className="cursor-pointer font-medium">
+          Record a movement
+        </summary>
+        <div className="mt-3 grid grid-cols-2 items-end gap-3 lg:grid-cols-5">
+          <label className="col-span-2 text-xs lg:col-span-1">
+            Product
+            <select
+              value={form.id}
+              onChange={(e) => setForm({ ...form, id: e.target.value })}
+              className={field}
+            >
+              <option value="">Choose</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({qty(p.stock_quantity)})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-xs">
+            What happened
+            <select
+              value={form.type}
+              onChange={(e) => setForm({ ...form, type: e.target.value })}
+              className={field}
+            >
+              <option value="restock">Received</option>
+              <option value="wastage">Wasted or lost</option>
+              <option value="set">Stock is now</option>
+            </select>
+          </label>
+          <label className="text-xs">
+            Quantity
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={form.amount}
+              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+              className={field}
+            />
+          </label>
+          <label className="text-xs">
+            Reference
+            <input
+              value={form.reference}
+              placeholder="Invoice no."
+              onChange={(e) => setForm({ ...form, reference: e.target.value })}
+              className={field}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary justify-center"
+            disabled={busy}
+            onClick={() => void record()}
           >
-            <option value="purchase">Purchase</option>
-            <option value="sale">Sale</option>
-            <option value="adjustment">Adjustment</option>
-            <option value="transfer">Transfer</option>
-            <option value="wastage">Wastage</option>
-          </select>
+            Record
+          </button>
         </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Qty</p>
-          <input
-            type="number"
-            min={0}
-            value={form.qty}
-            onChange={(e) => setForm((f) => ({ ...f, qty: e.target.value }))}
-            className="px-2 py-1 rounded text-xs"
-          />
-        </div>
-        <div className="form-group !mb-0">
-          <p className="text-xs text-gray-500">Reference</p>
-          <input
-            value={form.reference}
-            onChange={(e) =>
-              setForm((f) => ({ ...f, reference: e.target.value }))
-            }
-            placeholder="PO/Invoice no."
-            className="px-2 py-1 rounded text-xs"
-          />
-        </div>
-        <button onClick={addEntry} className="btn btn-primary !p-2 !text-xs">
-          <Plus className="w-3 h-3" /> Record
-        </button>
-      </div>
+      </details>
 
-      <div className="flex items-center gap-2">
-        <label className="text-xs text-gray-500">Filter item:</label>
+      <label className="block max-w-sm text-sm">
+        Product
         <select
-          value={filterItem}
-          onChange={(e) => setFilterItem(e.target.value)}
-          className="px-2 py-1 rounded text-xs !min-h-0 h-8"
+          value={product}
+          onChange={(e) => setProduct(e.target.value)}
+          className={field}
         >
-          <option value="">All items</option>
-          {items.map((i) => (
-            <option key={i} value={i}>
-              {i}
+          <option value="">All products</option>
+          {products.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
             </option>
           ))}
         </select>
-      </div>
-
-      <div className="max-h-72 overflow-auto rounded border border-gray-200 dark:border-gray-700">
-        {visible.length === 0 ? (
-          <p className="p-3 text-xs text-gray-500">
-            No movements recorded yet.
-          </p>
-        ) : (
-          <table className="w-full text-xs">
-            <thead className="bg-gray-100 dark:bg-gray-800 sticky top-0">
-              <tr>
-                <th className="text-left px-2 py-1.5">Date</th>
-                <th className="text-left px-2 py-1.5">Item</th>
-                <th className="text-left px-2 py-1.5">Type</th>
-                <th className="text-right px-2 py-1.5">Qty</th>
-                <th className="text-left px-2 py-1.5">Reference</th>
-                <th className="text-right px-2 py-1.5">Balance</th>
-                <th className="px-2 py-1.5" />
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((e) => (
-                <tr
-                  key={e.id}
-                  className="border-t border-gray-100 dark:border-gray-800"
+      </label>
+      {product && rows.length > 0 && (
+        <p className="text-sm">
+          In {qty(sum((r) => r.change > 0))}, out{" "}
+          {qty(-sum((r) => r.change < 0))}, of which sold{" "}
+          {qty(-sum((r) => r.type === "sale"))}.
+        </p>
+      )}
+      {rows.length === 0 ? (
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          No movements yet.
+        </p>
+      ) : (
+        <ul className="divide-y divide-gray-200 rounded-xl border border-gray-200 dark:divide-gray-700 dark:border-gray-700">
+          {list.visible.map((r) => (
+            <li key={r.id} className="flex items-center gap-3 p-3 text-sm">
+              <div className="min-w-0 flex-1">
+                <p className="break-words font-medium">{r.item}</p>
+                <p className="text-xs text-gray-600 dark:text-gray-300">
+                  {TYPES[r.type] ?? r.type}
+                  {r.date && `, ${new Date(r.date).toLocaleDateString()}`}
+                  {r.reference && `. ${r.reference}`}
+                  {r.old && ". A note typed earlier; the stock did not change."}
+                </p>
+              </div>
+              <div className="text-right tabular-nums">
+                <p
+                  className={`font-semibold ${r.change < 0 ? "text-red-700 dark:text-red-300" : "text-green-700 dark:text-green-300"}`}
                 >
-                  <td className="px-2 py-1.5">
-                    {e.date
-                      ? new Date(e.date).toLocaleDateString(undefined, {
-                          dateStyle: "short",
-                        })
-                      : "—"}
-                  </td>
-                  <td className="px-2 py-1.5 font-medium">
-                    {e.item}
-                    {e.source === "auto" && (
-                      <span
-                        className="ml-1.5 text-[9px] px-1 py-0.5 rounded bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 align-middle"
-                        title="Recorded automatically from stock operations"
-                      >
-                        auto
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-2 py-1.5 capitalize">{e.type}</td>
-                  <td className="px-2 py-1.5 text-right">
-                    {TYPE_SIGN[e.type] === 1 ? "+" : "−"}
-                    {e.qty.toLocaleString()}
-                  </td>
-                  <td className="px-2 py-1.5">{e.reference || "—"}</td>
-                  <td className="px-2 py-1.5 text-right font-semibold">
-                    {(balances.get(e.id) ?? 0).toLocaleString()}
-                  </td>
-                  <td className="px-2 py-1.5 text-right">
-                    {e.source !== "auto" && (
-                      <button
-                        onClick={() => removeEntry(e)}
-                        className="text-red-500"
-                        aria-label="Remove movement"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+                  {r.change > 0 ? "+" : ""}
+                  {qty(r.change)}
+                </p>
+                {r.balance !== null && (
+                  <p className="text-xs text-gray-600 dark:text-gray-300">
+                    left {qty(r.balance)}
+                  </p>
+                )}
+              </div>
+              {r.old && (
+                <button
+                  type="button"
+                  aria-label="Remove note"
+                  className="p-2 text-red-600 dark:text-red-400"
+                  onClick={() =>
+                    setOld((all) => (all || []).filter((e) => e.id !== r.id))
+                  }
+                >
+                  <Trash2 size={16} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {list.hasMore && (
+        <button
+          type="button"
+          className="btn btn-outline"
+          onClick={list.loadMore}
+        >
+          Show older ({list.total - list.shown})
+        </button>
+      )}
     </div>
   );
 }

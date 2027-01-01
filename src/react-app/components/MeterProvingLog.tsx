@@ -3,12 +3,16 @@
  * container (e.g. 20 L), record actual vs expected dispensed, and the log
  * computes drift % — pass if within ±0.5%.
  */
-import { FlaskConical, Plus } from "lucide-react";
-import { useState } from "react";
+import { Download, FlaskConical, Plus, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { downloadCsv } from "@/react-app/lib/forecourt-features";
+import { stationNozzles, title } from "@/react-app/lib/shift-close";
+import { toastError } from "@/react-app/lib/toast";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { emitFeatureEvent } from "@/react-app/lib/feature-events";
-import { todayLocalISO } from "@/react-app/lib/dates";
+import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
 
 interface ProvingEntry {
   id: string;
@@ -35,7 +39,16 @@ export default function MeterProvingLog() {
   const addEntry = () => {
     const t = Number(target);
     const a = Number(actual);
-    if (!nozzle.trim() || !t || !a || t <= 0) return;
+    if (!nozzle.trim() || !(t > 0) || !(a > 0)) {
+      toastError(
+        "Enter the nozzle, the target litres and the litres measured.",
+      );
+      return;
+    }
+    if (Math.abs(a - t) > t * 0.2) {
+      toastError("That is more than 20% off the target. Check the figures.");
+      return;
+    }
     const driftPct = ((a - t) / t) * 100;
     const passed = Math.abs(driftPct) <= 0.5;
     const entry: ProvingEntry = {
@@ -56,6 +69,24 @@ export default function MeterProvingLog() {
     setActual("");
   };
 
+  const { state } = useFuel();
+  const nozzles = useMemo(
+    () =>
+      stationNozzles(state.salesHistory, "9999-12-31_Night").map(
+        (n) => `No.${n.no} ${title(n.fuel)}`,
+      ),
+    [state.salesHistory],
+  );
+  // The latest check of each nozzle decides.
+  const due = useMemo(() => {
+    const last = new Map<string, ProvingEntry>();
+    for (const e of entries || []) last.set(e.nozzle, e);
+    const old = new Date();
+    old.setMonth(old.getMonth() - 6);
+    return [...last.values()]
+      .filter((e) => !e.passed || e.date < localDateISO(old))
+      .map((e) => e.nozzle);
+  }, [entries]);
   const passCount = (entries || []).filter((e) => e.passed).length;
 
   return (
@@ -67,11 +98,24 @@ export default function MeterProvingLog() {
         Dispenser proving checks vs a proving container. Pass = within ±0.5%
         drift. {entries?.length || 0} checks, {passCount} passed.
       </p>
+      {due.length > 0 && (
+        <p className="mb-3 text-xs text-amber-800 dark:text-amber-200">
+          Failed at the last check, or not checked for 6 months:{" "}
+          {due.join(", ")}.
+        </p>
+      )}
+      <datalist id="proving-nozzles">
+        {nozzles.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
       <div className="flex flex-wrap gap-2 mb-3">
         <input
           value={nozzle}
           onChange={(e) => setNozzle(e.target.value)}
-          placeholder="Nozzle ID (e.g. PMS-2)"
+          list="proving-nozzles"
+          aria-label="Nozzle"
+          placeholder="Nozzle, such as No.2 Petrol"
           className="w-40 rounded border px-2 py-1.5 text-sm dark:bg-gray-700 dark:border-gray-600"
         />
         <input
@@ -94,6 +138,26 @@ export default function MeterProvingLog() {
         >
           <Plus size={14} /> Log check
         </button>
+        <button
+          type="button"
+          className="btn btn-outline"
+          disabled={!entries?.length}
+          onClick={() =>
+            downloadCsv(`meter-proving-${todayLocalISO()}.csv`, [
+              ["Date", "Nozzle", "Target L", "Measured L", "Drift %", "Result"],
+              ...(entries || []).map((e) => [
+                e.date,
+                e.nozzle,
+                e.targetLitres,
+                e.actualLitres,
+                e.driftPct.toFixed(2),
+                e.passed ? "Pass" : "Fail",
+              ]),
+            ])
+          }
+        >
+          <Download size={14} /> Export
+        </button>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -105,12 +169,13 @@ export default function MeterProvingLog() {
               <th className="text-right">Actual</th>
               <th className="text-right">Drift</th>
               <th className="text-right">Result</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {(entries || []).length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-3 text-center text-gray-500">
+                <td colSpan={7} className="py-3 text-center text-gray-500">
                   No proving checks logged yet.
                 </td>
               </tr>
@@ -133,7 +198,8 @@ export default function MeterProvingLog() {
                       className={`text-right font-medium ${e.passed ? "text-emerald-600" : "text-red-600"}`}
                     >
                       {e.driftPct > 0 ? "+" : ""}
-                      {e.driftPct.toFixed(2)}%
+                      {e.driftPct.toFixed(2)}% (
+                      {Math.round((e.actualLitres - e.targetLitres) * 1000)} ml)
                     </td>
                     <td className="text-right">
                       <span
@@ -141,6 +207,21 @@ export default function MeterProvingLog() {
                       >
                         {e.passed ? "PASS" : "FAIL"}
                       </span>
+                    </td>
+                    <td className="text-right">
+                      <button
+                        type="button"
+                        aria-label={`Delete check of ${e.nozzle}`}
+                        className="p-2 text-red-600 dark:text-red-400"
+                        onClick={() =>
+                          window.confirm(`Delete the check of ${e.nozzle}?`) &&
+                          setEntries((prev) =>
+                            (prev || []).filter((x) => x.id !== e.id),
+                          )
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </td>
                   </tr>
                 ))

@@ -3,6 +3,10 @@ import {
   readWithOtherServices,
   visionServices,
 } from "../src/server/vercel-api/_lib/vision-fallback.js";
+import {
+  INTAKE_PROMPT,
+  INTAKE_SCHEMA,
+} from "../src/server/vercel-api/_lib/intake-prompt.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 // Vercel's Node runtime exposes a standard ServerResponse. Use it directly
@@ -22,6 +26,8 @@ const ALLOWED_MIME = new Set([
   "image/heic",
   "image/heif",
   "application/pdf",
+  // Word, Excel and text files, sent as the text in them.
+  "text/plain",
 ]);
 // Google's `responseSchema` takes ONE type per field and `nullable: true`.
 // A list of types ("number" or "null") is refused with HTTP 400, which failed every
@@ -380,6 +386,8 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     return { schema: NOTEBOOK_SCHEMA, text: NOTEBOOK_PROMPT };
   if (task === "fuel_quality")
     return { schema: QUALITY_SCHEMA, text: QUALITY_PROMPT };
+  if (task === "document_intake")
+    return { schema: INTAKE_SCHEMA, text: INTAKE_PROMPT };
   const ctx = context ? JSON.stringify(context).slice(0, 30000) : "{}";
   if (task === "generic_document")
     return {
@@ -528,6 +536,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       "mpesa_statement",
       "shift_notebook",
       "fuel_quality",
+      "document_intake",
     ].includes(task)
   )
     return json(

@@ -8,11 +8,15 @@
 import { Bell, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useStations } from "@/react-app/context/StationContext";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import {
   CLOUD_KEYS,
+  capacities,
+  type TankCalibration,
   type TankReading,
 } from "@/react-app/lib/forecourt-features";
+import { fuelId } from "@/react-app/lib/tank-book";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 
 const RULES_KEY = "alert_threshold_rules";
@@ -36,8 +40,7 @@ function id() {
 }
 
 function metricOf(r: TankReading, metric: Rule["metric"]): number {
-  if (metric === "level")
-    return r.expectedLevel > 0 ? (r.measuredLevel / r.expectedLevel) * 100 : 0;
+  if (metric === "level") return r.measuredLevel;
   if (metric === "variance") return Math.abs(r.variancePct || 0);
   return r.waterMm ?? 0;
 }
@@ -50,11 +53,7 @@ export default function ThresholdAlertRules() {
     stationId,
     [],
   );
-  const { data: readings } = useCloudKV<TankReading[]>(
-    CLOUD_KEYS.tankReadings,
-    stationId,
-    [],
-  );
+  const { readings } = useTankReadings(stationId);
 
   const [form, setForm] = useState({
     metric: "level" as Rule["metric"],
@@ -71,6 +70,13 @@ export default function ThresholdAlertRules() {
     return Array.from(map.values());
   }, [readings]);
 
+  const { data: tanks } = useCloudKV<TankCalibration[]>(
+    CLOUD_KEYS.tankCalibration,
+    stationId,
+    [],
+  );
+  const capacity = useMemo(() => capacities(tanks), [tanks]);
+  const unsized = latestPerFuel.filter((r) => !capacity[fuelId(r.fuelType)]);
   const hits = useMemo<AlertHit[]>(() => {
     const out: AlertHit[] = [];
     for (const rule of rules || []) {
@@ -84,8 +90,11 @@ export default function ThresholdAlertRules() {
           continue;
         }
         if (rule.metric === "level") {
-          const pct =
-            r.expectedLevel > 0 ? (r.measuredLevel / r.expectedLevel) * 100 : 0;
+          // How full the tank is. Measured against the book level, a nearly
+          // empty tank read as 100% and never raised the alarm.
+          const size = capacity[fuelId(r.fuelType)];
+          if (!size) continue;
+          const pct = (r.measuredLevel / size) * 100;
           if (pct >= rule.value) continue;
           out.push({
             rule,
@@ -102,7 +111,7 @@ export default function ThresholdAlertRules() {
       }
     }
     return out;
-  }, [rules, latestPerFuel]);
+  }, [rules, latestPerFuel, capacity]);
 
   const addRule = () => {
     const value = parseFloat(form.value);
@@ -139,8 +148,8 @@ export default function ThresholdAlertRules() {
             Threshold Alert Rules
           </h4>
           <p className="text-xs text-gray-500">
-            Pesapal remote-monitoring rules evaluated against latest tank
-            readings. {hits.length} active hit(s).
+            Checked against the latest reading of each tank.{" "}
+            {hits.length === 0 ? "No alerts." : `${hits.length} active.`}
           </p>
         </div>
       </div>
@@ -178,6 +187,13 @@ export default function ThresholdAlertRules() {
         </button>
       </div>
 
+      {(rules || []).some((r) => r.metric === "level") &&
+        unsized.length > 0 && (
+          <p className="text-xs text-amber-800 dark:text-amber-200">
+            Enter the size of the {unsized.map((r) => r.label).join(" and ")}{" "}
+            tank under Calibration, so its level can be given in percent.
+          </p>
+        )}
       <div className="flex flex-wrap gap-2">
         {(rules || []).map((r) => (
           <span
@@ -201,12 +217,16 @@ export default function ThresholdAlertRules() {
             >
               {r.active ? "Pause" : "Resume"}
             </button>
-            <Trash2
-              className="w-3 h-3 text-red-500 cursor-pointer"
+            <button
+              type="button"
+              aria-label="Delete rule"
+              className="p-1"
               onClick={() =>
                 setRules((rules || []).filter((x) => x.id !== r.id))
               }
-            />
+            >
+              <Trash2 className="h-3 w-3 text-red-500" />
+            </button>
           </span>
         ))}
         {(rules || []).length === 0 && (

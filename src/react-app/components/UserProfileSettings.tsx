@@ -621,6 +621,7 @@ export default function UserProfileSettings() {
           <input
             ref={fileInputRef}
             type="file"
+            data-intake="off"
             multiple
             onChange={handleFileUpload}
             className="hidden"
