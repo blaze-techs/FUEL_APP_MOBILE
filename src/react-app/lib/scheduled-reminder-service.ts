@@ -97,3 +97,55 @@ export function formatReminderMessage(
     )
     .replace(/\{\{currency\}\}/g, ctx.currency);
 }
+
+export const REMINDER_TEXT =
+  "Dear {{name}}, this is a reminder that {{currency}} {{amount}} for fuel supplied remains unpaid. Kindly settle the amount. Thank you.";
+
+/** When to remind, in the words of the forms. */
+export type Every = "day" | "week" | "month" | "once";
+export function planReminder(
+  p: {
+    name: string;
+    contact: string;
+    method: ReminderMethod;
+    currency: string;
+    amount?: number;
+    message?: string;
+    every: Every;
+    /** "HH:MM" */
+    time: string;
+    dayOfMonth?: number;
+    weekday?: number;
+    /** "YYYY-MM-DD", for once. */
+    date?: string;
+  },
+  now = Date.now(),
+): ScheduledReminder {
+  const [hour, minute] = p.time.split(":").map(Number);
+  const once = p.every === "once" ? (p.date || "").split("-").map(Number) : [];
+  const at = {
+    hour: hour || 0,
+    minute: minute || 0,
+    weekday: p.every === "week" ? (p.weekday ?? 1) : null,
+    dayOfMonth:
+      p.every === "month"
+        ? Math.min(31, Math.max(1, Math.round(p.dayOfMonth || 1)))
+        : (once[2] ?? null),
+    month: once[1] ?? null,
+  };
+  return {
+    ...at,
+    id: `reminder_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    customerName: p.name.trim(),
+    amount: p.amount || 0,
+    currency: p.currency,
+    contact: p.contact.trim(),
+    method: p.method,
+    messageFormat: p.message || REMINDER_TEXT,
+    recurring: p.every !== "once",
+    enabled: true,
+    createdAt: now,
+    lastFiredAt: null,
+    nextFireAt: nextTime(at, now),
+  };
+}

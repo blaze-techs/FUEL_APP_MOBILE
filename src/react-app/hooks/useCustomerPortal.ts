@@ -114,8 +114,11 @@ export function usePortalPages() {
     ],
   );
 
+  // Read only when asked for, not at every letter typed in a statement.
+  const books = useRef(state);
+  books.current = state;
   /** Names on statements and invoices that belong to no account. */
-  const strangers = useMemo(() => {
+  const strangersOf = useCallback(() => {
     const seen: string[] = [];
     const add = (v: unknown) => {
       const name = String(v ?? "").trim();
@@ -126,13 +129,13 @@ export function usePortalPages() {
       )
         seen.push(name);
     };
-    for (const s of statementSheets(state)) add(s.name);
-    for (const inv of Object.values(state.invoices || {}) as Row[])
+    for (const s of statementSheets(books.current)) add(s.name);
+    for (const inv of Object.values(books.current.invoices || {}) as Row[])
       add(inv?.customer?.name || inv?.customerName);
     for (const list of [sales.data, quotes.data, receipts.data])
       for (const r of Array.isArray(list) ? list : []) add(r?.customerName);
     return seen.sort((a, b) => a.localeCompare(b));
-  }, [names, state, sales.data, quotes.data, receipts.data]);
+  }, [names, sales.data, quotes.data, receipts.data]);
 
   /** Makes the page of a customer, or puts today's figures on the old one. */
   const put = useCallback(
@@ -191,7 +194,7 @@ export function usePortalPages() {
     facts,
     currency,
     recordsOf,
-    strangers,
+    strangersOf,
     /** Link another spelling to an account, or take it off again. */
     setOtherNames: (id: string, otherNames: string[]) =>
       accounts.setData((l) =>

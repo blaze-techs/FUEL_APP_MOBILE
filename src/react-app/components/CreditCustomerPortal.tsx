@@ -529,14 +529,16 @@ function SameCustomer({
   account: CreditAccountInput;
   name: string;
 }) {
+  const { strangersOf } = pages;
+  const strangers = useMemo(() => strangersOf(), [strangersOf]);
   const other = namesOf(account).slice(1);
-  const like = pages.strangers
+  const like = strangers
     .map((x) => ({ x, n: nameLikeness(name, x) }))
     .filter((s) => s.n >= 0.6)
     .sort((a, b) => b.n - a.n)
     .map((s) => s.x);
-  const rest = pages.strangers.filter((x) => !like.includes(x));
-  if (!other.length && !pages.strangers.length) return null;
+  const rest = strangers.filter((x) => !like.includes(x));
+  if (!other.length && !strangers.length) return null;
   const link = (x: string) => {
     pages.setOtherNames(account.id, [...other, x]);
     toastSuccess(`What is written for "${x}" now belongs to ${name}.`);

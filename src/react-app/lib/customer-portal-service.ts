@@ -43,6 +43,12 @@ import {
   stateOf,
   type SavedInvoice,
 } from "./invoices";
+import {
+  PAY_KEY,
+  payDetails,
+  payMethods,
+  type PayDetails,
+} from "./reminder-letter";
 import { joinStoredKey, parseBackupKey } from "./stored-key";
 
 /**
@@ -665,6 +671,23 @@ export async function createCustomerPortalLink(opts: {
         kopokopo,
         bank: opts.bank,
       });
+      // Without one in Settings: what the reminder letters say.
+      const own = payMethods(
+        payDetails(
+          await cloudStorageService.get<Partial<PayDetails>>(
+            PAY_KEY,
+            opts.stationId,
+          ),
+          [],
+        ),
+      );
+      const has = (kinds: string[]) =>
+        paymentMethods!.some((m) => kinds.includes(m.kind));
+      const noMpesa = !has(["till", "paybill"]);
+      const noBank = !has(["bank"]);
+      paymentMethods.push(
+        ...own.filter((m) => (m.kind === "bank" ? noBank : noMpesa)),
+      );
     } catch {
       // A config read failure must not block issuing a link; the customer
       // simply gets the page without a payment section.

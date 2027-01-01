@@ -70,10 +70,10 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     domain: "Price schedules",
     keys: ["price_schedules"],
     writers: ["PriceScheduler.tsx"],
-    readers: ["PriceScheduler.tsx", "FuelContext.tsx"],
+    readers: ["PriceScheduler.tsx", "NotificationCenter.tsx"],
     notes:
-      "PriceScheduler queues; FuelContext applies due schedules app-wide on " +
-      "login (not only when the tab is open).",
+      "PriceScheduler plans them through lib/price-schedule.ts; " +
+      "PriceAutomation (Home) uses the due ones on every screen.",
   },
   {
     group: "Fuel Type Manager",
@@ -167,6 +167,28 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
       "useCustomerDebts.",
   },
   {
+    group: "Credit Management",
+    domain: "How to pay, in every reminder letter",
+    keys: ["payment_details"],
+    writers: ["DebtReminder.tsx"],
+    readers: ["DebtReminder.tsx"],
+    viaModule: "lib/reminder-letter.ts",
+    notes:
+      "Stays until it is changed. Customers' pages use it when Settings has " +
+      "no M-PESA number or bank account.",
+  },
+  {
+    group: "Credit Management",
+    domain: "New credit customers that were asked about",
+    keys: ["credit_customer_asks"],
+    writers: ["NewCreditCustomer.tsx"],
+    readers: ["NewCreditCustomer.tsx"],
+    viaModule: "lib/new-credit.ts",
+    notes:
+      "Names already answered. A name that owes money anywhere and is not in " +
+      "it is asked about once: details, account and planned reminder.",
+  },
+  {
     group: "Customer Portal",
     domain: "Account pages of credit customers",
     keys: ["customer_portal_config"],
@@ -175,7 +197,8 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     viaModule: "hooks/useCustomerPortal.ts",
     notes:
       "Each page is a row customer_portal_<token>. usePortalInStep (Home) " +
-      "writes them again after the books change.",
+      "writes them again after the books change. What a customer sends is a " +
+      "row customer_upload_<token>-<id>, written by api/customer-upload.",
   },
   {
     group: "Team Manager",

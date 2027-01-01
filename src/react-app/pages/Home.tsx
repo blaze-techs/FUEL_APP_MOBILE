@@ -57,6 +57,9 @@ import {
 const CustomerPapers = lazy(
   () => import("@/react-app/components/CustomerPapers"),
 );
+const NewCreditCustomer = lazy(
+  () => import("@/react-app/components/NewCreditCustomer"),
+);
 const Dashboard = lazy(() => import("@/react-app/components/Dashboard"));
 const DeliveryTracker = lazy(
   () => import("@/react-app/components/DeliveryTracker"),
@@ -923,6 +926,7 @@ function HomeContent() {
         <PageInStep />
         <Suspense fallback={null}>
           <CustomerPapers />
+          <NewCreditCustomer canAsk={canAccessTab("credit")} />
         </Suspense>
         <AppShellMarker />
         <div
