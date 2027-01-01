@@ -17639,3 +17639,23 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Planned prices** name the fuel by `fuelId`. A temporary price is two rows, the second
   with `undoes`; it goes back to what was really charged, and not when somebody set
   another price in between. Change the list with `withPlanned` and `withCancelled` only.
+
+## 2027-01-02: Names, Team Manager, Station Manager
+
+- **Compare names with `lib/names.ts` only** (`sameName(kind, a, b)`, `groupKey`, `byName`).
+  Never with `===` or `toLowerCase()`. Capitals, spaces, points and "Ltd" do not count; an O
+  in a number plate is a 0. Names that only look alike are never joined by the app: a person
+  decides in Settings, Names and spelling.
+- **Where names are written** is the table `PLACES` in `lib/name-places.ts`. A new kind of
+  record with a customer, supplier, driver or vehicle in it has to be added there.
+- **While typing**: `NameCare` reads the kind of name from the label of a field. Say it with
+  `data-names="supplier"`, or keep a field out with `data-names="off"` (forms where the
+  name itself is given or changed).
+- **Fuel statements**: take the sheet with exactly the same name first. Two spellings are two
+  sheets until they are joined; one must never be saved over the other.
+- **Team Manager** has five sections (Today, People, Shifts and leave, Results, Access) with
+  `ui/SectionNav`. The ids of the pages did not change, `today` is new.
+- **Station Manager** is in `components/stations/`. Figures come from `lib/station-figures.ts`,
+  which reads each station's own books. Do not use `station.data`: nothing fills it.
+- **Giving a station away** changes the owner, not the books: rows in `app_kv` carry the id
+  of the account that wrote them.

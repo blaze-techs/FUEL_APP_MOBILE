@@ -26,7 +26,7 @@ const row = (date: string, reg: string, litres: number, amount: number) => ({
   amount,
 });
 const sheet = {
-  deliveredTo: "Acme Haulers Ltd",
+  deliveredTo: "AH Transport",
   rows: [
     row("2026-11-28", "KAA 111A", 100, 20000),
     row("2026-12-02", "KAA 111A", 50, 10000),
@@ -39,15 +39,15 @@ const sheet = {
 const account = {
   id: "c1",
   customerName: "Acme Haulers",
-  otherNames: ["Acme Haulers Ltd"],
+  otherNames: ["AH Transport"],
 };
 const records = (over = {}) =>
   buildCustomerRecords({
     accountId: "c1",
     accountName: account.customerName,
     otherNames: account.otherNames,
-    allAccountNames: ["Acme Haulers", "Acme Haulers Ltd", "Other"],
-    clients: { "Acme Haulers Ltd": sheet },
+    allAccountNames: ["Acme Haulers", "AH Transport", "Other"],
+    clients: { "AH Transport": sheet },
     ...over,
   });
 
@@ -58,11 +58,7 @@ describe("a customer written in two ways", () => {
     // Another account has the same spelling: nobody can say whose it is.
     expect(
       records({
-        allAccountNames: [
-          "Acme Haulers",
-          "Acme Haulers Ltd",
-          "acme haulers ltd",
-        ],
+        allAccountNames: ["Acme Haulers", "AH Transport", "ah transport ltd"],
       }),
     ).toEqual([]);
   });
@@ -73,7 +69,7 @@ describe("a customer written in two ways", () => {
     expect(nameLikeness("Lokiru", "Lokiru Transport")).toBeGreaterThan(0.6);
     expect(nameLikeness("Green Farm", "Blue Lake Hotel")).toBeLessThan(0.5);
     expect(nameLikeness("Ltd", "Co Ltd")).toBe(0);
-    expect(accountNamed([account], " ACME haulers  ltd")?.id).toBe("c1");
+    expect(accountNamed([account], " ah  TRANSPORT ltd")?.id).toBe("c1");
     expect(likelyAccounts([account], "Acme Hauler")[0].account.id).toBe("c1");
     expect(namesOf({ customerName: "A", otherNames: ["a", "", "B"] })).toEqual([
       "A",

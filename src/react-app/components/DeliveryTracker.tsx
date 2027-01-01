@@ -36,6 +36,7 @@ import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
 import { resolveContractPrice } from "@/react-app/lib/contract-pricing";
 import { getCurrencySymbol } from "@/react-app/lib/currency";
+import { byName } from "@/react-app/lib/names";
 import { sameCustomer } from "@/react-app/lib/customer-records";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
@@ -146,6 +147,13 @@ export default function DeliveryTracker() {
     });
   };
   const keyOf = (name: string) =>
+    // Exactly this name first. "Acme" and "ACME" can both have a sheet, and
+    // the second used to open, and overwrite, the rows of the first.
+    Object.keys(state.clients || {}).find(
+      (k) =>
+        Array.isArray(state.clients[k]?.rows) &&
+        (state.clients[k].deliveredTo || k) === name,
+    ) ||
     Object.keys(state.clients || {}).find(
       (k) =>
         Array.isArray(state.clients[k]?.rows) &&
@@ -159,6 +167,13 @@ export default function DeliveryTracker() {
         (a, b) => b.sheet.totals.balanceDue - a.sheet.totals.balanceDue,
       ),
     [state.clients, state.deliveredTo, state.deliveryData],
+  );
+  const twoSheets = useMemo(
+    () =>
+      byName("customer", sheets, (s) => s.name)
+        .filter((g) => g.rows.length > 1)
+        .map((g) => g.rows.map((s) => s.name)),
+    [sheets],
   );
   const owed = sheets.reduce(
     (s, x) => s + Math.max(0, x.sheet.totals.balanceDue),
@@ -366,6 +381,25 @@ export default function DeliveryTracker() {
             </button>
           )}
         </div>
+        {twoSheets.length > 0 && (
+          <p
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500 bg-amber-50 p-3 text-sm text-amber-950"
+          >
+            <span className="min-w-0 flex-1 basis-56">
+              {twoSheets[0].join(" and ")} are one customer with{" "}
+              {twoSheets[0].length} sheets. Join them, so that the balance is
+              right.
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => navigateToTab("settings", { subTab: "names" })}
+            >
+              Join them
+            </button>
+          </p>
+        )}
         {newName !== null && (
           <form
             className="flex flex-wrap items-end gap-2"

@@ -65,11 +65,14 @@ import {
   getCountryByCode,
 } from "@/react-app/lib/world-country-utils";
 import { getSupabaseClient } from "@/supabase/client";
+import NamesPage from "@/react-app/components/NamesPage";
+import { SpellCheck } from "lucide-react";
 
 type View =
   | "company"
   | "finance"
   | "documents"
+  | "names"
   | "alerts"
   | "security"
   | "appearance"
@@ -79,6 +82,7 @@ const TABS = [
   { id: "company", label: "Business", icon: Building },
   { id: "finance", label: "Country and tax", icon: Landmark },
   { id: "documents", label: "Documents", icon: FileText },
+  { id: "names", label: "Names and spelling", icon: SpellCheck },
   { id: "alerts", label: "Alerts", icon: Bell },
   { id: "security", label: "Security", icon: Shield },
   { id: "appearance", label: "Appearance", icon: Palette },
@@ -142,6 +146,7 @@ export default function GeneralSettings() {
       {view === "company" && (may ? <Company /> : locked)}
       {view === "finance" && (may ? <Country /> : locked)}
       {view === "documents" && (may ? <GeneralSettingsDocumentsTab /> : locked)}
+      {view === "names" && (may ? <NamesPage /> : locked)}
       {view === "alerts" && <Alerts />}
       {view === "security" && <Security />}
       {view === "appearance" && <Appearance />}

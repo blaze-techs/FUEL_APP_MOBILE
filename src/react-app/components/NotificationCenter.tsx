@@ -15,6 +15,7 @@ import {
   useCustomerInbox,
 } from "@/react-app/hooks/useCustomerInbox";
 import { resolveCurrencySymbol } from "@/react-app/lib/currency";
+import { namesWaiting, onNames } from "@/react-app/lib/names";
 import { setOpenAlerts } from "@/react-app/lib/open-alerts";
 import {
   AGREEMENTS_KEY,
@@ -61,6 +62,7 @@ import {
   Clock,
   FileText,
   Paperclip,
+  SpellCheck,
   Undo2,
   Users,
   X,
@@ -95,7 +97,8 @@ interface NotificationItem {
     | "access"
     | "compliance"
     | "price"
-    | "papers";
+    | "papers"
+    | "names";
   title: string;
   message: string;
   tabId?: string;
@@ -129,6 +132,8 @@ export default function NotificationCenter() {
   const marks = allMarks?.[me];
   const { data: alertPrefs } = useCloudKV<AlertPrefs>(ALERT_KEY, stationId, {});
   const off = (alertPrefs?.off || []).join();
+  const [twice, setTwice] = useState(namesWaiting);
+  useEffect(() => onNames(() => setTwice(namesWaiting())), []);
   const papers = useCustomerInbox(stationId).list;
   const currency = resolveCurrencySymbol(
     state.companyData?.currency,
@@ -538,9 +543,24 @@ export default function NotificationCenter() {
           paper: u.id,
           timestamp: Date.parse(u.at),
         })),
+      ...(twice && wantsAlert({ off: off.split(",") }, "names")
+        ? [
+            {
+              id: `names-${twice}`,
+              type: "info" as const,
+              category: "names" as const,
+              title: `${twice} ${twice === 1 ? "name is" : "names are"} written in several ways`,
+              message:
+                "They may be counted as two. Correct them under Settings, Names and spelling.",
+              tabId: "settings",
+              subTab: "names",
+              timestamp: 0,
+            },
+          ]
+        : []),
       ...notifications,
     ],
-    [notifications, papers, off, currency],
+    [notifications, papers, off, currency, twice],
   );
   const { shown, hidden, unread } = useMemo(
     () => sortAlerts(all, marks),
@@ -576,6 +596,8 @@ export default function NotificationCenter() {
         return <FileText size={16} className="text-red-500" />;
       case "access":
         return <Users size={16} className="text-indigo-500" />;
+      case "names":
+        return <SpellCheck size={16} className="text-emerald-600" />;
       case "papers":
         return <Paperclip size={16} className="text-emerald-600" />;
       case "price":

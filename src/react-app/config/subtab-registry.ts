@@ -96,6 +96,12 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         label: "Documents",
         keywords: "invoice quote numbering template terms",
       },
+      {
+        id: "names",
+        label: "Names and spelling",
+        keywords:
+          "misspelled duplicate customers suppliers vehicles merge join correct",
+      },
       { id: "alerts", label: "Alerts", keywords: "notifications bell" },
       {
         id: "security",
@@ -281,7 +287,12 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "team",
     kind: "subtabbar",
     subTabs: [
-      { id: "team", label: "People", keywords: "members staff workers" },
+      {
+        id: "today",
+        label: "Today",
+        keywords: "who is here sign in clock absent late cover",
+      },
+      { id: "team", label: "Everybody", keywords: "members staff people" },
       { id: "teams", label: "Teams" },
       { id: "shifts", label: "Shifts", keywords: "roster schedule rota" },
       { id: "leave", label: "Leave", keywords: "absence holiday sick" },
@@ -291,7 +302,7 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         label: "Who can sign in",
         keywords: "invite access code password",
       },
-      { id: "roles", label: "Roles & Permissions" },
+      { id: "roles", label: "Roles and permissions" },
       { id: "activity", label: "What was done", keywords: "activity audit" },
     ],
   },

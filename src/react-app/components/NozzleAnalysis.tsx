@@ -1,5 +1,6 @@
 /* What every nozzle and every attendant sold in a period, from the saved
  * shifts. It used to show the readings of the one shift that was open. */
+import { groupKey, rightName } from "@/react-app/lib/names";
 import { Download, Fuel, Users } from "lucide-react";
 import { useMemo } from "react";
 import PeriodPicker from "@/react-app/components/PeriodPicker";
@@ -83,8 +84,9 @@ export default function NozzleAnalysis() {
     for (const s of Array.isArray(rota) ? rota : []) {
       if (!s?.date || s.date < from || s.date > to || s.status === "absent")
         continue;
-      const name = s.employeeName || s.name || "Unassigned";
-      const row = by.get(name) || {
+      const name = rightName("staff", s.employeeName || s.name || "Unassigned");
+      const who = groupKey("staff", name);
+      const row = by.get(who) || {
         name,
         shifts: 0,
         hours: 0,
@@ -97,7 +99,7 @@ export default function NozzleAnalysis() {
       row.hours += hours(s);
       row.sales += sold.get(`${s.date}_${night ? "Night" : "Day"}`) || 0;
       if (s.date > row.last) row.last = s.date;
-      by.set(name, row);
+      by.set(who, row);
     }
     return [...by.values()].sort((a, b) => b.shifts - a.shifts);
   }, [rota, state.salesHistory, from, to]);

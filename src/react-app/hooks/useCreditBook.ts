@@ -23,6 +23,8 @@ import {
   isDeliverySale,
   statementSheets,
 } from "@/react-app/lib/delivery-ledger";
+import { rightName } from "@/react-app/lib/names";
+import { useNamesVersion } from "@/react-app/hooks/useNames";
 import { recordDay } from "@/react-app/lib/record-fields";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import type { CreditMove } from "@/react-app/lib/fuel-sales";
@@ -83,12 +85,15 @@ export function useCreditBook() {
     stationId,
     [],
   );
+  // A new list when two names became one, so that all below is worked out again.
+  const spelling = useNamesVersion();
   const accounts = useMemo(
     () =>
       (Array.isArray(rawAccounts) ? rawAccounts : [])
         .filter((a) => a?.id)
         .map(fullAccount),
-    [rawAccounts],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawAccounts, spelling],
   );
   const entries = useMemo(
     () =>
@@ -167,6 +172,7 @@ function addAge(d: CustomerDebt, age: AccountAging) {
 export function useCustomerDebts() {
   const { state } = useFuel();
   const { accounts, entries, aging } = useCreditBook();
+  const names = useNamesVersion();
 
   return useMemo(() => {
     const list: CustomerDebt[] = [];
@@ -175,7 +181,7 @@ export function useCustomerDebts() {
     const find = (written: string) => {
       const name =
         spelled.find((a) => namesOf(a).some((x) => sameCustomer(x, written)))
-          ?.customerName || written;
+          ?.customerName || rightName("customer", written);
       let d = list.find((x) => sameCustomer(x.name, name));
       if (!d) {
         d = {
@@ -260,6 +266,7 @@ export function useCustomerDebts() {
       moves,
     };
   }, [
+    names,
     accounts,
     entries,
     aging,

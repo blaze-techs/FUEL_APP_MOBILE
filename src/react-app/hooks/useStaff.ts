@@ -2,6 +2,8 @@
 import { useCallback, useMemo } from "react";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useAuth } from "@/react-app/context/AuthContext";
+import { sameName } from "@/react-app/lib/names";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
   fullShift,
@@ -65,8 +67,45 @@ export function useStaff() {
     },
     [setWorkers],
   );
+  const { user } = useAuth();
+  const changeShift = useCallback(
+    (id: string, d: Partial<Shift>) =>
+      setShifts((l) => list(l).map((s) => (s.id === id ? { ...s, ...d } : s))),
+    [setShifts],
+  );
+  /** Answers a request. Returns the days that are planned in that time. */
+  const decideLeave = useCallback(
+    (r: LeaveRequest, status: LeaveRequest["status"]): string[] => {
+      setLeave((l) =>
+        list(l).map((x) =>
+          x.id === r.id
+            ? {
+                ...x,
+                status,
+                reviewedBy: user?.name || user?.email || "",
+                reviewedAt: new Date().toISOString(),
+              }
+            : x,
+        ),
+      );
+      return status !== "approved"
+        ? []
+        : shifts
+            .filter(
+              (x) =>
+                x.status === "scheduled" &&
+                sameName("staff", x.employeeName, r.employeeName) &&
+                x.date >= r.startDate &&
+                x.date <= (r.endDate || r.startDate),
+            )
+            .map((x) => x.date);
+    },
+    [setLeave, shifts, user?.name, user?.email],
+  );
   return {
     stationId,
+    changeShift,
+    decideLeave,
     staff,
     workers: list(workers),
     setWorkers,

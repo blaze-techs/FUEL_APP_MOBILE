@@ -531,7 +531,8 @@ function SameCustomer({
 }) {
   const { strangersOf } = pages;
   const strangers = useMemo(() => strangersOf(), [strangersOf]);
-  const other = namesOf(account).slice(1);
+  // As they were linked. `namesOf` leaves out those that count as one.
+  const other = account.otherNames || [];
   const like = strangers
     .map((x) => ({ x, n: nameLikeness(name, x) }))
     .filter((s) => s.n >= 0.6)

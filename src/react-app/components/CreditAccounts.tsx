@@ -501,7 +501,7 @@ export default function CreditAccounts({
           </h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Customer name *">
-              <input {...field("customerName")} />
+              <input {...field("customerName")} data-names="off" />
             </Field>
             <Field label="Phone">
               <input {...field("phone")} inputMode="tel" />

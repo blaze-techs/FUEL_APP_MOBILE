@@ -1,3 +1,4 @@
+import { stationToOpen } from "@/react-app/lib/default-station";
 import { statementDebt } from "@/react-app/lib/delivery-ledger";
 import { shiftTotals } from "@/react-app/lib/shift-totals";
 import React, {
@@ -1337,8 +1338,12 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
     setHasBackendData(backendSynced === "true");
 
     // Set current station
-    if (currentId) {
-      const found = loadedStations.find((s) => s.id === currentId);
+    const openId = stationToOpen(
+      currentId,
+      loadedStations.map((s) => s.id),
+    );
+    if (openId) {
+      const found = loadedStations.find((s) => s.id === openId);
       if (found) setCurrentStation(found);
     } else if (loadedStations.length > 0) {
       setCurrentStation(loadedStations[0]);

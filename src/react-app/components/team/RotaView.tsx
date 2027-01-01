@@ -10,6 +10,7 @@ import {
   Plus,
   Trash2,
   UserX,
+  X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Empty, Field, inputClass, Stat } from "@/react-app/components/ui/Bits";
@@ -18,6 +19,7 @@ import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import type { useStaff } from "@/react-app/hooks/useStaff";
 import { localDateISO, todayLocalISO } from "@/react-app/lib/dates";
 import { downloadCsv } from "@/react-app/lib/forecourt-features";
+import { Board } from "@/react-app/components/team/RotaBoard";
 import { weekOf } from "@/react-app/lib/projects";
 import { shiftPumpsByFuel } from "@/react-app/lib/shift-totals";
 import {
@@ -92,6 +94,8 @@ export default function RotaView({
   });
   const [plan, setPlan] = useState<Plan | null>(startWith ? blank() : null);
   const [note, setNote] = useState("");
+  const [mode, setMode] = useState<"board" | "days">("board");
+  const [chosen, setChosen] = useState("");
 
   const pumps = useMemo(
     () =>
@@ -177,6 +181,101 @@ export default function RotaView({
 
   const names = [...new Set(inWeek.map((s) => s.employeeName))].sort();
   const open = (handovers || []).filter((h) => h && !h.acknowledged);
+
+  const shiftCard = (s: Shift) => (
+    <div
+      key={s.id}
+      className="rounded-lg border border-gray-200 p-2 text-sm dark:border-gray-700"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="font-medium">{s.employeeName}</span>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS[s.status][1]}`}
+        >
+          {STATUS[s.status][0]}
+        </span>
+      </div>
+      <p className="text-gray-600 dark:text-gray-300">
+        {[
+          `${s.startTime} to ${s.endTime}`,
+          s.pumpAssigned,
+          minutesLate(s) ? `${minutesLate(s)} min late` : "",
+          s.status === "completed" && `${workedHours(s).toFixed(1)} h`,
+          s.notes,
+        ]
+          .filter(Boolean)
+          .join(", ")}
+      </p>
+      <div className="flex flex-wrap gap-1 pt-1">
+        {s.status === "scheduled" && s.date <= today && (
+          <>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              aria-label={`${s.employeeName} ${s.date === today ? "came in" : "worked as planned"}`}
+              onClick={() =>
+                change(
+                  s.id,
+                  s.date === today
+                    ? {
+                        status: "active",
+                        checkIn: new Date().toISOString(),
+                      }
+                    : { status: "completed" },
+                )
+              }
+            >
+              <LogIn size={14} /> {s.date === today ? "In" : "Worked"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              aria-label={`${s.employeeName} is absent on ${s.date}`}
+              onClick={() => change(s.id, { status: "absent" })}
+            >
+              <UserX size={14} /> Absent
+            </button>
+          </>
+        )}
+        {s.status === "active" && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            aria-label={`${s.employeeName} went home`}
+            onClick={() =>
+              change(s.id, {
+                status: "completed",
+                checkOut: new Date().toISOString(),
+              })
+            }
+          >
+            <LogOut size={14} /> Out
+          </button>
+        )}
+        {s.status === "absent" && (
+          <button
+            type="button"
+            className="text-sm underline"
+            onClick={() => change(s.id, { status: "scheduled" })}
+          >
+            Not absent
+          </button>
+        )}
+        {s.status === "scheduled" && (
+          <button
+            type="button"
+            className="p-1.5 text-red-600"
+            aria-label={`Delete the shift of ${s.employeeName} on ${s.date}`}
+            onClick={() =>
+              setShifts((l) => (l || []).filter((x) => x.id !== s.id))
+            }
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -423,7 +522,58 @@ export default function RotaView({
         </form>
       )}
 
-      <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div
+        role="group"
+        aria-label="How to show the week"
+        className="hidden gap-1 md:flex"
+      >
+        {(
+          [
+            ["board", "By person"],
+            ["days", "By day"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={mode === id}
+            className={`min-h-9 rounded-lg px-3 text-sm ${mode === id ? "bg-gray-200 font-semibold text-gray-900 dark:bg-gray-700 dark:text-white" : "text-gray-700 dark:text-gray-200"}`}
+            onClick={() => setMode(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === "board" && (
+        <Board
+          book={book}
+          week={week}
+          today={today}
+          onPlan={(who, d) => setPlan({ ...blank(d), who })}
+          onOpen={setChosen}
+        />
+      )}
+      {chosen && shifts.some((s) => s.id === chosen) && (
+        <div className="card hidden md:block">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="font-semibold">
+              {dayName(shifts.find((s) => s.id === chosen)!.date, true)}
+            </h3>
+            <button
+              type="button"
+              className="p-2"
+              aria-label="Close the shift"
+              onClick={() => setChosen("")}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          {shiftCard(shifts.find((s) => s.id === chosen)!)}
+        </div>
+      )}
+      <div
+        className={`grid items-start gap-3 md:grid-cols-2 xl:grid-cols-4 ${mode === "board" ? "md:hidden" : ""}`}
+      >
         {week.map((d) => {
           const mine = ofDay(d);
           return (
@@ -450,103 +600,7 @@ export default function RotaView({
                   Nobody
                 </p>
               ) : (
-                mine.map((s) => (
-                  <div
-                    key={s.id}
-                    className="rounded-lg border border-gray-200 p-2 text-sm dark:border-gray-700"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-medium">{s.employeeName}</span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS[s.status][1]}`}
-                      >
-                        {STATUS[s.status][0]}
-                      </span>
-                    </div>
-                    <p className="text-gray-600 dark:text-gray-300">
-                      {[
-                        `${s.startTime} to ${s.endTime}`,
-                        s.pumpAssigned,
-                        minutesLate(s) ? `${minutesLate(s)} min late` : "",
-                        s.status === "completed" &&
-                          `${workedHours(s).toFixed(1)} h`,
-                        s.notes,
-                      ]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </p>
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {s.status === "scheduled" && d <= today && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            aria-label={`${s.employeeName} ${d === today ? "came in" : "worked as planned"}`}
-                            onClick={() =>
-                              change(
-                                s.id,
-                                d === today
-                                  ? {
-                                      status: "active",
-                                      checkIn: new Date().toISOString(),
-                                    }
-                                  : { status: "completed" },
-                              )
-                            }
-                          >
-                            <LogIn size={14} /> {d === today ? "In" : "Worked"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            aria-label={`${s.employeeName} is absent on ${d}`}
-                            onClick={() => change(s.id, { status: "absent" })}
-                          >
-                            <UserX size={14} /> Absent
-                          </button>
-                        </>
-                      )}
-                      {s.status === "active" && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          aria-label={`${s.employeeName} went home`}
-                          onClick={() =>
-                            change(s.id, {
-                              status: "completed",
-                              checkOut: new Date().toISOString(),
-                            })
-                          }
-                        >
-                          <LogOut size={14} /> Out
-                        </button>
-                      )}
-                      {s.status === "absent" && (
-                        <button
-                          type="button"
-                          className="text-sm underline"
-                          onClick={() => change(s.id, { status: "scheduled" })}
-                        >
-                          Not absent
-                        </button>
-                      )}
-                      {s.status === "scheduled" && (
-                        <button
-                          type="button"
-                          className="p-1.5 text-red-600"
-                          aria-label={`Delete the shift of ${s.employeeName} on ${d}`}
-                          onClick={() =>
-                            setShifts((l) =>
-                              (l || []).filter((x) => x.id !== s.id),
-                            )
-                          }
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
+                mine.map(shiftCard)
               )}
             </section>
           );
@@ -554,7 +608,9 @@ export default function RotaView({
       </div>
 
       {names.length > 0 && (
-        <div className="card overflow-x-auto">
+        <div
+          className={`card overflow-x-auto ${mode === "board" ? "md:hidden" : ""}`}
+        >
           <table className="w-full min-w-[40rem] text-sm tabular-nums">
             <thead>
               <tr className="border-b border-gray-200 dark:border-gray-700">

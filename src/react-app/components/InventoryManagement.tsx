@@ -11,6 +11,7 @@
  *
  * All subcomponents are module-scoped (UPDATE-4 rule).
  */
+import { byName, sameName } from "@/react-app/lib/names";
 import React, {
   useState,
   useEffect,
@@ -261,8 +262,11 @@ const ProductModal = ({
   const [showCategoryDropdown, setShowCategoryDropdown] = useState(false);
 
   const allCategories = useMemo(() => {
-    const cats = new Set([...DEFAULT_CATEGORIES, ...categories]);
-    return Array.from(cats);
+    return byName(
+      "category",
+      [...DEFAULT_CATEGORIES, ...categories],
+      (c) => c,
+    ).map((g) => g.name);
   }, [categories]);
 
   const plain = (v: unknown) =>
@@ -720,7 +724,8 @@ const ProductsPanel = ({
         product.sku?.toLowerCase().includes(search.toLowerCase()) ||
         product.barcode?.includes(search);
       const matchesCategory =
-        !categoryFilter || product.category === categoryFilter;
+        !categoryFilter ||
+        sameName("category", product.category, categoryFilter);
       const matchesLowStock = !showLowStock || isLow(product);
       return matchesSearch && matchesCategory && matchesLowStock;
     });
@@ -734,8 +739,11 @@ const ProductsPanel = ({
   const upload = useRef<HTMLInputElement>(null);
 
   const allCategories = useMemo(() => {
-    const cats = new Set([...DEFAULT_CATEGORIES, ...categories]);
-    return Array.from(cats);
+    return byName(
+      "category",
+      [...DEFAULT_CATEGORIES, ...categories],
+      (c) => c,
+    ).map((g) => g.name);
   }, [categories]);
 
   return (
@@ -964,10 +972,13 @@ export default function InventoryManagement() {
       const { error: stErr } = stationsData;
       if (stErr) console.error("Stations query error:", stErr.message);
       setStations(stationsData.data || []);
-      const cats = new Set(
-        productsData.map((p: any) => p.category).filter(Boolean),
+      setCategories(
+        byName(
+          "category",
+          productsData.filter((p: any) => p.category),
+          (p: any) => String(p.category),
+        ).map((g) => g.name),
       );
-      setCategories(Array.from(cats) as string[]);
     } catch (error) {
       console.error("Failed to load:", error);
     } finally {

@@ -2,6 +2,7 @@
  * The fuel statement ledger. `debt` is a RUNNING balance, so what is owed is
  * the last row's figure, never the sum of the column.
  */
+import { sameName as sameAs } from "@/react-app/lib/names";
 import { recordDay } from "./record-fields";
 import type { DeliveryData } from "@/react-app/context/FuelContext";
 
@@ -67,9 +68,7 @@ export function isDeliverySale(row: {
   );
 }
 
-const sameName = (a: string, b: string) =>
-  a.trim().replace(/\s+/g, " ").toLowerCase() ===
-  b.trim().replace(/\s+/g, " ").toLowerCase();
+const sameName = (a: string, b: string) => sameAs("customer", a, b);
 
 /** Every customer's statement, worked out again. The open sheet is newer than
  * its saved copy. */
@@ -85,7 +84,11 @@ export function statementSheets(data: {
   const open = data.deliveredTo;
   if (open && data.deliveryData?.rows?.length) {
     const rows = data.deliveryData.rows;
-    const at = out.findIndex((s) => sameName(s.name, open));
+    // The one with exactly this name first: two spellings are two sheets until
+    // they are joined, and one must not take the place of the other.
+    const exact = out.findIndex((s) => s.name === open);
+    const at =
+      exact >= 0 ? exact : out.findIndex((s) => sameName(s.name, open));
     if (at >= 0) out[at] = { name: open, rows };
     else out.push({ name: open, rows });
   }

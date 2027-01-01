@@ -7,6 +7,7 @@ import type {
   CustomerRecord,
   RecordCell,
 } from "@/react-app/lib/customer-records";
+import { groupKey } from "@/react-app/lib/names";
 import { recordDay } from "@/react-app/lib/record-fields";
 
 export interface BillLine {
@@ -36,8 +37,7 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 /** What stands in the vehicle column of lines that are no fuel sale. */
 const NOT_A_VEHICLE = /^(payment|carried over debt|opening balance|pos\b.*)$/i;
 const PLATE = /\b([A-Z]{2,3})\s?-?(\d{3,4})\s?([A-Z]{0,2})\b/;
-export const plateKey = (v: string) =>
-  v.toUpperCase().replace(/[^A-Z0-9]/g, "");
+export const plateKey = (v: string) => groupKey("vehicle", v).toUpperCase();
 
 export function billSources(records: CustomerRecord[]): BillSource[] {
   const out: BillSource[] = [];
