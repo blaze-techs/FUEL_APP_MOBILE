@@ -7,7 +7,8 @@ export type GeminiOcrTask =
   | "mpesa_statement"
   | "shift_notebook"
   | "fuel_quality"
-  | "document_intake";
+  | "document_intake"
+  | "agreement";
 
 export interface GeminiGenericOcrResult {
   text: string;
@@ -87,6 +88,7 @@ const SIDE: Record<GeminiOcrTask, number> = {
   generic_document: 2000,
   fuel_quality: 2000,
   document_intake: 1900,
+  agreement: 2000,
 };
 
 async function readyToSend(file: File, task: GeminiOcrTask): Promise<File> {
@@ -430,6 +432,11 @@ export async function readWords(file: File): Promise<string> {
 /** Any document, sorted by where it belongs. See lib/document-intake. */
 export async function readAnyDocument(file: File): Promise<unknown> {
   return callGemini<unknown>(file, "document_intake");
+}
+
+/** A contract or lease, as the model returned it. See lib/agreement-reader. */
+export async function readAgreementDocument(file: File): Promise<unknown> {
+  return callGemini<unknown>(file, "agreement");
 }
 
 /** A fuel certificate, as the model returned it. See lib/fuel-quality. */

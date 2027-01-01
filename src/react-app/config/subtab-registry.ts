@@ -262,6 +262,12 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "regional",
     kind: "subtabbar",
     subTabs: [
+      { id: "today", label: "To do", keywords: "compliance missing late" },
+      {
+        id: "deadlines",
+        label: "Deadlines",
+        keywords: "vat paye nssf kra due date tax",
+      },
       { id: "rules", label: "Country Rules", keywords: "regulation permit" },
       { id: "documents", label: "My Documents", keywords: "upload expiry" },
       {

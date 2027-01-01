@@ -285,6 +285,98 @@ RULES
 8. appearance: the words used, such as "Clear and bright" or "Hazy". verdict: "pass" when the paper says the sample passes, meets or conforms, "fail" when it says it does not, otherwise null.
 9. Anything that is not on the paper is null. If a digit is doubtful, give your best reading and add that field's name to "uncertain".
 Return JSON only.`;
+const AGREEMENT_SCHEMA = {
+  type: "object",
+  properties: {
+    is_agreement: { type: "boolean" },
+    title: nullableText,
+    kind: {
+      type: "string",
+      enum: [
+        "supply",
+        "lease",
+        "employment",
+        "service",
+        "credit",
+        "loan",
+        "insurance",
+        "partnership",
+        "other",
+      ],
+    },
+    reference: nullableText,
+    parties: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          role: nullableText,
+          phone: nullableText,
+          email: nullableText,
+          address: nullableText,
+          id_number: nullableText,
+        },
+        required: ["name", "role", "phone", "email", "address", "id_number"],
+      },
+    },
+    agreement_date: nullableText,
+    start_date: nullableText,
+    end_date: nullableText,
+    term_months: nullableNumber,
+    value: nullableNumber,
+    currency: nullableText,
+    value_per: {
+      type: "string",
+      enum: ["once", "month", "quarter", "year", "litre", "unknown"],
+    },
+    payment_terms: nullableText,
+    notice_days: nullableNumber,
+    renews_by_itself: { type: "boolean", nullable: true },
+    signed: { type: "boolean" },
+    signed_by: { type: "array", items: { type: "string" } },
+    signed_date: nullableText,
+    key_points: { type: "array", items: { type: "string" } },
+    uncertain: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "is_agreement",
+    "title",
+    "kind",
+    "reference",
+    "parties",
+    "agreement_date",
+    "start_date",
+    "end_date",
+    "term_months",
+    "value",
+    "currency",
+    "value_per",
+    "payment_terms",
+    "notice_days",
+    "renews_by_itself",
+    "signed",
+    "signed_by",
+    "signed_date",
+    "key_points",
+    "uncertain",
+  ],
+};
+const AGREEMENT_PROMPT = `Read this agreement: a contract, lease, supply or service agreement, employment letter, loan or insurance paper, printed or handwritten, possibly several pages. Copy what is written. Never guess.
+
+RULES
+1. is_agreement is false when the paper is something else, such as an invoice or a permit. Then leave the rest empty.
+2. title: the heading as printed. reference: a contract, policy or file number.
+3. parties: everyone the agreement is between, with the full legal name and the role it gives them (Landlord, Supplier, Employer, Borrower). Witnesses and advocates are not parties.
+4. Dates as YYYY-MM-DD. Kenyan papers write the day first. agreement_date: the date it was made. start_date: when it takes effect; null when it is not said. end_date only when it is printed; otherwise null.
+5. term_months: the length when it is written as a period ("two (2) years" is 24). Do not work it out from dates.
+6. value: the main amount to be paid as a number, and value_per how often it is paid. A deposit or a penalty is not the main amount.
+7. payment_terms: how and when it is paid, in the words of the paper, at most 200 letters.
+8. notice_days: the notice for ending it, in days (one month is 30, three months is 90).
+9. signed: true only when you see signatures, not empty signature lines. signed_by: the names beside the signatures. signed_date: the date written there.
+10. key_points: up to eight short sentences on what each side must do, limits, penalties and how it ends. Nothing that is not in the paper.
+11. Anything that is not on the paper is null. When a word or digit is doubtful, give your best reading and add that field's name to "uncertain".
+Return JSON only.`;
 const MPESA_SCHEMA = {
   type: "object",
   properties: {
@@ -386,6 +478,8 @@ function promptFor(task: string, context?: Record<string, unknown>) {
     return { schema: NOTEBOOK_SCHEMA, text: NOTEBOOK_PROMPT };
   if (task === "fuel_quality")
     return { schema: QUALITY_SCHEMA, text: QUALITY_PROMPT };
+  if (task === "agreement")
+    return { schema: AGREEMENT_SCHEMA, text: AGREEMENT_PROMPT };
   if (task === "document_intake")
     return { schema: INTAKE_SCHEMA, text: INTAKE_PROMPT };
   const ctx = context ? JSON.stringify(context).slice(0, 30000) : "{}";
@@ -545,6 +639,7 @@ export default async function handler(req: RequestLike, res: ResponseLike) {
       "shift_notebook",
       "fuel_quality",
       "document_intake",
+      "agreement",
     ].includes(task)
   )
     return json(
