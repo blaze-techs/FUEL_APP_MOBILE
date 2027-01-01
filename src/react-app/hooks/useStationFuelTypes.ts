@@ -8,7 +8,7 @@
  * plausible-looking number from being mistaken for an actual pump price.
  */
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import {
   normalizeFuelType,
@@ -232,7 +232,7 @@ export function useStationFuelTypes(
   // as "Diesel" and "AGO" as separate rows. They are the same canonical fuel
   // and must render as ONE operational fuel everywhere. Preserve the first
   // station-configured row and suppress duplicate canonical aliases.
-  const activeFuelTypes = (() => {
+  const activeFuelTypes = useMemo(() => {
     const seen = new Set<CanonicalFuelType>();
     const result: CustomFuelType[] = [];
     for (const ft of fuelTypes) {
@@ -247,16 +247,30 @@ export function useStationFuelTypes(
       result.push(ft);
     }
     return result;
-  })();
+  }, [fuelTypes]);
 
-  return {
-    fuelTypes,
-    activeFuelTypes,
-    loading,
-    refresh: load,
-    getPriceFor,
-    findFuelType,
-    canonicalOf,
-    labelOf,
-  };
+  // The same object until something changes: many screens work out their
+  // figures again whenever this one is new.
+  return useMemo(
+    () => ({
+      fuelTypes,
+      activeFuelTypes,
+      loading,
+      refresh: load,
+      getPriceFor,
+      findFuelType,
+      canonicalOf,
+      labelOf,
+    }),
+    [
+      fuelTypes,
+      activeFuelTypes,
+      loading,
+      load,
+      getPriceFor,
+      findFuelType,
+      canonicalOf,
+      labelOf,
+    ],
+  );
 }

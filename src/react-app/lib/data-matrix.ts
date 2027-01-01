@@ -33,6 +33,14 @@ export interface DataMatrixGroup {
 
 export const DATA_MATRIX: DataMatrixGroup[] = [
   {
+    group: "Top bar",
+    domain: "Notifications each person has read or hidden",
+    keys: ["alert_marks"],
+    writers: ["NotificationCenter.tsx"],
+    readers: ["NotificationCenter.tsx"],
+    viaModule: "alert-prefs",
+  },
+  {
     group: "Fuel Type Manager",
     domain: "Fuel types & prices",
     keys: ["fuel_types_config"],
@@ -147,7 +155,6 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
     readers: [
       "CreditManagement.tsx",
       "CreditAgingReport.tsx",
-      "CreditCustomerPortal.tsx",
       "CustomerStatement.tsx",
       "CustomerPurchaseHistory.tsx",
       "DebtReminder.tsx",
@@ -158,6 +165,17 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
       "Read and change them through useCreditBook: a balance and its entries " +
       "then always agree. What a customer owes in all comes from " +
       "useCustomerDebts.",
+  },
+  {
+    group: "Customer Portal",
+    domain: "Account pages of credit customers",
+    keys: ["customer_portal_config"],
+    writers: ["CreditCustomerPortal.tsx"],
+    readers: ["CreditCustomerPortal.tsx", "CustomerAccountLinkPanel.tsx"],
+    viaModule: "hooks/useCustomerPortal.ts",
+    notes:
+      "Each page is a row customer_portal_<token>. usePortalInStep (Home) " +
+      "writes them again after the books change.",
   },
   {
     group: "Team Manager",

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useLocation } from "@/react-app/context/LocationContext";
+import { navigateToTab } from "@/react-app/lib/mpesa-integration-service";
 import { useStations } from "@/react-app/context/StationContext";
 import {
   Globe,
@@ -73,16 +74,16 @@ export default function LocationSelector({
   if (compact) {
     return (
       <button
-        onClick={() => setShowSelector(true)}
-        className="flex items-center gap-2 px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 rounded-lg text-xs transition-colors border border-amber-500/30"
+        type="button"
+        // The country of a station sets its tax and money: it is changed in
+        // Settings, where that is explained.
+        onClick={() => navigateToTab("settings", { subTab: "finance" })}
+        title={`${stationCountry.name}: country and tax`}
+        className="flex h-9 items-center gap-1.5 rounded-lg bg-gray-100 px-2.5 text-xs text-gray-700 hover:bg-gray-200 dark:bg-white/5 dark:text-gray-200 dark:hover:bg-white/10"
       >
-        <Globe size={14} />
-        <span>
-          {stationCountry.flag} {stationCountry.name}
-        </span>
-        <span className="text-amber-400/70">
-          {stationCountry.currency.code}
-        </span>
+        <span aria-hidden>{stationCountry.flag}</span>
+        <span>{stationCountry.currency.code}</span>
+        <span className="sr-only">{stationCountry.name}</span>
       </button>
     );
   }

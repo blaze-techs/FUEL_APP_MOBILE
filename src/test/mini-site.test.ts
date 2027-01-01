@@ -12,6 +12,8 @@
 
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { runningPromotions } from "@/react-app/hooks/useStationPage";
+import { playerOf, wrongVideo } from "@/react-app/lib/promo-video";
 import {
   DEFAULT_HOURS,
   DEFAULT_MINI_SITE_CONFIG,
@@ -28,6 +30,9 @@ import {
   miniSiteUrl,
   normalizeMiniSiteConfig,
   orderedHours,
+  pageText,
+  stationFacts,
+  withFacts,
   seedMiniSiteConfig,
   slugify,
   telLink,
@@ -95,24 +100,17 @@ describe("slug rules (the public URL)", () => {
 });
 
 describe("seed and normalize", () => {
-  it("seeds a config from the station for a first-time owner", () => {
+  it("gives a first page an address, and copies no details into it", () => {
     const seeded = seedMiniSiteConfig({
       name: "Publican Energy",
       code: "PUB-1",
-      location: "Moi Avenue, Nairobi",
-      phone: "+254700000000",
-      email: "hello@publican.test",
-      logo: "https://cdn.test/logo.png",
-      country: "KE",
     });
     expect(seeded.slug).toBe("publican-energy");
-    expect(seeded.headline).toBe("Publican Energy");
-    expect(seeded.address).toBe("Moi Avenue, Nairobi");
-    expect(seeded.phone).toBe("+254700000000");
-    expect(seeded.logoUrl).toBe("https://cdn.test/logo.png");
-    // Seeded but NOT published — publishing is an explicit owner action.
+    // Not published: that is an explicit choice of the owner.
     expect(seeded.published).toBe(false);
-    expect(seeded.hours).toEqual(DEFAULT_HOURS);
+    // A copy would stay behind when the station changes its number.
+    expect(seeded.phone).toBe("");
+    expect(seeded.hoursSet).toBe(false);
   });
 
   it("never overwrites an existing config's chosen slug or published flag", () => {
@@ -151,6 +149,8 @@ describe("seed and normalize", () => {
   });
 });
 
+const FACTS = { name: "", phone: "", email: "", address: "", logo: "" };
+
 describe("published document", () => {
   it("carries only sections the owner enabled", () => {
     const config = normalizeMiniSiteConfig({
@@ -160,6 +160,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [{ label: "Super Petrol", price: 1.42, unit: "L" }],
       currencySymbol: "$",
+      facts: FACTS,
       webStudio: {
         team: [{ name: "Jane", role: "Manager", status: "published" }],
         blog: [{ title: "Post", status: "published", excerpt: "x" }],
@@ -183,6 +184,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [],
       currencySymbol: "KSh",
+      facts: FACTS,
       webStudio: {
         blog: [
           { title: "Live post", status: "published", excerpt: "a" },
@@ -220,6 +222,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [],
       currencySymbol: "$",
+      facts: FACTS,
       webStudio: {
         team: [{ name: "Jane", role: "Manager", status: "draft" }],
       },
@@ -235,6 +238,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [],
       currencySymbol: "$",
+      facts: FACTS,
       webStudio: {
         team: [
           {
@@ -263,6 +267,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [{ label: "Diesel", price: 1.51, unit: "L" }],
       currencySymbol: "$",
+      facts: FACTS,
       webStudio: { team: [{ name: "Jane" }] },
     });
     const asJson = JSON.stringify(doc);
@@ -292,6 +297,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [],
       currencySymbol: "$",
+      facts: FACTS,
     });
     expect(doc.headline).toBe(config.headline);
     expect(doc.tagline).toBe(config.tagline);
@@ -299,7 +305,14 @@ describe("published document", () => {
     // headline — the owner's chosen title is what the public page shows.
     expect(doc.siteName).toBe(config.headline);
     expect(doc.services).toEqual(config.services);
-    expect(doc.hours).toEqual(config.hours);
+    // Nobody set these hours, so they are not shown as if somebody had.
+    expect(doc.hours).toEqual([]);
+    expect(
+      buildPublishedMiniSite(
+        { ...config, hoursSet: true },
+        { currencySymbol: "$", facts: FACTS },
+      ).hours,
+    ).toEqual(config.hours);
     expect(doc.sections).toEqual(config.sections);
     expect(doc.currencySymbol).toBe("$");
   });
@@ -309,7 +322,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(config, {
       fuelPrices: [],
       currencySymbol: "$",
-      siteName: "Real Station Name",
+      facts: { ...FACTS, name: "Real Station Name" },
     });
     expect(doc.siteName).toBe("Real Station Name");
   });
@@ -318,6 +331,7 @@ describe("published document", () => {
     const doc = buildPublishedMiniSite(normalizeMiniSiteConfig(BASE_CONFIG), {
       fuelPrices: [],
       currencySymbol: "$",
+      facts: FACTS,
     });
     expect(doc.schemaType).toBeTruthy();
     expect(doc.theme.preset).toBeTruthy();
@@ -337,8 +351,217 @@ describe("published document", () => {
         { label: "Negative", price: -3, unit: "L" },
       ],
       currencySymbol: "$",
+      facts: FACTS,
     });
     expect(doc.prices.map((p) => p.label)).toEqual(["Good"]);
+  });
+});
+
+describe("the page says what the station says", () => {
+  const station = {
+    name: "Sample Energy",
+    phone: "+254 700 000 001",
+    location: "Auto-detected",
+    country: "KE",
+    timezone: "Africa/Nairobi",
+  };
+  const company = {
+    name: "Sample Energy Ltd",
+    contacts: "+254 700 000 002",
+    email: "office@sample.test",
+    physicalAddress: "Plot 4",
+    town: "Lodwar",
+    county: "Turkana",
+    logo: "https://cdn.test/logo.png",
+  };
+  const facts = stationFacts(station, company);
+  /** As an older version saved it: copies of what was true then. */
+  const old = normalizeMiniSiteConfig({
+    slug: "sample-energy",
+    headline: "Sample Energy",
+    phone: "0700 999 999",
+    address: "Auto-detected",
+    heroImageUrl: "https://cdn.test/logo.png",
+    sections: ["prices", "contact", "location", "hours", "videos", "offers"],
+    published: true,
+  });
+  const source = {
+    facts,
+    currencySymbol: "KSh",
+    fuelPrices: [{ label: "Diesel", price: 199.9 }],
+  };
+
+  it("uses the station's own phone, address and logo over old copies", () => {
+    const doc = buildPublishedMiniSite(old, source);
+    expect(doc).toMatchObject({
+      siteName: "Sample Energy",
+      phone: "+254 700 000 002",
+      email: "office@sample.test",
+      address: "Plot 4, Lodwar, Turkana",
+      logoUrl: "https://cdn.test/logo.png",
+      hours: [],
+    });
+    expect(doc.heroImageUrl).toBeUndefined();
+  });
+
+  it("uses what was written for the page on purpose", () => {
+    const doc = buildPublishedMiniSite(
+      { ...old, own: ["phone"], phone: "0711 000 000" },
+      source,
+    );
+    expect(doc.phone).toBe("0711 000 000");
+    expect(
+      buildPublishedMiniSite({ ...old, headline: "Fuel you trust" }, source)
+        .headline,
+    ).toBe("Fuel you trust");
+  });
+
+  it("brings an online page up to date without putting drafts online", () => {
+    const online = {
+      ...buildPublishedMiniSite(old, source),
+      prices: [{ label: "Diesel", price: 150 }],
+      phone: "0700 999 999",
+      about: "Old text",
+    };
+    const fresh = buildPublishedMiniSite(
+      { ...old, tagline: "A draft" },
+      source,
+    );
+    const next = withFacts(online, fresh);
+    expect(next.prices[0].price).toBe(199.9);
+    expect(next.phone).toBe("+254 700 000 002");
+    expect(next.tagline).toBe("");
+    expect(next.about).toBe("Old text");
+    // Prices that could not be read do not empty the page.
+    expect(
+      withFacts(online, { ...fresh, prices: [], phone: "" }),
+    ).toMatchObject({ prices: online.prices, phone: online.phone });
+  });
+
+  it("sees whether a page differs, whatever the order of its fields", () => {
+    const a = buildPublishedMiniSite(old, source);
+    const b = Object.fromEntries(
+      Object.entries({ ...a, publishedAt: 1, pricesAt: 2 }).reverse(),
+    ) as unknown as typeof a;
+    expect(pageText(a)).toBe(pageText(b));
+    expect(pageText(a)).not.toBe(pageText({ ...a, phone: "1" }));
+  });
+
+  it("keeps a new service while its name is being typed", () => {
+    const c = normalizeMiniSiteConfig({
+      ...old,
+      sections: ["services"],
+      services: [{ id: "a", title: "", description: "" }],
+    });
+    expect(c.services).toHaveLength(1);
+    expect(buildPublishedMiniSite(c, source).services).toEqual([]);
+  });
+
+  it("shows videos that can be played and offers that still run", () => {
+    const doc = buildPublishedMiniSite(old, {
+      ...source,
+      webStudio: {
+        videos: [
+          { title: "Tour", url: "https://youtu.be/abcdefghijk", top: "yes" },
+          {
+            title: "Ended",
+            url: "https://youtu.be/abcdefghijk",
+            until: "2020-01-01",
+          },
+          {
+            title: "Draft",
+            url: "https://youtu.be/abcdefghijk",
+            status: "draft",
+          },
+          { title: "Odd", url: "javascript:alert(1)" },
+        ],
+        offers: [
+          { title: "Car wash", price: "KSh 300 off" },
+          { title: "Gone", until: "2020-01-01" },
+        ],
+      },
+      promotions: runningPromotions(
+        {
+          basePointsPerLitre: 1,
+          redemptionPointsPerCurrency: 1,
+          redemptionRate: 1,
+          rules: [
+            {
+              id: "1",
+              label: "Double points",
+              fuelType: "Diesel",
+              pointsPerLitre: 1,
+              multiplier: 2,
+              fromDate: "",
+              toDate: "",
+              active: true,
+            },
+            {
+              id: "2",
+              label: "Off",
+              fuelType: "",
+              pointsPerLitre: 1,
+              multiplier: 1,
+              fromDate: "",
+              toDate: "",
+              active: false,
+            },
+          ],
+        },
+        "2027-01-01",
+      ),
+    });
+    expect(doc.videos?.map((v) => v.title)).toEqual(["Tour"]);
+    expect(doc.offers?.map((o) => o.title)).toEqual([
+      "Car wash",
+      "Double points",
+    ]);
+    expect(doc.offers?.[1].text).toBe("2 points for every litre of Diesel.");
+  });
+});
+
+describe("promotional videos", () => {
+  it("knows the links people share", () => {
+    expect(
+      playerOf("https://www.youtube.com/watch?v=abcdefghijk&t=3")?.src,
+    ).toContain("/embed/abcdefghijk");
+    expect(
+      playerOf("https://youtube.com/shorts/abcdefghijk?x=1")?.ratio,
+    ).toBeGreaterThan(1);
+    expect(playerOf("vimeo.com/123456789")?.site).toBe("Vimeo");
+    expect(
+      playerOf("https://www.tiktok.com/@a/video/7212345678901234567")?.site,
+    ).toBe("TikTok");
+    expect(playerOf("https://www.facebook.com/a/videos/123/")?.src).toContain(
+      encodeURIComponent("https://www.facebook.com/a/videos/123/"),
+    );
+    expect(playerOf("https://cdn.test/clip.mp4")?.kind).toBe("file");
+    expect(playerOf("stored:mini-site/my-station/video-abc12.mp4")?.kind).toBe(
+      "stored",
+    );
+  });
+  it("plays nothing else", () => {
+    for (const bad of [
+      "",
+      "javascript:alert(1)",
+      "https://evil.test/page",
+      "https://youtube.com.evil.test/watch?v=abcdefghijk",
+      "stored:documents/private.mp4",
+      "https://youtu.be/short",
+      "data:text/html,x",
+    ])
+      expect(playerOf(bad), bad).toBeNull();
+  });
+  it("says why a file cannot be used", () => {
+    expect(
+      wrongVideo({ name: "a.mov", type: "video/quicktime", size: 5 }),
+    ).toMatch(/MP4/);
+    expect(
+      wrongVideo({ name: "a.mp4", type: "video/mp4", size: 90_000_000 }),
+    ).toMatch(/90 MB/);
+    expect(
+      wrongVideo({ name: "a.mp4", type: "video/mp4", size: 9_000_000 }),
+    ).toBeNull();
   });
 });
 
@@ -385,10 +608,28 @@ describe("opening hours", () => {
     expect(computeOpenStatus(hours, new Date("2026-09-24T23:00:00")).open).toBe(
       true,
     );
-    // 01:00 Thursday is also inside (the window began Wednesday).
-    expect(computeOpenStatus(hours, new Date("2026-09-24T01:00:00")).open).toBe(
+    // 01:00 on Friday is still Thursday's night. 01:00 on Thursday is not:
+    // Wednesday closed at 21:00.
+    expect(computeOpenStatus(hours, new Date("2026-09-25T01:00:00")).open).toBe(
       true,
     );
+    expect(computeOpenStatus(hours, new Date("2026-09-24T01:00:00")).open).toBe(
+      false,
+    );
+    // The clock of the station counts, not that of the visitor.
+    expect(
+      computeOpenStatus(
+        hours,
+        new Date("2026-09-24T18:30:00Z"),
+        "Africa/Nairobi",
+      ).open,
+    ).toBe(true);
+    const always = DEFAULT_HOURS.map((h) => ({
+      ...h,
+      open: "00:00",
+      close: "00:00",
+    }));
+    expect(computeOpenStatus(always).label).toBe("Open all day");
     // 12:00 Thursday is outside it.
     expect(computeOpenStatus(hours, new Date("2026-09-24T12:00:00")).open).toBe(
       false,

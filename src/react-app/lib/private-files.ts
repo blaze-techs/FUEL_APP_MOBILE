@@ -75,6 +75,12 @@ export async function openPrivateFile(address: string): Promise<void> {
   }
 }
 
+/** A file that visitors may read without an account. */
+export async function readSharedFile(path: string): Promise<Blob | null> {
+  const res = await sharedResponse(path);
+  return res ? res.blob().catch(() => null) : null;
+}
+
 /**
  * A file that visitors without an account may read: the public page of a
  * station and the copy for members with a sign-in name.
@@ -84,6 +90,14 @@ export async function openPrivateFile(address: string): Promise<void> {
  * visitor, with the app's public key and without a person's own login.
  */
 export async function readSharedJson<T>(path: string): Promise<T | null> {
+  const res = await sharedResponse(path, `?t=${Date.now()}`);
+  return res ? ((await res.json().catch(() => null)) as T | null) : null;
+}
+
+async function sharedResponse(
+  path: string,
+  fresh = "",
+): Promise<Response | null> {
   const env = (import.meta as unknown as { env?: Record<string, string> }).env;
   const url =
     env?.VITE_SUPABASE_URL || "https://ojjscjwatikixlpshmub.supabase.co";
@@ -97,8 +111,8 @@ export async function readSharedJson<T>(path: string): Promise<T | null> {
   ];
   for (const [address, headers] of tries)
     try {
-      const res = await fetch(`${address}?t=${Date.now()}`, { headers });
-      if (res.ok) return (await res.json()) as T;
+      const res = await fetch(`${address}${fresh}`, { headers });
+      if (res.ok) return res;
     } catch {
       /* the next address */
     }

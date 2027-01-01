@@ -1,3 +1,4 @@
+import { setStationLogo } from "@/react-app/lib/document-logo";
 import React, {
   createContext,
   useContext,
@@ -106,6 +107,8 @@ export interface CompanyData {
   // Tax compliance configuration (KRA eTIMS/ETR in Kenya, VAT/Tax ID elsewhere)
   kraPin: string;
   vatRegNo: string;
+  /** At the registrar of companies, such as PVT-AB12CD. */
+  registrationNo?: string;
   physicalAddress: string;
   county: string;
   town: string;
@@ -1866,6 +1869,8 @@ export function FuelProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
+  const logoForPaper = state.companyData?.logo || currentStation?.logo;
+  useEffect(() => setStationLogo(logoForPaper), [logoForPaper]);
   // The authoritative market for the active station. The reducer is module-level
   // and cannot call hooks, so this module variable carries the signal across.
   // Resolved ONLY from the station's own record (or the station passed in),

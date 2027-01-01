@@ -3,6 +3,7 @@
 // auto-renewal assistance. Metadata lives in the app_kv cloud store
 // (station-scoped key below); the actual files live in the `fuelpro-files`
 // Supabase Storage bucket via documentStore (category "Compliance").
+import { placeLogo } from "@/react-app/lib/document-logo";
 import jsPDF from "jspdf";
 
 export const COMPLIANCE_DOCS_KEY = "compliance_documents";
@@ -372,13 +373,14 @@ export function rollExpiry(fromIso: string, months: number): string {
  * addressed to the issuing authority, pre-filled with the station's identity.
  * Returns the jsPDF document (caller saves/uploads/sends).
  */
-export function buildRenewalLetterPdf(opts: {
+export async function buildRenewalLetterPdf(opts: {
   doc: ComplianceDocument;
   stationName: string;
   stationAddress?: string;
   stationPhone?: string;
   stationEmail?: string;
-}): jsPDF {
+  logo?: string;
+}): Promise<jsPDF> {
   const { doc } = opts;
   const pdf = new jsPDF({ unit: "mm", format: "a4" });
   const pageW = pdf.internal.pageSize.getWidth();
@@ -388,6 +390,7 @@ export function buildRenewalLetterPdf(opts: {
     year: "numeric",
   });
 
+  await placeLogo(pdf, opts.logo, 20, 9, 30, 19);
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(14);
   pdf.text(opts.stationName || "Fuel Station", pageW / 2, 20, {

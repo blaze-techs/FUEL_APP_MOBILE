@@ -199,6 +199,59 @@ export const permitOf = (
   };
 };
 
+/** The saved permit, now with the dates and the paper of its renewal. */
+export const renewPermit = (old: any, fresh: ReturnType<typeof permitOf>) => ({
+  ...old,
+  issuer: fresh.issuer || old.issuer,
+  issueDate: fresh.issueDate || old.issueDate,
+  expiryDate: fresh.expiryDate,
+  notes: fresh.notes,
+  ...("filePath" in fresh && fresh.filePath
+    ? {
+        filePath: fresh.filePath,
+        fileUrl: fresh.fileUrl,
+        fileName: fresh.fileName,
+        mimeType: fresh.mimeType,
+        fileSize: fresh.fileSize,
+      }
+    : {}),
+  renewalRequestedAt: undefined,
+  autoRenewedFor: undefined,
+  history: [
+    ...(Array.isArray(old.history) ? old.history : []),
+    {
+      archivedAt: new Date().toISOString(),
+      expiryDate: old.expiryDate,
+      ...(old.fileName && { fileName: old.fileName }),
+      note: "Renewed",
+    },
+  ],
+  updatedAt: new Date().toISOString(),
+});
+
+export const agreementOf = (i: IntakeItem, source: string) => {
+  const now = new Date().toISOString();
+  return {
+    id: uid("agr"),
+    title: i.fields.title,
+    clientName: i.fields.party || "",
+    clientEmail: "",
+    terms: from(source),
+    startDate: i.fields.starts || null,
+    endDate: i.fields.expires || null,
+    // It came as a paper that is in force or was: not a draft of ours.
+    status: "signed" as const,
+    signerName: null,
+    signedAt: i.fields.starts || null,
+    sentAt: null,
+    sentBy: null,
+    reference: i.fields.reference || "",
+    value: Number(i.fields.amount) || null,
+    createdAt: now,
+    updatedAt: now,
+  };
+};
+
 export const employeeOf = (i: IntakeItem, n: number, source: string) => {
   const now = new Date().toISOString();
   const [first, ...rest] = i.fields.name.split(/\s+/);

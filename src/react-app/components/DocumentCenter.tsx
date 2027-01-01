@@ -62,6 +62,7 @@ import {
 } from "@/react-app/lib/documentStore";
 import {
   canRead,
+  whyNot,
   readsUploads,
   requestIntake,
   setReadsUploads,
@@ -308,10 +309,8 @@ function Viewer({
               disabled={!file}
               onClick={() => {
                 if (!file) return;
-                if (!canRead(file))
-                  return toastInfo(
-                    "This kind of file has no records that can be read.",
-                  );
+                const no = whyNot(file);
+                if (no) return toastInfo(no);
                 requestIntake({ files: [file], asked: true });
                 onClose();
               }}

@@ -7,6 +7,7 @@ import {
   ArrowDown,
   ArrowUp,
   Briefcase,
+  Clapperboard,
   ExternalLink,
   Globe,
   HelpCircle,
@@ -15,11 +16,14 @@ import {
   Newspaper,
   Pencil,
   Plus,
+  Tag,
   Trash2,
   Users,
 } from "lucide-react";
 import MiniSiteManager from "@/react-app/components/MiniSiteManager";
 import SubTabBar from "@/react-app/components/SubTabBar";
+import VideoField from "@/react-app/components/ui/VideoField";
+import { playerOf, removeStoredVideo } from "@/react-app/lib/promo-video";
 import PictureField from "@/react-app/components/ui/PictureField";
 import { Ask, Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
 import { useStations } from "@/react-app/context/StationContext";
@@ -43,10 +47,20 @@ import {
 } from "@/react-app/lib/web-studio";
 
 type View =
-  "mini" | "blog" | "team" | "reviews" | "questions" | "pictures" | "jobs";
+  | "mini"
+  | "videos"
+  | "offers"
+  | "blog"
+  | "team"
+  | "reviews"
+  | "questions"
+  | "pictures"
+  | "jobs";
 const TABS = [
   { id: "mini", label: "Page and design", icon: Globe },
   { id: "blog", label: "News", icon: Newspaper },
+  { id: "videos", label: "Videos", icon: Clapperboard },
+  { id: "offers", label: "Offers", icon: Tag },
   { id: "pictures", label: "Pictures", icon: ImageIcon },
   { id: "team", label: "Team", icon: Users },
   { id: "reviews", label: "Reviews", icon: MessageSquareQuote },
@@ -84,6 +98,8 @@ export default function WebStudio() {
         host="webstudio"
       />
       {view === "mini" && <MiniSiteManager />}
+      {view === "videos" && <ListEditor key="videos" def={list("videos")} />}
+      {view === "offers" && <ListEditor key="offers" def={list("offers")} />}
       {view === "blog" && <ListEditor key="blog" def={list("blog")} />}
       {view === "pictures" && (
         <ListEditor key="pictures" def={list("portfolio")} />
@@ -212,7 +228,7 @@ function ListEditor({ def }: { def: ListDef }) {
           {page.online && (
             <a
               className="btn btn-outline"
-              href={miniSiteUrl(page.config.slug)}
+              href={miniSiteUrl(page.liveSlug)}
               target="_blank"
               rel="noreferrer"
             >
@@ -280,6 +296,17 @@ function ListEditor({ def }: { def: ListDef }) {
             const value = String(form[f.key] ?? "");
             const set = (v: string | number) =>
               setForm((x) => ({ ...x, [f.key]: v }));
+            if (f.kind === "video")
+              return (
+                <div key={f.key} className="sm:col-span-2">
+                  <VideoField
+                    label={f.label}
+                    value={value}
+                    slug={page.config.slug}
+                    onChange={set}
+                  />
+                </div>
+              );
             if (f.kind === "picture")
               return (
                 <div key={f.key} className="sm:col-span-2">
@@ -353,7 +380,13 @@ function ListEditor({ def }: { def: ListDef }) {
       {!loading && !rows.length && !form && <Empty>Nothing here yet.</Empty>}
       <ul className="space-y-2">
         {rows.map((r, i) => {
-          const pic = String(r.imageUrl || r.photoUrl || "");
+          const pic = String(
+            r.imageUrl ||
+              r.photoUrl ||
+              r.posterUrl ||
+              playerOf(String(r.url || ""))?.poster ||
+              "",
+          );
           return (
             <li
               key={r.id}
@@ -411,6 +444,8 @@ function ListEditor({ def }: { def: ListDef }) {
           onNo={() => setGone(null)}
           onYes={() => {
             put(rows.filter((r) => r.id !== gone.id));
+            if (def.key === "videos")
+              void removeStoredVideo(String(gone.url || ""));
             setGone(null);
           }}
         >

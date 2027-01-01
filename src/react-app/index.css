@@ -1056,6 +1056,10 @@ html.dark canvas {
 html.dark .btn-primary {
   color: #0f1d2e;
 }
+/* A link that looks like a button is read like one, not in the gold of links. */
+html.dark a.btn-primary {
+  color: #0f1d2e !important;
+}
 
 .btn-secondary {
   background-color: var(--secondary);

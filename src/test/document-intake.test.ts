@@ -106,7 +106,10 @@ describe("what the AI is asked", () => {
         today,
       ).items;
       expect(item, name).toBeDefined();
-      const given = Object.keys(row).length - 1;
+      // The page is kept beside the fields.
+      const given = Object.keys(row).filter(
+        (k) => k !== "uncertain" && k !== "page",
+      ).length;
       expect(
         Object.keys(item.fields).length,
         `${name} loses a field`,

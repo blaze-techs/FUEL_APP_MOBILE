@@ -1,7 +1,12 @@
 import {
   ALERT_KEY,
+  ALERT_MARKS_KEY,
+  type AlertMarks,
   type AlertPrefs,
+  sortAlerts,
   wantsAlert,
+  withMarks,
+  withoutMark,
 } from "@/react-app/lib/alert-prefs";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { setOpenAlerts } from "@/react-app/lib/open-alerts";
@@ -49,17 +54,26 @@ import {
   TrendingDown,
   Clock,
   FileText,
+  Undo2,
   Users,
   X,
 } from "lucide-react";
+import {
+  capacities,
+  CLOUD_KEYS,
+  type TankCalibration,
+} from "@/react-app/lib/forecourt-features";
+import { useAuth } from "@/react-app/context/AuthContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
-import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
+import {
+  navigateToTab,
+  switchToTab,
+} from "@/react-app/lib/mpesa-integration-service";
 import { isWindowVisible } from "@/react-app/lib/visibility";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
-import { creditBalance, parseRecordDate } from "@/react-app/lib/record-fields";
 
 interface NotificationItem {
   id: string;
@@ -69,6 +83,7 @@ interface NotificationItem {
   title: string;
   message: string;
   tabId?: string;
+  subTab?: string;
   timestamp: number;
 }
 
@@ -88,25 +103,38 @@ export default function NotificationCenter() {
   // what the user actually set.
   const fuelTypeApi = useStationFuelTypes(stationId);
 
+  const { user } = useAuth();
+  const me = user?.id || "me";
+  const { data: allMarks, setData: setMarks } = useCloudKV<
+    Record<string, AlertMarks>
+  >(ALERT_MARKS_KEY, stationId, {});
+  const marks = allMarks?.[me];
   const { data: alertPrefs } = useCloudKV<AlertPrefs>(ALERT_KEY, stationId, {});
   const off = (alertPrefs?.off || []).join();
   useEffect(() => setOpenAlerts(notifications), [notifications]);
+  const loadedFor = useRef("");
 
   useEffect(() => {
+    let on = true;
     async function loadNotifications() {
-      setLoading(true);
+      // The list stays while it is read again.
+      if (loadedFor.current !== (stationId || "")) {
+        setNotifications([]);
+        setLoading(true);
+      }
       try {
         const items: NotificationItem[] = [];
         const now = Date.now();
-        const ownerId = cloudStorageService.currentUserIdSync();
-        if (!ownerId) {
-          setLoading(false);
-          return;
-        }
+        if (!cloudStorageService.currentUserIdSync()) return;
 
         // 1. Low tank levels (from FuelContext tank values + canonical fuels)
         const tankValues = state.fuelTankValuesByType || {};
         const fuelTypes = fuelTypeApi.fuelTypes;
+        const sizes = capacities(
+          (await cloudStorageService
+            .get<TankCalibration[]>(CLOUD_KEYS.tankCalibration, stationId)
+            .catch(() => null)) || [],
+        );
         for (const ft of fuelTypes) {
           if (!ft.active) continue;
           const canonical =
@@ -117,16 +145,18 @@ export default function NotificationCenter() {
             tank.closing !== undefined &&
             tank.opening !== undefined
           ) {
-            const capacity = tank.opening || 10000;
-            const current = tank.closing || 0;
+            // Without the size of the tank nobody can say that it is low.
+            const capacity = sizes[canonical] || 0;
+            const current = Number(tank.closing) || 0;
+            if (!capacity) continue;
             const pct = capacity > 0 ? (current / capacity) * 100 : 0;
             if (pct < 25) {
               items.push({
                 id: `tank-${canonical}`,
                 type: pct < 10 ? "danger" : "warning",
                 category: "tank",
-                title: `Low Tank: ${ft.localName || canonical}`,
-                message: `${current.toLocaleString()}L remaining (${pct.toFixed(0)}% full)`,
+                title: `${ft.localName || canonical} is low`,
+                message: `${current.toLocaleString()} L left, ${pct.toFixed(0)}% of the tank`,
                 tabId: "sales",
                 timestamp: now,
               });
@@ -172,9 +202,10 @@ export default function NotificationCenter() {
                   id: `credit-${acc.id}`,
                   type: "danger",
                   category: "credit",
-                  title: `Overdue Credit: ${acc.customerName || acc.name}`,
-                  message: `${age.overdue.toLocaleString()} is overdue, the oldest part for ${age.oldestDays} days`,
+                  title: `Late payment: ${acc.customerName || acc.name || "no name"}`,
+                  message: `${formatNumber(age.overdue, 2)} is overdue, the oldest part for ${age.oldestDays} days`,
                   tabId: "credit",
+                  subTab: "aging",
                   timestamp: now - age.oldestDays * 86400000,
                 });
             }
@@ -199,6 +230,7 @@ export default function NotificationCenter() {
                 title: `Remind ${r.customerName}`,
                 message: "A planned payment reminder is ready to send",
                 tabId: "credit",
+                subTab: "reminders",
                 timestamp: dueAt(r) ?? now,
               });
         } catch {
@@ -213,7 +245,8 @@ export default function NotificationCenter() {
             .from("products")
             .select("id, name, stock_quantity, reorder_level, is_active")
             .eq("is_active", true)
-            .limit(50);
+            .eq("station_id", stationId || "")
+            .limit(2000);
           if (Array.isArray(products)) {
             for (const p of products) {
               const stock = Number(p.stock_quantity) || 0;
@@ -223,8 +256,8 @@ export default function NotificationCenter() {
                   id: `stock-${p.id}`,
                   type: stock === 0 ? "danger" : "warning",
                   category: "stock",
-                  title: `Low Stock: ${p.name}`,
-                  message: `${stock} units left (reorder at ${reorder})`,
+                  title: `${p.name} is ${stock <= 0 ? "out of stock" : "low"}`,
+                  message: `${stock} left, order at ${reorder}`,
                   tabId: "inventory",
                   timestamp: now,
                 });
@@ -259,9 +292,10 @@ export default function NotificationCenter() {
                     id: `shift-${shift.id}`,
                     type: "info",
                     category: "shift",
-                    title: `Overdue Shift: ${shift.employeeName || "Unknown"}`,
-                    message: `Was scheduled to start ${new Date(shiftDate).toLocaleDateString()}`,
+                    title: `Shift not started: ${shift.employeeName || "no name"}`,
+                    message: `It was planned for ${shift.date}`,
                     tabId: "team",
+                    subTab: "shifts",
                     timestamp: shiftDate,
                   });
                 }
@@ -292,8 +326,9 @@ export default function NotificationCenter() {
                   type: "danger",
                   category: "compliance",
                   title: `Expired: ${doc.name || "Compliance document"}`,
-                  message: `${doc.permitType || "Permit"} expired ${-daysLeft} day(s) ago${doc.autoRenew ? " — auto-renewal request generated" : ""}`,
+                  message: `It ended on ${doc.expiryDate}, ${-daysLeft} ${daysLeft === -1 ? "day" : "days"} ago. Add the new one in My Documents.`,
                   tabId: "regional",
+                  subTab: "documents",
                   timestamp: exp,
                 });
               } else if (daysLeft <= reminderDays) {
@@ -302,8 +337,11 @@ export default function NotificationCenter() {
                   type: "warning",
                   category: "compliance",
                   title: `Expiring: ${doc.name || "Compliance document"}`,
-                  message: `${doc.permitType || "Permit"} expires in ${daysLeft} day(s) (${doc.expiryDate})`,
+                  message: daysLeft
+                    ? `In ${daysLeft} ${daysLeft === 1 ? "day" : "days"}, on ${doc.expiryDate}`
+                    : "Today is its last day",
                   tabId: "regional",
+                  subTab: "documents",
                   timestamp: exp,
                 });
               }
@@ -346,6 +384,7 @@ export default function NotificationCenter() {
                   ? `In ${d.days} days (${d.at})`
                   : "Today",
               tabId: "regional",
+              subTab: "deadlines",
               timestamp: new Date(`${d.at}T12:00:00`).getTime(),
             });
           }
@@ -366,19 +405,32 @@ export default function NotificationCenter() {
           // the others are still shown
         }
 
-        // Sort by timestamp descending
-        items.sort((a, b) => b.timestamp - a.timestamp);
+        if (!on) return;
+        // What is late first, and the newest first within that.
+        const weight = { danger: 0, warning: 1, info: 2 };
+        items.sort(
+          (a, b) =>
+            weight[a.type] - weight[b.type] || b.timestamp - a.timestamp,
+        );
+        loadedFor.current = stationId || "";
         setNotifications(
           items.filter((n) => wantsAlert({ off: off.split(",") }, n.category)),
         );
       } catch {
         // silently fail — notifications are non-critical
       } finally {
-        setLoading(false);
+        if (on) setLoading(false);
       }
     }
 
     loadNotifications();
+    // A saved change can settle an alert: look again soon after it.
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      clearTimeout(soon);
+      soon = setTimeout(loadNotifications, 1500);
+    };
+    window.addEventListener("fuelpro:activity", changed);
     // Refresh every 60 seconds — skip the work (and its Supabase reads)
     // while the tab is hidden/backgrounded; the visibilitychange sync in
     // cloud-storage-service + StationContext refreshes on return.
@@ -386,7 +438,12 @@ export default function NotificationCenter() {
       if (!isWindowVisible()) return;
       loadNotifications();
     }, 60000);
-    return () => clearInterval(interval);
+    return () => {
+      on = false;
+      clearTimeout(soon);
+      window.removeEventListener("fuelpro:activity", changed);
+      clearInterval(interval);
+    };
   }, [
     state.fuelTankValuesByType,
     state.invoices,
@@ -397,27 +454,39 @@ export default function NotificationCenter() {
     country,
   ]);
 
-  // Close on outside click
+  // Close on a click outside and with Escape.
   useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    }
-    if (open) {
-      document.addEventListener("mousedown", handleClick);
-      return () => document.removeEventListener("mousedown", handleClick);
-    }
+    if (!open) return;
+    const click = (e: MouseEvent) => {
+      if (!dropdownRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", click);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", click);
+      document.removeEventListener("keydown", key);
+    };
   }, [open]);
 
-  const unreadCount = notifications.length;
-  const dangerCount = useMemo(
-    () => notifications.filter((n) => n.type === "danger").length,
-    [notifications],
+  const [showHidden, setShowHidden] = useState(false);
+  const { shown, hidden, unread } = useMemo(
+    () => sortAlerts(notifications, marks),
+    [notifications, marks],
   );
+  const dangerCount = unread.filter((n) => n.type === "danger").length;
+  const mark = (kind: "read" | "hidden", list: NotificationItem[]) =>
+    setMarks((all) => ({
+      ...(all || {}),
+      [me]: withMarks(all?.[me], kind, list),
+    }));
+  const open1 = (n: NotificationItem) => {
+    mark("read", [n]);
+    if (n.tabId)
+      if (n.subTab) navigateToTab(n.tabId, { subTab: n.subTab });
+      else switchToTab(n.tabId);
+    setOpen(false);
+  };
 
   const typeIcon = (category: NotificationItem["category"]) => {
     switch (category) {
@@ -438,106 +507,146 @@ export default function NotificationCenter() {
     }
   };
 
-  const handleDismiss = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  const row = (n: NotificationItem, away: boolean) => {
+    const seen = !unread.includes(n);
+    return (
+      <li
+        key={n.id}
+        className="flex items-start border-b border-gray-100 last:border-0 dark:border-white/10"
+      >
+        <button
+          type="button"
+          onClick={() => open1(n)}
+          className="flex min-w-0 flex-1 items-start gap-3 py-3 pl-4 text-left hover:bg-gray-50 dark:hover:bg-white/5"
+        >
+          <span className="mt-0.5 shrink-0">{typeIcon(n.category)}</span>
+          <span className="min-w-0 flex-1">
+            <span
+              className={`block break-words text-sm text-gray-900 dark:text-white ${seen ? "" : "font-semibold"}`}
+            >
+              {n.title}
+              {!seen && <span className="sr-only"> (new)</span>}
+            </span>
+            <span className="mt-0.5 block text-xs text-gray-600 dark:text-gray-300">
+              {n.message}
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            away
+              ? setMarks((all) => ({
+                  ...(all || {}),
+                  [me]: withoutMark(all?.[me], n.id),
+                }))
+              : mark("hidden", [n])
+          }
+          className="flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/10"
+          aria-label={`${away ? "Show again" : "Hide"}: ${n.title}`}
+          title={away ? "Show again" : "Hide until it changes"}
+        >
+          {away ? <Undo2 size={15} /> : <X size={15} />}
+        </button>
+      </li>
+    );
   };
+  const list = showHidden ? hidden : shown;
+  const footer =
+    "min-h-10 rounded px-2 text-xs font-medium text-gray-700 hover:underline dark:text-gray-200";
 
   return (
     <div className="relative" ref={dropdownRef}>
       <button
-        onClick={() => setOpen((p) => !p)}
-        className="relative h-9 w-9 flex items-center justify-center rounded-lg bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 transition-colors"
-        aria-label={`Notifications (${unreadCount} unread)`}
+        type="button"
+        onClick={() => {
+          setShowHidden(false);
+          setOpen((p) => !p);
+        }}
+        className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-gray-100 transition-colors hover:bg-gray-200 dark:bg-white/5 dark:hover:bg-white/10 md:h-9 md:w-9"
+        aria-label={`Notifications (${unread.length} new)`}
+        aria-expanded={open}
         title="Notifications"
       >
-        <Bell size={16} className="text-gray-600 dark:text-gray-300" />
-        {unreadCount > 0 && (
+        <Bell size={17} className="text-gray-600 dark:text-gray-300" />
+        {unread.length > 0 && (
           <span
-            className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center ${
-              dangerCount > 0 ? "bg-red-500" : "bg-amber-500"
+            className={`absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+              dangerCount > 0
+                ? "bg-red-600 text-white"
+                : "bg-amber-400 text-gray-900"
             }`}
           >
-            {unreadCount > 99 ? "99+" : unreadCount}
+            {unread.length > 99 ? "99+" : unread.length}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 z-50 max-h-[480px] overflow-hidden flex flex-col">
-          {/* Header */}
-          <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
-            <h3 className="font-semibold text-sm text-gray-900 dark:text-white">
-              Notifications
+        <div
+          role="dialog"
+          aria-label="Notifications"
+          className="fixed inset-x-2 top-16 z-[70] flex max-h-[75dvh] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl dark:border-white/10 dark:bg-gray-800 md:absolute md:inset-x-auto md:right-0 md:top-full md:mt-2 md:max-h-[480px] md:w-96"
+        >
+          <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-white/10">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+              {showHidden ? "Hidden notifications" : "Notifications"}
             </h3>
-            <span className="text-xs text-gray-500 dark:text-gray-400">
-              {unreadCount > 0 ? `${unreadCount} active` : "All clear"}
+            <span className="text-xs text-gray-600 dark:text-gray-300">
+              {showHidden
+                ? `${hidden.length} hidden`
+                : unread.length
+                  ? `${unread.length} new, ${shown.length} open`
+                  : shown.length
+                    ? `${shown.length} open`
+                    : ""}
             </span>
           </div>
-
-          {/* List */}
-          <div className="overflow-y-auto flex-1">
-            {loading ? (
-              <div className="p-8 text-center text-sm text-gray-400 dark:text-gray-500">
-                Loading notifications...
-              </div>
-            ) : notifications.length === 0 ? (
-              <div className="p-8 text-center">
-                <Bell
-                  size={32}
-                  className="mx-auto mb-2 text-gray-300 dark:text-gray-600"
-                />
-                <p className="text-sm text-gray-500 dark:text-gray-400">
-                  No active notifications
-                </p>
-                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                  You're all caught up!
-                </p>
-              </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {loading && !notifications.length ? (
+              <p className="p-8 text-center text-sm text-gray-600 dark:text-gray-300">
+                Looking…
+              </p>
+            ) : list.length === 0 ? (
+              <p className="p-8 text-center text-sm text-gray-600 dark:text-gray-300">
+                {showHidden
+                  ? "Nothing is hidden."
+                  : "Nothing needs your attention."}
+              </p>
             ) : (
-              notifications.map((n) => (
-                <button
-                  key={n.id}
-                  onClick={() => {
-                    if (n.tabId) switchToTab(n.tabId);
-                    setOpen(false);
-                  }}
-                  className="w-full px-4 py-3 flex items-start gap-3 hover:bg-gray-50 dark:hover:bg-white/5 border-b border-gray-100 dark:border-gray-700/50 text-left transition-colors group"
-                >
-                  <div className="flex-shrink-0 mt-0.5">
-                    {typeIcon(n.category)}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
-                      {n.title}
-                    </p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                      {n.message}
-                    </p>
-                  </div>
-                  <button
-                    onClick={(e) => handleDismiss(n.id, e)}
-                    className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded hover:bg-gray-200 dark:hover:bg-white/10"
-                    aria-label="Dismiss"
-                  >
-                    <X size={14} className="text-gray-400" />
-                  </button>
-                </button>
-              ))
+              <ul>{list.map((n) => row(n, showHidden))}</ul>
             )}
           </div>
-
-          {/* Footer */}
-          {notifications.length > 0 && (
-            <div className="px-4 py-2 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
+          <div className="flex flex-wrap items-center gap-x-2 border-t border-gray-200 px-2 py-1 dark:border-white/10">
+            {!showHidden && unread.length > 0 && (
               <button
-                onClick={() => setNotifications([])}
-                className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                type="button"
+                className={footer}
+                onClick={() => mark("read", shown)}
               >
                 Mark all as read
               </button>
-            </div>
-          )}
+            )}
+            {(hidden.length > 0 || showHidden) && (
+              <button
+                type="button"
+                className={footer}
+                onClick={() => setShowHidden((v) => !v)}
+              >
+                {showHidden ? "Back" : `Hidden (${hidden.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`${footer} ml-auto`}
+              onClick={() => {
+                navigateToTab("settings", { subTab: "alerts" });
+                setOpen(false);
+              }}
+            >
+              Choose alerts
+            </button>
+          </div>
         </div>
       )}
     </div>

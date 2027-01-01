@@ -242,12 +242,19 @@ function findLabelledDate(
 const DOC_TYPE_PATTERNS: { pattern: RegExp; label: string }[] = [
   {
     pattern:
+      /certificate\s+of\s+fire\s+compliance|fire\s+(?:safety\s+)?(?:compliance|clearance)\s+certificate/i,
+    label: "Fire Safety Compliance Certificate",
+  },
+  {
+    pattern:
       /certificate\s+of\s+compliance[\s\S]{0,200}(fire|safety)|(fire[\s\S]{0,120})certificate\s+of\s+compliance/i,
     label: "Fire Safety Compliance Certificate",
   },
   { pattern: /single\s+business\s+permit/i, label: "Single Business Permit" },
   {
-    pattern: /tax\s+compliance\s+certificate/i,
+    // On paper the words stand on two lines, with others between them.
+    pattern:
+      /tax\s+compliance\s+certificate|tax\s+compliance\b[\s\S]{0,160}\bcertificate/i,
     label: "Tax Compliance Certificate",
   },
   {
@@ -261,6 +268,22 @@ const DOC_TYPE_PATTERNS: { pattern: RegExp; label: string }[] = [
   {
     pattern: /emergency\s+response\s+(?:plan|preparedness|preparation)/i,
     label: "Emergency Response Plan",
+  },
+  {
+    pattern: /petroleum\s+(?:business|retail)\s+licen[cs]e/i,
+    label: "Petroleum Business Licence",
+  },
+  {
+    pattern: /annual\s+environmental\s+audit/i,
+    label: "NEMA Annual Environmental Audit",
+  },
+  {
+    pattern: /\bPIN\s+certificate\b/i,
+    label: "KRA PIN Certificate",
+  },
+  {
+    pattern: /records\s+relating\s+to\s+the\s+below\s+company/i,
+    label: "CR12 — Registrar of Companies",
   },
   { pattern: /\bCR\s*12\b/i, label: "CR12 — Registrar of Companies" },
   {
@@ -299,6 +322,29 @@ const PLATE_RE = /\bK[A-Z]{2}\s?0?\d{3}\s?[A-Z]\b/;
 /** Generic phrase matches that are actually field labels, not doc types. */
 const FIELD_LABEL_TYPE_RE =
   /^(?:date|valid|expiry|expires|issued?\s+on|issue\s+date|name|address|telephone|email|certificate\s+no|permit\s+no|licen[cs]e\s+no)\b/i;
+
+/** Which known paper a name stands for, so that a renewal finds the old one. */
+export function docKind(...names: Array<string | undefined>): string {
+  for (const n of names) {
+    const t = (n || "").trim();
+    if (!t) continue;
+    if (/\bEPRA\b.*licen[cs]e/i.test(t)) return "Petroleum Business Licence";
+    const known = DOC_TYPE_PATTERNS.find(
+      (d) => d.label.toLowerCase() === t.toLowerCase() || d.pattern.test(t),
+    );
+    if (known) return known.label;
+  }
+  return (names.find((n) => n?.trim()) || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** Papers that stay valid. */
+export const neverExpires = (type?: string): boolean =>
+  /identity|logbook|cr\s*12|incorporation|emergency\s+response|pin certificate|environmental audit/i.test(
+    type || "",
+  );
 
 /** True when the label came from the recognized document-type catalogue. */
 export function isCatalogueDocType(label?: string): boolean {
@@ -433,6 +479,11 @@ function guessIssuer(text: string): string | undefined {
 /** Licence / permit / certificate / receipt reference number. */
 function guessReference(text: string): string | undefined {
   const strip = (v: string) => v.replace(/[-/,.\s]+$/, "").trim();
+  // 0. The number of a company, on papers of the registry.
+  if (/registrar\s+of\s+companies|companies\s+act/i.test(text)) {
+    const c = text.match(/\b(?:C\.?|CPR|PVT)[-/][\w/-]{5,20}/);
+    if (c) return strip(c[0]);
+  }
   // 1. KRA PIN (P051431777E) — the definitive reference on tax documents.
   const kra = text.match(/\bP\d{9}[A-Z]\b/);
   if (kra) return kra[0];
@@ -497,6 +548,27 @@ export function extractComplianceFieldsFromText(
     /(?:expir(?:y|ation|es)|valid\s+(?:until|till|through|up\s+to|to|for)|renewal\s+(?:due|date)|date\s+of\s+expiry)(?:\s+date)?/i,
   );
 
+  // "held by the Companies Registry as at 30 September 2026"
+  const asAt = text.match(/registry\s+as\s+at\s+([^\n]{6,24})/i);
+  if (asAt) out.issueDate = parseDateToken(asAt[1]) ?? out.issueDate;
+  // "this 17th day of August Two Thousand and Twelve"
+  const spelled = text.match(
+    /(\d{1,2})\s*(?:st|nd|rd|th)?\s+day\s+of\s+([A-Za-z]{3,9})\s+two\s+thousand\s+(?:and\s+)?([a-z]+)(?:[\s-]+([a-z]+))?/i,
+  );
+  if (!out.issueDate && spelled) {
+    const ONES =
+      "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(
+        " ",
+      );
+    const a = spelled[3].toLowerCase();
+    const y = /^twenty$|^thirty$/.test(a)
+      ? (a === "twenty" ? 20 : 30) +
+        Math.max(0, ONES.indexOf((spelled[4] || "").toLowerCase()))
+      : ONES.indexOf(a);
+    if (y > 0)
+      out.issueDate = parseDateToken(`${spelled[1]} ${spelled[2]} ${2000 + y}`);
+  }
+
   // Fallbacks: unlabelled dates — earliest plausible = issue, latest = expiry.
   const dates = allDates(text).sort();
   // Never mirror a labelled expiry date into the issue date.
@@ -504,12 +576,7 @@ export function extractComplianceFieldsFromText(
     out.issueDate = dates[0];
   // Some document types genuinely never expire (identity cards, logbooks,
   // CR12, incorporation, response plans) — don't invent an expiry for them.
-  const neverExpires =
-    !!out.permitType &&
-    /identity|logbook|cr\s*12|incorporation|emergency\s+response/i.test(
-      out.permitType,
-    );
-  if (!out.expiryDate && !neverExpires) {
+  if (!out.expiryDate && !neverExpires(out.permitType)) {
     // Any later date than the issue date is a candidate expiry.
     const later = out.issueDate
       ? dates.filter((d) => d > out.issueDate!)

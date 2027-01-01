@@ -1,3 +1,4 @@
+import { placeLogo, stationLogo } from "@/react-app/lib/document-logo";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
@@ -132,6 +133,7 @@ export async function downloadCanonicalPdf(
 ) {
   const data = await fetchCanonicalReport(stationId, start, end);
   const doc = new jsPDF({ orientation: "landscape" });
+  await placeLogo(doc, stationLogo(), 243, 7, 40, 18, "right");
   doc.setFontSize(16);
   doc.text(`${stationName || "FuelPro"} — Canonical Sales Report`, 14, 16);
   doc.setFontSize(9);

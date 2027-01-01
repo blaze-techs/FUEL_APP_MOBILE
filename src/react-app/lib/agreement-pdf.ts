@@ -1,4 +1,5 @@
 /** An agreement as a paper to send, print and sign. */
+import { placeLogo, stationLogo } from "@/react-app/lib/document-logo";
 import {
   AGREEMENT_KINDS,
   type Agreement,
@@ -29,6 +30,8 @@ export async function agreementPdf(
   const w = pdf.internal.pageSize.getWidth();
   const bottom = pdf.internal.pageSize.getHeight() - 20;
   let y = 24;
+  const logo = await placeLogo(pdf, stationLogo(), 22, 14, 45, 22);
+  if (logo) y = 14 + logo + 12;
   const room = (need: number) => {
     if (y + need <= bottom) return;
     pdf.addPage();

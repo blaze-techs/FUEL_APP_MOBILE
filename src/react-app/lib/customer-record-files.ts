@@ -6,12 +6,14 @@ import type {
 } from "./customer-records";
 import { localDateISO } from "./dates";
 import { saveFile } from "./file-save";
+import { logoHtml, placeLogo } from "./document-logo";
 import { printHtml } from "./unified-print";
 
 export interface RecordParty {
   stationName: string;
   customerName: string;
   currencySymbol: string;
+  logo?: string;
   /** When these figures were taken. */
   asAt: string;
 }
@@ -91,6 +93,7 @@ export function recordToHtml(
   const align = (c: RecordColumn) => (c.kind === "text" ? "left" : "right");
   const symbol = party.currencySymbol;
   return `<div style="font:12px/1.45 Arial,Helvetica,sans-serif;color:#000">
+<div style="float:right">${logoHtml(party.logo || "")}</div>
 <h1 style="font-size:20px;margin:0">${escapeHtml(party.stationName)}</h1>
 <h2 style="font-size:16px;margin:4px 0 0">${escapeHtml(record.title)}</h2>
 <p style="margin:4px 0 12px">Customer: <strong>${escapeHtml(party.customerName)}</strong><br>${escapeHtml(asAtText(party))}</p>
@@ -133,6 +136,7 @@ export async function recordToPdf(
   const symbol = latin(party.currencySymbol);
   const doc = new jsPDF();
   const width = doc.internal.pageSize.getWidth();
+  await placeLogo(doc, party.logo, width - 54, 10, 40, 26, "right");
   doc.setFont("helvetica", "bold").setFontSize(16);
   doc.text(latin(party.stationName) || "Station", 14, 18);
   doc.setFontSize(12).text(record.title, 14, 26);

@@ -9,12 +9,15 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { intlPhone } from "@/react-app/lib/intl-phone";
 import {
   buildCustomerPortalDoc,
   buildPaymentMethods,
   invoiceBelongsTo,
   PORTAL_INVOICE_LIMIT,
   PORTAL_TX_LIMIT,
+  portalText,
+  type InvoiceInput,
 } from "@/react-app/lib/customer-portal-service";
 
 const account = {
@@ -329,5 +332,95 @@ describe("statement summary", () => {
     expect(doc.transactions).toHaveLength(PORTAL_TX_LIMIT);
     expect(doc.statement?.count).toBe(PORTAL_TX_LIMIT);
     expect(doc.statement?.purchases).toBe(PORTAL_TX_LIMIT * 100);
+  });
+});
+
+describe("what the customer still has to pay", () => {
+  const doc = buildCustomerPortalDoc({
+    token: "abcdefghijkl",
+    account: {
+      id: "a1",
+      customerName: "Lokiru Transport",
+      balance: 900,
+      creditLimit: 5000,
+      paymentTerms: 30,
+    },
+    transactions: [
+      {
+        id: "1",
+        accountId: "a1",
+        type: "purchase",
+        amount: 1000,
+        date: "2026-10-01",
+      },
+      {
+        id: "2",
+        accountId: "a1",
+        type: "payment",
+        amount: 300,
+        date: "2026-12-20",
+      },
+      {
+        id: "3",
+        accountId: "a1",
+        type: "purchase",
+        amount: 200,
+        date: "2026-12-28",
+      },
+    ],
+    invoices: [
+      {
+        number: "INV-1",
+        customerName: "Lokiru Transport",
+        date: "2026-10-01",
+        totalAmount: 1000,
+        status: "unpaid",
+        payments: [{ id: "p", amount: 300, date: "2026-12-20" }],
+      } as InvoiceInput,
+    ],
+    station: { name: "Sample", country: "KE", logo: "https://cdn.test/l.png" },
+    currencySymbol: "KSh",
+    expiresAt: "2027-02-01T00:00:00.000Z",
+    now: Date.parse("2027-01-01T12:00:00"),
+  });
+  it("says what is late, by the agreed days to pay", () => {
+    expect(doc).toMatchObject({ overdue: 700, terms: 30, balance: 900 });
+    expect(doc.oldestDays).toBe(92);
+  });
+  it("shows what is left of a part-paid invoice", () => {
+    expect(doc.invoices[0]).toMatchObject({
+      left: 700,
+      state: "Overdue",
+      status: "unpaid",
+      due: "2026-10-31",
+    });
+  });
+  it("is the same page while nothing in the books changes", () => {
+    expect(portalText({ ...doc, asAt: "later" })).toBe(portalText(doc));
+    expect(portalText({ ...doc, balance: 1 })).not.toBe(portalText(doc));
+  });
+  it("names the bank account from Settings, and no half of one", () => {
+    const bank = {
+      bankName: "Sample Bank",
+      branchName: "Lodwar",
+      accountHolder: "Sample Ltd",
+      accountNumber: "001122",
+    };
+    expect(buildPaymentMethods({ bank })).toEqual([
+      {
+        kind: "bank",
+        label: "Sample Bank, Lodwar",
+        number: "001122",
+        accountRef: "Sample Ltd",
+      },
+    ]);
+    expect(
+      buildPaymentMethods({ bank: { ...bank, accountNumber: " " } }),
+    ).toEqual([]);
+  });
+  it("writes Kenyan numbers with the country code for WhatsApp", () => {
+    expect(intlPhone("0700 111 222")).toBe("254700111222");
+    expect(intlPhone("+254 700 111 222")).toBe("254700111222");
+    expect(intlPhone("0700111222", "UG")).toBe("0700111222");
   });
 });

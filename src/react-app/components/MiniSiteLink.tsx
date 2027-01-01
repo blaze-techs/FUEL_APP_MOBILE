@@ -69,8 +69,8 @@ export default function MiniSiteLink({
   }, [stationId]);
 
   const published = Boolean(config?.published && config?.slug);
-  const url = published && config ? miniSiteUrl(config.slug) : "";
-  const path = published && config ? miniSitePath(config.slug) : "";
+  const url = published && config ? miniSiteUrl(config.liveSlug) : "";
+  const path = published && config ? miniSitePath(config.liveSlug) : "";
 
   const copy = useCallback(async () => {
     if (!url) return;

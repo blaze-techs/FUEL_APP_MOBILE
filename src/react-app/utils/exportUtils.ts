@@ -10,68 +10,11 @@ import {
   normalizeFuelType,
   type CanonicalFuelType,
 } from "@/react-app/config/pricing";
+import { placeLogo } from "@/react-app/lib/document-logo";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 
-/**
- * Load a logo image (data URL or external URL) as a base64 data URL so it can
- * be embedded into a jsPDF document via `doc.addImage`. External URLs are
- * fetched and drawn to an off-screen canvas to bypass CORS/tainting issues.
- * Returns null if the image cannot be loaded (the caller simply omits it).
- */
-export async function loadLogoAsDataURL(
-  logoSrc: string | undefined | null,
-): Promise<string | null> {
-  if (!logoSrc || typeof logoSrc !== "string" || logoSrc.trim() === "") {
-    return null;
-  }
-  // Already a data URL — use directly.
-  if (logoSrc.startsWith("data:")) {
-    return logoSrc;
-  }
-  try {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    const loaded = await new Promise<HTMLImageElement | null>((resolve) => {
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = logoSrc;
-    });
-    if (!loaded) return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = loaded.naturalWidth || loaded.width;
-    canvas.height = loaded.naturalHeight || loaded.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(loaded, 0, 0);
-    try {
-      return canvas.toDataURL("image/png");
-    } catch {
-      // Canvas tainted by cross-origin image — fall back to fetching as blob.
-      try {
-        const resp = await fetch(logoSrc, { mode: "cors" });
-        const blob = await resp.blob();
-        return await new Promise<string | null>((resolve) => {
-          const reader = new FileReader();
-          reader.onloadend = () =>
-            resolve(typeof reader.result === "string" ? reader.result : null);
-          reader.onerror = () => resolve(null);
-          reader.readAsDataURL(blob);
-        });
-      } catch {
-        return null;
-      }
-    }
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Add the company logo to a jsPDF document at the given position. Returns the
- * new Y coordinate after the logo (so subsequent text doesn't overlap).
- * If the logo cannot be loaded, returns the original Y (no logo drawn).
- */
-export async function addLogoToPDF(
+/** Centres the logo in the space and says where the text after it starts. */
+async function addLogoToPDF(
   doc: jsPDF,
   logoSrc: string | undefined | null,
   x: number,
@@ -79,14 +22,8 @@ export async function addLogoToPDF(
   w: number,
   h: number,
 ): Promise<number> {
-  const dataUrl = await loadLogoAsDataURL(logoSrc);
-  if (!dataUrl) return y;
-  try {
-    doc.addImage(dataUrl, "PNG", x, y, w, h);
-    return y + h + 5;
-  } catch {
-    return y;
-  }
+  const took = await placeLogo(doc, logoSrc || undefined, x, y, w, h, "center");
+  return took ? y + took + 7 : y + 10;
 }
 
 /**
@@ -340,7 +277,7 @@ export async function exportDeliveryPDF(state: any) {
 
   let y = 20;
   if (state.companyData?.logo) {
-    y = await addLogoToPDF(doc, state.companyData.logo, 80, 10, 50, 20);
+    y = await addLogoToPDF(doc, state.companyData.logo, 75, 10, 60, 22);
   }
 
   // Company name in gold with bold styling
@@ -554,7 +491,7 @@ export async function exportDebtPDF(state: any) {
 
   let y = 20;
   if (state.companyData?.logo) {
-    y = await addLogoToPDF(doc, state.companyData.logo, 80, 10, 50, 20);
+    y = await addLogoToPDF(doc, state.companyData.logo, 75, 10, 60, 22);
   }
 
   doc.setFontSize(16);
@@ -672,7 +609,7 @@ export async function exportSalesPDF(state: any) {
 
   let y = 20;
   if (state.companyData?.logo) {
-    y = await addLogoToPDF(doc, state.companyData.logo, 80, 10, 50, 20);
+    y = await addLogoToPDF(doc, state.companyData.logo, 75, 10, 60, 22);
   }
 
   doc.setFontSize(16);
@@ -1067,181 +1004,6 @@ export async function exportSalesTXT(state: any) {
 }
 
 // Enhanced Invoice Export Functions - Matching CAR HIRE INVOICE Format Exactly
-export async function exportInvoicePDF(invoiceData: any) {
-  const doc = new jsPDF();
-
-  let y = 20;
-
-  // WORLDWIDE: derive the currency symbol (€/$/KSh/…) from the company/station
-  // currency instead of the previously hardcoded "Ksh".
-  const currencySymbol = getCurrencySymbol(
-    invoiceData.companyData?.currency || invoiceData.currency,
-  );
-
-  // Company logo at the top-left (max 50x30). Logos are stored as Supabase
-  // Storage public URLs — loadLogoAsDataURL fetches + converts to base64 so
-  // jsPDF can embed them. Data URLs are used directly.
-  if (invoiceData.companyData?.logo) {
-    const logoY = await addLogoToPDF(
-      doc,
-      invoiceData.companyData.logo,
-      15,
-      10,
-      50,
-      30,
-    );
-    if (logoY > 10) y = logoY;
-  }
-
-  // INVOICE title (after logo, before company info)
-  doc.setFontSize(24);
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor("#000000");
-  doc.text("INVOICE", 15, y);
-  y += 15;
-
-  // Company name (only if provided by user - NO DEFAULTS)
-  if (invoiceData.companyData?.name) {
-    doc.setFontSize(16);
-    doc.setFont("helvetica", "bold");
-    doc.text(invoiceData.companyData.name, 15, y);
-    y += 10;
-  }
-
-  // P.O. Box and Contacts on the same line (only if provided)
-  doc.setFontSize(11);
-  doc.setFont("helvetica", "normal");
-  let contactLine = "";
-  if (invoiceData.companyData?.poBox) {
-    contactLine += `P.O. Box: ${invoiceData.companyData.poBox}`;
-  }
-  if (invoiceData.companyData?.contacts) {
-    if (contactLine) contactLine += " ";
-    contactLine += invoiceData.companyData.contacts;
-  }
-  if (contactLine) {
-    doc.text(contactLine, 15, y);
-    y += 8;
-  }
-
-  // Email (only if provided)
-  if (invoiceData.companyData?.email) {
-    doc.text(invoiceData.companyData.email, 15, y);
-    y += 8;
-  }
-
-  y += 10;
-
-  // Bill To section
-  doc.setFont("helvetica", "bold");
-  doc.text("Bill To:", 15, y);
-  y += 8;
-
-  doc.setFont("helvetica", "normal");
-  if (invoiceData.customerName) {
-    doc.text(invoiceData.customerName, 15, y);
-    y += 6;
-  }
-
-  // Invoice details on the right
-  const rightX = 120;
-  let rightY = y - 20;
-  doc.setFont("helvetica", "bold");
-  doc.text("Invoice #:", rightX, rightY);
-  doc.setFont("helvetica", "normal");
-  doc.text(invoiceData.invoiceNumber || "", rightX + 25, rightY);
-  rightY += 8;
-
-  doc.setFont("helvetica", "bold");
-  doc.text("Date:", rightX, rightY);
-  doc.setFont("helvetica", "normal");
-  doc.text(invoiceData.invoiceDate || "", rightX + 15, rightY);
-
-  y += 15;
-
-  // Items table with customizable quantity header
-  if (invoiceData.invoiceItems && invoiceData.invoiceItems.length > 0) {
-    const quantityHeader = invoiceData.quantityLabel || "Qty";
-    const headers = ["Description", quantityHeader, "Unit Price", "Total"];
-    const data = invoiceData.invoiceItems.map((item: any) => [
-      item.desc || "",
-      item.qty || 0,
-      `${currencySymbol}${formatNumber(item.price, 0)}`,
-      `${currencySymbol}${formatNumber(item.total, 0)}`,
-    ]);
-
-    autoTable(doc, {
-      startY: y,
-      head: [headers],
-      body: data,
-      theme: "plain",
-      headStyles: {
-        fillColor: false,
-        textColor: [0, 0, 0],
-        fontSize: 11,
-        fontStyle: "bold",
-        lineWidth: 0.1,
-        lineColor: [0, 0, 0],
-      },
-      bodyStyles: {
-        fontSize: 10,
-        lineWidth: 0.1,
-        lineColor: [0, 0, 0],
-      },
-      columnStyles: {
-        0: { cellWidth: 80 },
-        1: { cellWidth: 30, halign: "center" },
-        2: { cellWidth: 40, halign: "right" },
-        3: { cellWidth: 40, halign: "right" },
-      },
-    });
-
-    y = (doc as any).lastAutoTable.finalY + 15;
-  }
-
-  // Total Due with leading space (as in sample)
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.text(
-    ` Total Due: ${currencySymbol}${formatNumber(invoiceData.totalDue || 0, 0)}`,
-    120,
-    y,
-  );
-  y += 20;
-
-  // Payment information section
-  doc.setFont("helvetica", "bold");
-  doc.text("Payment Should Be Made Through", 15, y);
-  y += 10;
-
-  doc.setFont("helvetica", "normal");
-  // Bank details each on a new line (only if provided)
-  if (invoiceData.companyData?.bankName) {
-    doc.text(`BANK: ${invoiceData.companyData.bankName}`, 15, y);
-    y += 8;
-  }
-  if (invoiceData.companyData?.branchName) {
-    doc.text(`BRANCH: ${invoiceData.companyData.branchName}`, 15, y);
-    y += 8;
-  }
-  if (invoiceData.companyData?.accountHolder) {
-    doc.text(invoiceData.companyData.accountHolder, 15, y);
-    y += 8;
-  }
-  if (invoiceData.companyData?.accountNumber) {
-    doc.text(`ACCOUNT NO: ${invoiceData.companyData.accountNumber}`, 15, y);
-    y += 8;
-  }
-
-  y += 15;
-
-  // Signature line
-  doc.text("Signature:………………………….", 15, y);
-
-  // Save with descriptive filename
-  const filename = `Invoice_${invoiceData.invoiceNumber}_${invoiceData.customerName?.replace(/\s+/g, "_") || "Customer"}.pdf`;
-  doc.save(filename);
-}
 
 export function exportInvoiceExcel(invoiceData: any) {
   const wb = XLSX.utils.book_new();

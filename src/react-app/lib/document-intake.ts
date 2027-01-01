@@ -11,7 +11,9 @@ import type { About } from "@/react-app/lib/document-filing";
 import { normalizeFuelType } from "@/react-app/config/pricing";
 import {
   extractComplianceFieldsFromText,
+  docKind,
   isCatalogueDocType,
+  neverExpires,
   parseDateToken,
 } from "@/react-app/lib/compliance-doc-parser";
 import {
@@ -31,6 +33,8 @@ export type IntakeKind =
   | "tank"
   | "supplier"
   | "permit"
+  | "agreement"
+  | "business"
   | "employee"
   | "quality";
 
@@ -225,6 +229,39 @@ export const KINDS: Record<IntakeKind, KindInfo> = {
       { key: "expires", label: "Expires", type: "date" },
     ],
   },
+  agreement: {
+    one: "agreement",
+    many: "agreements",
+    place: "Agreements",
+    tab: "agreements",
+    fields: [
+      words("title", "Title", true),
+      words("party", "Other party"),
+      words("reference", "Number"),
+      { key: "starts", label: "First day", type: "date" },
+      { key: "expires", label: "Last day", type: "date" },
+      { key: "amount", label: "Amount", type: "number" },
+    ],
+  },
+  business: {
+    one: "set of business details",
+    many: "sets of business details",
+    place: "Settings, Business",
+    tab: "settings",
+    subTab: "company",
+    fields: [
+      words("name", "Name", true),
+      words("pin", "KRA PIN"),
+      words("registration", "Company number"),
+      words("vat", "VAT number"),
+      words("poBox", "Postal address"),
+      words("street", "Street"),
+      words("town", "Town"),
+      words("county", "County"),
+      words("phone", "Phone"),
+      words("email", "Email"),
+    ],
+  },
   employee: {
     one: "employee",
     many: "employees",
@@ -379,6 +416,10 @@ export function tidyItem(item: IntakeItem, today: string): IntakeItem {
     f.category ||= categoryOf(`${f.description} ${f.vendor}`);
     f.method ||= "Cash";
   }
+  if (item.kind === "business" && f.pin) {
+    f.pin = f.pin.toUpperCase().replace(/\s/g, "");
+    if (!/^[AP]\d{9}[A-Z]$/.test(f.pin)) check.add("pin");
+  }
   if (item.kind === "product") f.mode ||= "received";
   if (item.kind === "customerFuel") f.entry ||= "supplied";
   return { ...item, fields: f, check: [...check], note };
@@ -511,6 +552,34 @@ const AI: Array<[string, IntakeKind, Record<string, string>]> = [
     },
   ],
   [
+    "agreements",
+    "agreement",
+    {
+      title: "title",
+      other_party: "party",
+      reference: "reference",
+      start_date: "starts",
+      end_date: "expires",
+      amount: "amount",
+    },
+  ],
+  [
+    "station_details",
+    "business",
+    {
+      name: "name",
+      tax_pin: "pin",
+      registration_number: "registration",
+      vat_number: "vat",
+      postal_address: "poBox",
+      street: "street",
+      town: "town",
+      county: "county",
+      phone: "phone",
+      email: "email",
+    },
+  ],
+  [
     "employees",
     "employee",
     {
@@ -561,7 +630,11 @@ export function fromAi(raw: unknown, today: string): AiReading {
       const unsure = (Array.isArray(row.uncertain) ? row.uncertain : [])
         .map((u: unknown) => map[String(u)])
         .filter(Boolean);
-      const item = tidyItem(make(kind, fields, unsure), today);
+      const page = Number(row.page);
+      const item = tidyItem(
+        make(kind, fields, unsure, page > 0 ? { page } : undefined),
+        today,
+      );
       // A heading or an empty row has nothing to keep.
       const real = KINDS[kind].fields.some(
         (f) => f.required && f.type !== "date" && item.fields[f.key],
@@ -628,6 +701,45 @@ export function fromCertificates(
       today,
     ),
   );
+}
+
+/** What official papers say about the business itself, all pages together. */
+export function businessIn(pages: string[], today: string): IntakeItem | null {
+  const own = pages.filter((t) =>
+    /tax\s+compliance|PIN\s+certificate|companies\s+(act|registry)|petroleum\s+business\s+licen[cs]e|business\s+permit/i.test(
+      t,
+    ),
+  );
+  if (!own.length) return null;
+  const find = (re: RegExp) => {
+    for (const t of own) {
+      const m = re.exec(t);
+      if (m) return clean(m[1]).replace(/[,.;]+$/, "");
+    }
+    return "";
+  };
+  const f: Record<string, string> = {
+    pin: find(/\b([AP]\d{9}[A-Z])\b/),
+    name:
+      find(/company\s+name\s+([A-Z][^\n]{3,60})/i) ||
+      find(/granted\s+to\s+(.{3,60}?)\s+of\s+P/i) ||
+      find(/taxpayer\s+name\s+([A-Z][^\n]{3,60})/i),
+    registration: find(/\b((?:CPR|PVT)[-/][\w/-]{5,20})/),
+    poBox: "",
+  };
+  for (const t of own) {
+    const m = /P\.?\s*O\.?\s*Box\s*:?\s*(\d+)(?:[^\d]{1,20}(\d{5})\b)?/i.exec(
+      t,
+    );
+    // The box of the business, not the one of the office that wrote the paper.
+    if (!m || !/taxpayer|companies\s+registry|granted/i.test(t)) continue;
+    const at =
+      /postal\s+address[^\d]{0,20}(\d+)[^\d]{1,6}(\d{5})/i.exec(t) ?? m;
+    f.poBox = `P.O. Box ${at[1]}${at[2] ? ` - ${at[2]}` : ""}`;
+    break;
+  }
+  if (!f.name || !f.pin) return null;
+  return tidyItem(make("business", f, ["name", "poBox"]), today);
 }
 
 /* ------------------------------------------------------------------ */
@@ -932,11 +1044,12 @@ export function fromText(text: string, today: string): IntakeItem[] {
   if (out.length) return out;
 
   const permit = extractComplianceFieldsFromText(text);
+  const known = isCatalogueDocType(permit.permitType);
   if (
-    permit.expiryDate &&
     permit.permitType &&
-    (isCatalogueDocType(permit.permitType) ||
-      /licen[cs]e|permit|certificate/i.test(permit.permitType))
+    // A certificate of incorporation never runs out.
+    (permit.expiryDate || neverExpires(permit.permitType)) &&
+    (known || /licen[cs]e|permit|certificate/i.test(permit.permitType))
   )
     return [
       tidyItem(
@@ -947,9 +1060,9 @@ export function fromText(text: string, today: string): IntakeItem[] {
             issuer: permit.issuer || "",
             reference: permit.reference || "",
             issued: permit.issueDate || "",
-            expires: permit.expiryDate,
+            expires: permit.expiryDate || "",
           },
-          ["expires"],
+          permit.expiryDate ? ["expires"] : [],
           { permitType: permit.permitType },
         ),
         today,
@@ -1008,6 +1121,44 @@ export interface SavedData {
   permits: any[];
   employees: any[];
   tests: any[];
+  agreements: any[];
+  /** The business as Settings has it. */
+  company: Record<string, unknown>;
+}
+
+/** Where each of the business details is kept. */
+export const COMPANY_FIELD: Record<string, string> = {
+  name: "name",
+  pin: "kraPin",
+  registration: "registrationNo",
+  vat: "vatRegNo",
+  poBox: "poBox",
+  street: "physicalAddress",
+  town: "town",
+  county: "county",
+  phone: "contacts",
+  email: "email",
+};
+
+/** The saved permit that this one renews: the same paper, for a later time. */
+export function renewedBy(item: IntakeItem, permits: any[]): any | null {
+  const f = item.fields;
+  if (!f.expires) return null;
+  const kind = docKind(f.name, item.extra?.permitType as string);
+  // A station has one fire certificate, but a licence for each tanker.
+  const plate = (s: string) =>
+    /\bK[A-Z]{2}\s?\d{3}\s?[A-Z]\b/.exec(s)?.[0].replace(/\s/g, "") || "";
+  return (
+    permits
+      .filter(
+        (p) =>
+          docKind(p.name, p.permitType) === kind &&
+          plate(String(p.name || "")) === plate(f.name) &&
+          p.expiryDate &&
+          p.expiryDate < f.expires,
+      )
+      .sort((a, b) => b.expiryDate.localeCompare(a.expiryDate))[0] ?? null
+  );
 }
 
 const near = (a: unknown, b: unknown, by = 0.01) =>
@@ -1074,11 +1225,28 @@ export function findSaved(item: IntakeItem, s: SavedData): any | null {
       );
     case "supplier":
       return s.suppliers.find((x) => same(x.name, f.name)) ?? null;
+    case "agreement":
+      return (
+        s.agreements.find(
+          (a) =>
+            (f.reference && same(a.reference, f.reference)) ||
+            (same(a.title, f.title) &&
+              (a.startDate || "") === (f.starts || "")),
+        ) ?? null
+      );
+    case "business":
+      return Object.entries(COMPANY_FIELD).every(
+        ([from, to]) => !f[from] || same(s.company[to], f[from]),
+      )
+        ? s.company
+        : null;
     case "permit":
       return (
         s.permits.find(
           (p) =>
-            same(p.name, f.name) &&
+            (same(p.name, f.name) ||
+              docKind(p.name, p.permitType) ===
+                docKind(f.name, item.extra?.permitType as string)) &&
             (p.expiryDate || "") === (f.expires || "") &&
             (!f.issued || !p.issueDate || p.issueDate === f.issued),
         ) ?? null

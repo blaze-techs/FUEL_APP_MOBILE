@@ -38,7 +38,7 @@ import {
 } from "@/react-app/lib/mpesa-integration-service";
 import { getVATRate, getFuelLabel } from "@/react-app/config/pricing";
 import { formatNumber } from "@/react-app/utils/formatUtils";
-import { loadLogoAsDataURL } from "@/react-app/utils/exportUtils";
+import { documentLogo, fitInside } from "@/react-app/lib/document-logo";
 import { printElement } from "@/react-app/lib/unified-print";
 import ExportDropdown from "@/react-app/components/ExportDropdown";
 import jsPDF from "jspdf";
@@ -766,15 +766,15 @@ export default function ReportsCenter() {
       currentStation?.currency,
     );
 
-    // Pre-load the logo as a base64 data URL (handles Supabase Storage URLs).
-    const logoDataUrl = await loadLogoAsDataURL(state.companyData?.logo);
+    const logo = await documentLogo(state.companyData?.logo);
 
     // Professional Header with KRA Compliance
     const addProfessionalHeader = (y: number) => {
       // Company Logo
-      if (logoDataUrl) {
+      if (logo?.width) {
         try {
-          doc.addImage(logoDataUrl, "PNG", 15, 10, 35, 15);
+          const { w, h } = fitInside(logo.width, logo.height, 36, 22);
+          doc.addImage(logo.url, "PNG", 15, 9, w, h, "logo", "FAST");
         } catch {
           /* Skip if logo fails */
         }

@@ -1,319 +1,261 @@
 /**
- * CustomerAccountLinkPanel — the one place that issues and manages a customer
- * account link (the second mini site).
- *
- * Extracted so the Credit Accounts list, the Customer Portal and the Statements
- * view all drive the SAME create/copy/share/preview/revoke logic instead of
- * three drifting copies of it. A link's lifecycle has real consequences — it
- * exposes a balance — so having exactly one implementation is the point.
- *
- * Purely presentational + calls the service; it holds no publishing rules of
- * its own.
+ * The private page of one credit customer: make it, send it, close it. The
+ * portal and the statements use the same one.
  */
-
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Copy,
-  Share2,
-  Link2,
-  ExternalLink,
   Ban,
-  Loader2,
+  Copy,
+  ExternalLink,
+  Link2,
+  MessageCircle,
   RefreshCw,
-  Eye,
 } from "lucide-react";
+import { Ask } from "@/react-app/components/ui/Bits";
 import {
-  createCustomerPortalLink,
-  listCustomerPortalLinks,
-  revokeCustomerPortalLink,
-  fetchCustomerPortalViewStats,
+  usePortalLinks,
+  usePortalPages,
+  type PortalLink,
+} from "@/react-app/hooks/useCustomerPortal";
+import {
   customerPortalShareLine,
   customerPortalUrl,
-  type CreditAccountInput,
-  type CreditTransactionInput,
-  type InvoiceInput,
+  fetchCustomerPortalViewStats,
+  revokeCustomerPortalLink,
 } from "@/react-app/lib/customer-portal-service";
-import { toastSuccess, toastError } from "@/react-app/lib/toast";
-import { useCustomerRecords } from "@/react-app/hooks/useCustomerRecords";
+import { intlPhone } from "@/react-app/lib/intl-phone";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
-export interface CustomerAccountLinkPanelProps {
-  account: CreditAccountInput | null | undefined;
-  transactions: CreditTransactionInput[];
-  /** The station's saved invoices; the customer's own are selected. */
-  invoices?: InvoiceInput[];
-  station?: { name?: string; phone?: string; email?: string };
-  stationId?: string;
-  currencySymbol: string;
-  /** Compact variant for tight layouts. */
-  compact?: boolean;
-}
+const day = (iso: string) =>
+  iso
+    ? new Date(iso).toLocaleDateString("en-GB", { dateStyle: "medium" })
+    : "no end";
 
 export default function CustomerAccountLinkPanel({
-  account,
-  transactions,
-  invoices,
-  station,
-  stationId,
-  currencySymbol,
-  compact = false,
-}: CustomerAccountLinkPanelProps) {
+  accountId,
+  links: given,
+  onChanged,
+}: {
+  accountId: string;
+  /** From the list beside it, so that it is not read twice. */
+  links?: PortalLink[];
+  onChanged?: () => void;
+}) {
+  const pages = usePortalPages();
+  const own = usePortalLinks(given ? undefined : pages.stationId);
+  const account = pages.accounts.find((a) => a.id === accountId);
+  const mine = (given ?? own.links).filter((l) => l.accountId === accountId);
+  const live = mine.filter((l) => !l.expired && !l.revoked);
+  const link = live[0];
   const [busy, setBusy] = useState(false);
-  const { records } = useCustomerRecords(account ?? null, stationId);
-  const [token, setToken] = useState<string | null>(null);
-  const [activeCount, setActiveCount] = useState(0);
-  const [links, setLinks] = useState<
-    { token: string; expiresAt: string; createdAt: string }[]
-  >([]);
-  // "Has the customer actually opened it?" — the one signal a link's owner
-  // cannot otherwise get. Null while unknown, so a failure shows nothing
-  // rather than a wrong "0 views".
-  const [views, setViews] = useState<number | null>(null);
-
-  const accountId = account?.id || "";
-  const accountName = String(
-    account?.customerName || account?.name || "Customer",
-  );
-
-  const refresh = useCallback(async () => {
-    if (!accountId) {
-      setToken(null);
-      setActiveCount(0);
-      setViews(null);
-      return;
-    }
-    const all = await listCustomerPortalLinks({ accountId, stationId });
-    const live = all.filter((l) => !l.expired && !l.revoked);
-    setActiveCount(live.length);
-    setLinks(live);
-    // Keep the currently-shown token if it is still live; otherwise adopt the
-    // newest one so "Copy link" works without forcing a re-create.
-    setToken((prev) =>
-      prev && all.some((l) => l.token === prev)
-        ? prev
-        : (live[0]?.token ?? null),
-    );
-  }, [accountId, stationId]);
-
+  const [closing, setClosing] = useState(false);
+  const [stats, setStats] =
+    useState<Awaited<ReturnType<typeof fetchCustomerPortalViewStats>>>(null);
+  const token = link?.token;
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  // Fetch the counter for whichever token is on screen. Kept separate from
-  // `refresh` because the counter is a convenience tile — a failure must not
-  // affect the link controls.
-  useEffect(() => {
-    if (!token) {
-      setViews(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      const stats = await fetchCustomerPortalViewStats(token);
-      if (!cancelled) setViews(stats ? stats.views : null);
-    })();
+    setStats(null);
+    if (!token) return;
+    let on = true;
+    void fetchCustomerPortalViewStats(token).then((s) => on && setStats(s));
     return () => {
-      cancelled = true;
+      on = false;
     };
   }, [token]);
 
   if (!account) return null;
-
-  const create = async () => {
+  const name = String(account.customerName || account.name || "the customer");
+  const reload = async () => {
+    await own.reload();
+    onChanged?.();
+  };
+  const run = async (work: () => Promise<unknown>, said: string) => {
     setBusy(true);
     try {
-      const created = await createCustomerPortalLink({
-        account,
-        transactions,
-        invoices,
-        station,
-        stationId,
-        records,
-        currencySymbol,
-      });
-      if (!created) {
-        toastError("Could not create the account link. Try again.");
-        return;
-      }
-      setToken(created.token);
-      await refresh();
-      toastSuccess("Account link created — share it with the customer.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** Put today's figures behind the link the customer already has. */
-  const update = async () => {
-    const link = links.find((l) => l.token === token);
-    if (!link) return;
-    setBusy(true);
-    try {
-      const saved = await createCustomerPortalLink({
-        account,
-        transactions,
-        invoices,
-        station,
-        stationId,
-        records,
-        currencySymbol,
-        existing: link,
-      });
-      if (!saved) {
-        toastError("Could not update the page. Try again.");
-        return;
-      }
-      toastSuccess("Customer page updated. The link stays the same.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const shareText = () =>
-    customerPortalShareLine(token, `${accountName}, view your account:`);
-
-  const copy = async () => {
-    const line = shareText();
-    if (!line) {
-      toastError("Create an account link first.");
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(line);
-      toastSuccess("Account link copied.");
+      if (!(await work())) throw new Error();
+      await reload();
+      toastSuccess(said);
     } catch {
-      toastError("Could not copy — select the link manually.");
+      toastError("That was not saved. Check your connection and try again.");
+    } finally {
+      setBusy(false);
     }
   };
-
-  const whatsapp = () => {
-    const line = shareText();
-    if (!line) {
-      toastError("Create an account link first.");
-      return;
-    }
-    const digits = String(account.phone || "").replace(/\D/g, "");
-    // No number → the contact-picker form, which still opens WhatsApp.
-    window.open(
-      `https://wa.me/${digits}?text=${encodeURIComponent(line)}`,
-      "_blank",
-      "noopener",
-    );
-  };
-
-  const revoke = async () => {
-    if (!token) return;
-    const ok = await revokeCustomerPortalLink(token, stationId);
-    if (!ok) {
-      toastError("Could not revoke the link.");
-      return;
-    }
-    toastSuccess("Account link revoked — it no longer opens.");
-    setToken(null);
-    await refresh();
-  };
+  const later = () =>
+    new Date(Date.now() + pages.config.expiryDays * 86_400_000).toISOString();
+  const text = customerPortalShareLine(
+    token,
+    `${name}, your account with ${pages.facts.name}:`,
+  );
+  const shown = link?.document;
 
   return (
-    <div
-      className={`rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-900/20 ${
-        compact ? "p-3" : "p-4"
-      } space-y-3`}
+    <section
+      aria-label="Account page"
+      className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800"
     >
-      <div className="flex items-start gap-2">
-        <Link2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-        <div className="min-w-0">
-          <p className="font-semibold text-sm text-gray-900 dark:text-white">
-            Customer account page
-          </p>
-          <p className="text-xs text-gray-600 dark:text-gray-400">
-            A private page where {accountName} can see their balance and view,
-            download or print their records. It is a snapshot: press Update page
-            after new sales or payments. The link expires and can be revoked.
-          </p>
-        </div>
-      </div>
-
-      {token ? (
+      <h4 className="flex items-center gap-2 font-semibold text-gray-900 dark:text-white">
+        <Link2 size={17} /> Account page
+      </h4>
+      {!link ? (
         <>
-          <div className="rounded bg-white dark:bg-black/20 border border-emerald-200 dark:border-emerald-800 px-3 py-2">
-            <p className="text-[11px] text-gray-500 break-all font-mono">
-              {customerPortalUrl(token)}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button onClick={copy} className="btn btn-secondary !p-2 !text-xs">
-              <Copy className="w-3 h-3" /> Copy link
-            </button>
-            <button
-              onClick={whatsapp}
-              className="btn btn-secondary !p-2 !text-xs"
-            >
-              <Share2 className="w-3 h-3" /> WhatsApp
-            </button>
-            <button
-              onClick={() =>
-                window.open(`/account/${token}`, "_blank", "noopener")
-              }
-              className="btn btn-secondary !p-2 !text-xs"
-            >
-              <ExternalLink className="w-3 h-3" /> Preview
-            </button>
-            <button
-              onClick={update}
-              disabled={busy || !links.some((l) => l.token === token)}
-              className="btn btn-primary !p-2 !text-xs"
-              title="Show the customer today's balance and records at the same link"
-            >
-              {busy ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3 h-3" />
-              )}{" "}
-              Update page
-            </button>
-            <button
-              onClick={create}
-              disabled={busy}
-              className="btn btn-secondary !p-2 !text-xs"
-              title="Issue a new link (use after a leak or when the old one expires)"
-            >
-              <Link2 className="w-3 h-3" /> New link
-            </button>
-            <button
-              onClick={revoke}
-              className="btn btn-secondary !p-2 !text-xs text-red-600"
-            >
-              <Ban className="w-3 h-3" /> Revoke
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500">
-            <span>
-              {activeCount} active link{activeCount === 1 ? "" : "s"} for this
-              customer.
-            </span>
-            {views !== null && (
-              <span className="inline-flex items-center gap-1">
-                <Eye className="w-3 h-3" />
-                {views === 0
-                  ? "Not opened yet"
-                  : `${views} view${views === 1 ? "" : "s"}`}
-              </span>
-            )}
-          </div>
+          <p className="text-sm text-gray-700 dark:text-gray-300">
+            {mine.length
+              ? `The last link for ${name} has ended.`
+              : `${name} has no page yet.`}{" "}
+            On it they see what they owe, how to pay, and their statements,
+            invoices and receipts to save or print. Only who has the link can
+            open it.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || pages.loading}
+            onClick={() =>
+              void run(
+                () => pages.put(account),
+                "The page is ready. Send the link to the customer.",
+              )
+            }
+          >
+            <Link2 size={16} />
+            {busy ? "One moment…" : "Make the page"}
+          </button>
         </>
       ) : (
-        <button
-          onClick={create}
-          disabled={busy}
-          className="btn btn-primary !p-2 !text-xs"
-        >
-          {busy ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : (
-            <Link2 className="w-3 h-3" />
-          )}{" "}
-          Create account link
-        </button>
+        <>
+          <p className="select-all break-all rounded-lg bg-gray-100 p-2 text-sm text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+            {customerPortalUrl(link.token)}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <a
+              className="btn btn-primary"
+              href={`https://wa.me/${intlPhone(account.phone, pages.facts.country)}?text=${encodeURIComponent(text)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <MessageCircle size={16} /> WhatsApp
+            </a>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() =>
+                void navigator.clipboard.writeText(text).then(
+                  () => toastSuccess("Copied, with a line for the customer."),
+                  () => toastError("Select the link above and copy it."),
+                )
+              }
+            >
+              <Copy size={16} /> Copy
+            </button>
+            <a
+              className="btn btn-outline"
+              href={`/account/${link.token}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalLink size={16} /> Open
+            </a>
+          </div>
+          <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-3">
+            {[
+              [
+                "Opened",
+                !stats
+                  ? "Not known now"
+                  : stats.views === 0
+                    ? "Not yet"
+                    : `${stats.views} ${stats.views === 1 ? "time" : "times"}${stats.lastViewedAt ? `, last on ${day(new Date(stats.lastViewedAt).toISOString())}` : ""}`,
+              ],
+              ["Works until", day(link.expiresAt)],
+              [
+                "Figures of",
+                shown?.asAt
+                  ? new Date(shown.asAt).toLocaleString("en-GB", {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    })
+                  : "Not known",
+              ],
+            ].map(([k, v]) => (
+              <div key={k}>
+                <dt className="text-gray-600 dark:text-gray-400">{k}</dt>
+                <dd className="font-medium text-gray-900 dark:text-white">
+                  {v}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={busy || pages.loading}
+              onClick={() =>
+                void run(
+                  () => pages.put(account, link),
+                  "The page shows the figures of now.",
+                )
+              }
+            >
+              <RefreshCw size={16} /> Update now
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={busy || pages.loading}
+              onClick={() =>
+                void run(
+                  () => pages.put(account, link, later()),
+                  `The link works ${pages.config.expiryDays} days from today.`,
+                )
+              }
+            >
+              Keep it {pages.config.expiryDays} days more
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={busy}
+              onClick={() => setClosing(true)}
+            >
+              <Ban size={16} /> Close the page
+            </button>
+          </div>
+          {live.length > 1 && (
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              {live.length} links of this customer still work. Closing the page
+              ends all of them.
+            </p>
+          )}
+        </>
       )}
-    </div>
+      {closing && (
+        <Ask
+          title={`Close the page of ${name}?`}
+          yes="Close it"
+          onNo={() => setClosing(false)}
+          onYes={() => {
+            setClosing(false);
+            void run(
+              async () =>
+                (
+                  await Promise.all(
+                    live.map((l) =>
+                      revokeCustomerPortalLink(
+                        l.token,
+                        l.stationId || pages.stationId,
+                      ),
+                    ),
+                  )
+                ).every(Boolean),
+              "The link does not open any more.",
+            );
+          }}
+        >
+          The link stops working at once. You can make a new page later, with
+          another link.
+        </Ask>
+      )}
+    </section>
   );
 }

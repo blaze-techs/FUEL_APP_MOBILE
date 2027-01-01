@@ -11,14 +11,17 @@ import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { COMPLIANCE_DOCS_KEY } from "@/react-app/lib/compliance-documents";
 import { getVATRate } from "@/react-app/config/pricing";
 import { getDetectedCountryCode } from "@/react-app/lib/currency";
-import { isPicture } from "@/react-app/lib/file-text";
+import { AGREEMENTS_KEY } from "@/react-app/lib/agreements-service";
+import { isPdf, isPicture } from "@/react-app/lib/file-text";
 import { todayLocalISO } from "@/react-app/lib/dates";
 import {
   clientOf,
+  COMPANY_FIELD,
   KINDS,
   findSaved,
   missingIn,
   productOf,
+  renewedBy,
   summary,
   tidyItem,
   type IntakeField,
@@ -37,12 +40,14 @@ import {
   type IntakeRequest,
 } from "@/react-app/lib/intake-read";
 import {
+  agreementOf,
   employeeOf,
   expenseOf,
   offloadOf,
   paymentOf,
   permitOf,
   readingOf,
+  renewPermit,
   supplierOf,
   testOf,
   withCustomerFuel,
@@ -73,6 +78,8 @@ interface Job {
   read?: Intake;
   /** Entries the person does not want. */
   off: Set<string>;
+  /** How far a long file is. */
+  step?: string;
   saved?: Array<{ kind: IntakeKind | "shift"; count: number }>;
   failed?: string[];
 }
@@ -88,6 +95,8 @@ const NOTHING: SavedData = {
   permits: [],
   employees: [],
   tests: [],
+  agreements: [],
+  company: {},
 };
 /** A folder of photos is stored at once, but not all sent to be read. */
 const MOST_AT_ONCE = 10;
@@ -381,6 +390,7 @@ export default function DocumentIntake({
       permits,
       employees,
       tests,
+      agreements,
     ] = await Promise.all([
       quiet(list("expenses_data", stationId), []),
       stationId ? quiet(fetchAllProducts(stationId), []) : [],
@@ -390,6 +400,7 @@ export default function DocumentIntake({
       quiet(list(COMPLIANCE_DOCS_KEY, stationId), []),
       quiet(list("payroll_employees", stationId), []),
       quiet(list("fuel_quality_tests", stationId), []),
+      quiet(list(AGREEMENTS_KEY, stationId), []),
     ]);
     return {
       offloads: latest.current.offloadingRecords,
@@ -402,6 +413,8 @@ export default function DocumentIntake({
       permits,
       employees,
       tests,
+      agreements,
+      company: latest.current.companyData as unknown as Record<string, unknown>,
     };
   };
 
@@ -422,6 +435,7 @@ export default function DocumentIntake({
         read = await readDocument(next.file, {
           today,
           handled: next.handled,
+          onStep: (step) => patch(next.id, { step }),
         });
       } catch (e) {
         patch(next.id, {
@@ -710,11 +724,47 @@ export default function DocumentIntake({
       ]),
     );
     await put("permit", async (x) => {
-      const file = await keepPermitFile(job.file).catch(() => undefined);
-      await change(COMPLIANCE_DOCS_KEY, stationId, (now) => [
-        ...x.map((i) => permitOf(i, source, file)),
+      // Of a thick file only its own page, not a copy of it all for each.
+      const own = x.map((i) => Number(i.extra?.page) || 0).filter(Boolean);
+      const papers =
+        own.length && isPdf(job.file) && job.file.size > 3_000_000
+          ? await import("@/react-app/lib/bundle-pdf")
+              .then((m) => m.pagePictures(job.file, own))
+              .catch(() => new Map<number, File>())
+          : new Map<number, File>();
+      const fresh = await Promise.all(
+        x.map(async (i) => {
+          const paper = papers.get(Number(i.extra?.page)) ?? job.file;
+          const file = await keepPermitFile(paper).catch(() => undefined);
+          return { i, permit: permitOf(i, source, file) };
+        }),
+      );
+      await change(COMPLIANCE_DOCS_KEY, stationId, (now) =>
+        fresh.reduce((all, { i, permit }) => {
+          const old = renewedBy(i, all);
+          return old
+            ? all.map((p) => (p === old ? renewPermit(p, permit) : p))
+            : [permit, ...all];
+        }, now),
+      );
+    });
+    await put("agreement", (x) =>
+      change(AGREEMENTS_KEY, stationId, (now) => [
+        ...x.map((i) => agreementOf(i, source)),
         ...now,
-      ]);
+      ]),
+    );
+    await put("business", (x) => {
+      const now = latest.current.companyData;
+      const filled = Object.fromEntries(
+        Object.entries(COMPANY_FIELD)
+          .map(([from, to]) => [to, x[0].fields[from]?.trim()])
+          .filter(([, v]) => v),
+      );
+      dispatch({
+        type: "SET_COMPANY_DATA",
+        payload: { ...now, ...filled },
+      });
     });
     await put("employee", (x) =>
       change("payroll_employees", stationId, (now) => [
@@ -846,7 +896,7 @@ export default function DocumentIntake({
               )}
               <div className="min-w-0 flex-1 break-words">
                 {(j.state === "reading" || j.state === "waiting") &&
-                  `Reading ${j.file.name}`}
+                  `Reading ${j.file.name}${j.step ? `, ${j.step}` : ""}`}
                 {j.state === "empty" &&
                   (j.failed?.[0] ??
                     `Nothing to save was found in ${j.file.name}. Try a sharper photo of the whole page.`)}
@@ -948,6 +998,11 @@ export default function DocumentIntake({
                   which is less accurate. Check every figure.
                 </p>
               )}
+              {job.read.remark && (
+                <p className="text-sm text-gray-700 dark:text-gray-200">
+                  {job.read.remark}
+                </p>
+              )}
               {job.wanted && !groups.some(([k]) => k === job.wanted) && (
                 <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-100">
                   No {KINDS[job.wanted].one} was found in this file, only what
@@ -993,11 +1048,22 @@ export default function DocumentIntake({
                           saved={!!findSaved(i, data)}
                           fuels={fuels}
                           note={
-                            k !== "product"
-                              ? undefined
-                              : stock
-                                ? `In stock now: ${Number(stock.stock_quantity) || 0}.`
-                                : "New product."
+                            k === "permit"
+                              ? [
+                                  i.extra?.page ? `Page ${i.extra.page}.` : "",
+                                  renewedBy(i, data.permits)
+                                    ? `Renews the one that ran out on ${renewedBy(i, data.permits).expiryDate}.`
+                                    : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")
+                              : k === "business"
+                                ? "Goes over what Settings has now, and on every receipt and invoice from then on."
+                                : k !== "product"
+                                  ? undefined
+                                  : stock
+                                    ? `In stock now: ${Number(stock.stock_quantity) || 0}.`
+                                    : "New product."
                           }
                           onToggle={() => toggle(i.id)}
                           onEdit={(key, v) => edit(i, key, v)}

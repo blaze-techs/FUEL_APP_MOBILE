@@ -1,20 +1,31 @@
 /** The lists behind the station's public page: news, team, reviews and so on. */
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { playerOf } from "@/react-app/lib/promo-video";
 import type { MiniSiteSectionKey } from "@/react-app/lib/mini-site-service";
 
 export const WEB_KEY = "web_studio_content";
 export type Row = { id: string; createdAt?: string } & Record<string, unknown>;
 export type WebContent = Partial<Record<ListKey, Row[]>>;
 export type ListKey =
-  "blog" | "team" | "testimonials" | "faqs" | "portfolio" | "jobs";
+  | "blog"
+  | "team"
+  | "testimonials"
+  | "faqs"
+  | "portfolio"
+  | "jobs"
+  | "videos"
+  | "offers";
 
 export interface FieldDef {
   key: string;
   label: string;
-  kind?: "long" | "picture" | "date" | "stars" | "choice";
+  kind?: "long" | "picture" | "video" | "date" | "stars" | "choice";
   options?: Array<[string, string]>;
   need?: boolean;
   hint?: string;
   start?: string | number;
+  /** Whether a value can be used. Returns what is wrong with it. */
+  wrong?: (v: string) => string | null;
 }
 export interface ListDef {
   key: ListKey;
@@ -34,6 +45,110 @@ export interface ListDef {
 const t = (v: unknown) => String(v ?? "").trim();
 
 export const LISTS: ListDef[] = [
+  {
+    key: "videos",
+    section: "videos",
+    title: "Videos",
+    one: "video",
+    about:
+      "Promotional videos: a tour of the station, an offer, how the car wash works. Visitors tap to play, so the page stays quick.",
+    fields: [
+      {
+        key: "url",
+        label: "Video",
+        kind: "video",
+        need: true,
+        wrong: (v) =>
+          playerOf(v)
+            ? null
+            : "This link cannot be played. Use the full link of a YouTube, Vimeo, TikTok or Facebook video, or of an MP4 file.",
+      },
+      { key: "title", label: "Title", need: true },
+      { key: "text", label: "A few words", kind: "long" },
+      {
+        key: "posterUrl",
+        label: "Picture before it plays",
+        kind: "picture",
+      },
+      {
+        key: "top",
+        label: "Place",
+        kind: "choice",
+        options: [
+          ["no", "With the other videos"],
+          ["yes", "At the top of the page"],
+        ],
+        start: "no",
+      },
+      {
+        key: "until",
+        label: "Show until",
+        kind: "date",
+        hint: "Empty: for always.",
+        start: "",
+      },
+      {
+        key: "status",
+        label: "Show on the page",
+        kind: "choice",
+        options: [
+          ["published", "Yes"],
+          ["draft", "Not yet, keep as a draft"],
+        ],
+        start: "published",
+      },
+    ],
+    name: (r) => t(r.title) || "Video",
+    line: (r) =>
+      [
+        r.status === "draft" ? "Draft" : "",
+        t(r.until) && t(r.until) < todayLocalISO() ? "Ended" : "",
+        r.top === "yes" ? "At the top" : "",
+        playerOf(t(r.url))?.site || "Uploaded here",
+      ]
+        .filter(Boolean)
+        .join(", "),
+    shown: (r) =>
+      r.status !== "draft" && (!t(r.until) || t(r.until) >= todayLocalISO()),
+    limit: 12,
+  },
+  {
+    key: "offers",
+    section: "offers",
+    title: "Offers",
+    one: "offer",
+    about:
+      "Special prices and actions. Running promotions from Customers are shown here too, by themselves.",
+    fields: [
+      { key: "title", label: "Offer", need: true },
+      {
+        key: "price",
+        label: "Price or saving",
+        hint: "Such as “KSh 300 off”.",
+      },
+      { key: "text", label: "Details", kind: "long" },
+      { key: "imageUrl", label: "Picture or poster", kind: "picture" },
+      { key: "from", label: "From", kind: "date", start: "" },
+      {
+        key: "until",
+        label: "Until",
+        kind: "date",
+        hint: "It leaves the page after this day.",
+        start: "",
+      },
+    ],
+    name: (r) => t(r.title),
+    line: (r) =>
+      [
+        t(r.until) && t(r.until) < todayLocalISO() ? "Ended" : "",
+        t(r.price),
+        t(r.until) ? `until ${t(r.until)}` : "",
+      ]
+        .filter(Boolean)
+        .join(", "),
+    shown: (r) => !t(r.until) || t(r.until) >= todayLocalISO(),
+    limit: 12,
+  },
   {
     key: "blog",
     section: "blog",
@@ -189,7 +304,12 @@ export function missing(
   r: Record<string, unknown>,
 ): string | null {
   const f = def.fields.find((x) => x.need && !t(r[x.key]));
-  return f ? `${f.label} is missing.` : null;
+  if (f) return `${f.label} is missing.`;
+  for (const x of def.fields) {
+    const wrong = t(r[x.key]) && x.wrong?.(t(r[x.key]));
+    if (wrong) return wrong;
+  }
+  return null;
 }
 
 export const webSlug = (s: string): string =>

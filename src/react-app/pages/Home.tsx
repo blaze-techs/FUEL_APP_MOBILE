@@ -1,3 +1,5 @@
+import { usePortalInStep } from "@/react-app/hooks/useCustomerPortal";
+import { usePageInStep } from "@/react-app/hooks/useStationPage";
 import { useStationRules } from "@/react-app/hooks/useStationRules";
 import { returnedReference } from "@/react-app/lib/subscription-service";
 import { useIdleSignOut } from "@/react-app/hooks/useIdleSignOut";
@@ -852,7 +854,10 @@ function HomeContent() {
   if (showCombined) {
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-        <Header onShowStations={() => setShowStationManager(true)} />
+        <Header
+          onShowStations={() => setShowStationManager(true)}
+          onPickStation={() => setShowCombined(false)}
+        />
         <div className="container mx-auto px-2 md:px-4 py-6">
           <div className="mb-4 flex items-center gap-3">
             <button
@@ -912,6 +917,7 @@ function HomeContent() {
           onShowCombined={() => setShowCombined(true)}
         />
 
+        <PageInStep />
         <AppShellMarker />
         <div
           onScroll={handleShellScroll}
@@ -1052,6 +1058,13 @@ function AppShellMarker() {
     root.classList.add("fp-app-shell");
     return () => root.classList.remove("fp-app-shell");
   }, []);
+  return null;
+}
+
+/** Apart from the screen, so that its work draws nothing again. */
+function PageInStep() {
+  usePageInStep();
+  usePortalInStep();
   return null;
 }
 

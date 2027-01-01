@@ -35,7 +35,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
-import { loadLogoAsDataURL } from "@/react-app/utils/exportUtils";
+import { placeLogo } from "@/react-app/lib/document-logo";
 import { getLocaleForCountry } from "@/react-app/lib/currency";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { todayLocalISO } from "@/react-app/lib/dates";
@@ -323,16 +323,16 @@ export default function FuelOffloading() {
   const exportToPDF = async () => {
     const doc = new jsPDF();
 
-    let y = 20;
-    if (state.companyData?.logo) {
-      const logoDataUrl = await loadLogoAsDataURL(state.companyData.logo);
-      if (logoDataUrl) {
-        try {
-          doc.addImage(logoDataUrl, "PNG", 80, 10, 50, 20);
-          y = 40;
-        } catch {}
-      }
-    }
+    const logo = await placeLogo(
+      doc,
+      state.companyData?.logo,
+      75,
+      10,
+      60,
+      22,
+      "center",
+    );
+    let y = logo ? 10 + logo + 7 : 20;
 
     doc.setFontSize(16);
     doc.setTextColor("#d4af37");

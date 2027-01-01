@@ -195,6 +195,7 @@ const COMPANY: Array<
     "Tax numbers",
     [
       ["kraPin", "KRA PIN", undefined, "Or the tax number of your country"],
+      ["registrationNo", "Company number"],
       ["vatRegNo", "VAT number"],
       ["etrSerialNo", "ETR serial number"],
       ["cuSerialNo", "Control unit number"],

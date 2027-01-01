@@ -23,7 +23,7 @@
 
 import { todayLocalISO } from "@/react-app/lib/dates";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, Link } from "react-router";
+import { useParams, useNavigate, Link } from "react-router";
 import {
   Fuel,
   Phone,
@@ -32,10 +32,12 @@ import {
   Clock,
   ShieldCheck,
   Star,
+  Tag,
   Users,
   Images,
   Newspaper,
   Briefcase,
+  Clapperboard,
   Share2,
   QrCode,
   Navigation,
@@ -62,7 +64,9 @@ import {
   type PublishedMiniSite,
   type MiniSiteSectionKey,
 } from "@/react-app/lib/mini-site-service";
-import { SUPPORT_EMAIL } from "@/react-app/config/support-contact";
+import { PromoVideo } from "@/react-app/components/PromoVideo";
+import { formatNumber } from "@/react-app/utils/formatUtils";
+import { intlPhone } from "@/react-app/lib/intl-phone";
 import { resolveCountryCode } from "@/react-app/lib/geo-utils";
 
 type LoadState = "loading" | "missing" | "ready";
@@ -165,13 +169,10 @@ function Stars({ rating }: { rating?: number }) {
 
 export default function MiniSite() {
   const { slug = "" } = useParams<{ slug: string }>();
+  const navigate = useNavigate();
   const [state, setState] = useState<LoadState>("loading");
   const [doc, setDoc] = useState<PublishedMiniSite | null>(null);
-  const [showQr, setShowQr] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const qrRef = useRef<HTMLCanvasElement | null>(null);
   const countedRef = useRef(false);
-
   // ── Load the published document ─────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
@@ -184,6 +185,11 @@ export default function MiniSite() {
       if (cancelled) return;
       if (!published) {
         setState("missing");
+        return;
+      }
+      // The station has another address now: no old figures are shown.
+      if (published.movedTo && published.movedTo !== slug) {
+        navigate(`/site/${published.movedTo}`, { replace: true });
         return;
       }
       setDoc(published);
@@ -199,7 +205,7 @@ export default function MiniSite() {
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, navigate]);
 
   // ── SEO: title, description, canonical, robots, JSON-LD ────────────────
   useEffect(() => {
@@ -284,79 +290,6 @@ export default function MiniSite() {
     };
   }, [doc, slug]);
 
-  // ── QR code (lazy: the `qrcode` package is only loaded when asked) ─────
-  useEffect(() => {
-    if (!showQr || !qrRef.current) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const QR = (await import("qrcode")).default;
-        if (cancelled || !qrRef.current) return;
-        await QR.toCanvas(qrRef.current, miniSiteUrl(slug), {
-          width: 240,
-          margin: 1,
-          color: { dark: "#0f172a", light: "#ffffff" },
-          errorCorrectionLevel: "M",
-        });
-      } catch (err) {
-        console.warn("[mini-site] QR render failed:", err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [showQr, slug]);
-
-  const sections = useMemo(
-    () => new Set<MiniSiteSectionKey>(doc?.sections || []),
-    [doc],
-  );
-  const preset =
-    PRESET_CLASSES[doc?.theme?.preset || "classic"] || PRESET_CLASSES.classic;
-
-  const openStatus = useMemo(() => computeOpenStatus(doc?.hours || []), [doc]);
-
-  const waLink = useMemo(
-    () =>
-      whatsappLink(
-        doc?.whatsapp || doc?.phone || "",
-        `Hello ${doc?.siteName || ""}, I found you online and have a question.`,
-      ),
-    [doc],
-  );
-  const mapUrl = useMemo(() => {
-    if (doc?.mapUrl) return doc.mapUrl;
-    if (!doc?.address) return "";
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-      doc.address,
-    )}`;
-  }, [doc]);
-
-  const handleShare = useCallback(async () => {
-    const url = miniSiteUrl(slug);
-    const data = {
-      title: doc?.headline || doc?.siteName || "Fuel station",
-      text: doc?.tagline || doc?.siteName || "",
-      url,
-    };
-    countMiniSiteShare(slug);
-    try {
-      if (typeof navigator !== "undefined" && navigator.share) {
-        await navigator.share(data);
-        return;
-      }
-    } catch {
-      /* user cancelled — fall through to copy */
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2200);
-    } catch {
-      /* clipboard blocked — the URL is visible in the address bar */
-    }
-  }, [doc, slug]);
-
   // ── SEO for the NOT-FOUND state ────────────────────────────────────────
   // The page still returns HTTP 200 (it is a client-rendered SPA), so
   // without this it is a soft 404 that inherits the app's default canonical
@@ -425,7 +358,109 @@ export default function MiniSite() {
     );
   }
 
+  return <StationPageView doc={doc} slug={slug} />;
+}
+
+/** The page itself. The editor shows it too, before it is put online. */
+export function StationPageView({
+  doc,
+  slug,
+}: {
+  doc: PublishedMiniSite;
+  slug: string;
+}) {
+  const [showQr, setShowQr] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const qrRef = useRef<HTMLCanvasElement | null>(null);
+
+  // ── QR code (lazy: the `qrcode` package is only loaded when asked) ─────
+  useEffect(() => {
+    if (!showQr || !qrRef.current) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const QR = (await import("qrcode")).default;
+        if (cancelled || !qrRef.current) return;
+        await QR.toCanvas(qrRef.current, miniSiteUrl(slug), {
+          width: 240,
+          margin: 1,
+          color: { dark: "#0f172a", light: "#ffffff" },
+          errorCorrectionLevel: "M",
+        });
+      } catch (err) {
+        console.warn("[mini-site] QR render failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showQr, slug]);
+
+  const sections = useMemo(
+    () => new Set<MiniSiteSectionKey>(doc?.sections || []),
+    [doc],
+  );
+  const preset =
+    PRESET_CLASSES[doc?.theme?.preset || "classic"] || PRESET_CLASSES.classic;
+
+  // The badge turns by itself while the page is open.
+  const [minute, setMinute] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const openStatus = useMemo(
+    () => computeOpenStatus(doc.hours || [], new Date(), doc.timezone),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc, minute],
+  );
+
+  const waLink = useMemo(
+    () =>
+      whatsappLink(
+        intlPhone(doc.whatsapp || doc.phone, doc.country || "KE"),
+        `Hello ${doc?.siteName || ""}, I found you online and have a question.`,
+      ),
+    [doc],
+  );
+  const mapUrl = useMemo(() => {
+    if (doc?.mapUrl) return doc.mapUrl;
+    if (!doc?.address) return "";
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+      doc.address,
+    )}`;
+  }, [doc]);
+
+  const handleShare = useCallback(async () => {
+    const url = miniSiteUrl(slug);
+    const data = {
+      title: doc?.headline || doc?.siteName || "Fuel station",
+      text: doc?.tagline || doc?.siteName || "",
+      url,
+    };
+    countMiniSiteShare(slug);
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share(data);
+        return;
+      }
+    } catch {
+      /* user cancelled — fall through to copy */
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } catch {
+      /* clipboard blocked — the URL is visible in the address bar */
+    }
+  }, [doc, slug]);
+
   const primary = doc.theme?.primary || "#c5a059";
+  const today = todayLocalISO();
+  const lasts = (x: { until?: string }) => !x.until || x.until >= today;
+  const offers = (doc.offers || []).filter(lasts);
+  const videos = (doc.videos || []).filter((v) => !v.top && lasts(v));
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
@@ -455,7 +490,7 @@ export default function MiniSite() {
                 <img
                   src={doc.logoUrl}
                   alt={`${doc.siteName} logo`}
-                  className="h-11 w-11 shrink-0 rounded-xl object-cover ring-1 ring-white/20"
+                  className="h-12 w-12 shrink-0 rounded-xl bg-white object-contain p-0.5"
                 />
               ) : (
                 <span
@@ -477,7 +512,7 @@ export default function MiniSite() {
             <div className="flex items-center gap-2">
               {openStatus.label && (
                 <span
-                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                     openStatus.open
                       ? "bg-emerald-500/20 text-emerald-300"
                       : "bg-white/10 text-white/80"
@@ -486,7 +521,7 @@ export default function MiniSite() {
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${openStatus.open ? "bg-emerald-400" : "bg-white/50"}`}
                   />
-                  {openStatus.open ? "Open now" : "Closed"}
+                  {openStatus.open ? openStatus.label : "Closed"}
                 </span>
               )}
               <button
@@ -529,8 +564,7 @@ export default function MiniSite() {
                     {p.label}
                   </p>
                   <p className="mt-1 text-lg font-bold tabular-nums">
-                    {doc.currencySymbol}
-                    {Number(p.price).toFixed(2)}
+                    {doc.currencySymbol} {formatNumber(p.price, 2)}
                     <span className="text-xs font-normal text-white/60">
                       /{p.unit || "L"}
                     </span>
@@ -539,6 +573,23 @@ export default function MiniSite() {
               ))}
             </div>
           )}
+
+          {doc.showPricesInHero && doc.prices.length > 0 && (
+            <p className="mt-2 text-xs text-white/70">
+              Prices of{" "}
+              {formatDate(
+                new Date(doc.pricesAt || doc.publishedAt).toISOString(),
+              )}
+            </p>
+          )}
+          {(doc.videos || [])
+            .filter((v) => v.top)
+            .slice(0, 1)
+            .map((v) => (
+              <div key={v.url} className="mt-8 max-w-2xl">
+                <PromoVideo video={v} />
+              </div>
+            ))}
 
           {/* Primary calls to action */}
           <div className="mt-8 flex flex-wrap gap-3">
@@ -577,6 +628,67 @@ export default function MiniSite() {
           </div>
         </div>
       </header>
+
+      {/* ── Offers ───────────────────────────────────────────────────────── */}
+      {sections.has("offers") && offers.length > 0 && (
+        <MiniSiteSection id="offers">
+          <SectionHeading icon={Tag} title="Offers" accent={primary} />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {offers.map((o, i) => (
+              <article
+                key={`${o.title}-${i}`}
+                className={`overflow-hidden rounded-2xl border ${preset.card}`}
+              >
+                {o.imageUrl && (
+                  <img
+                    src={o.imageUrl}
+                    alt=""
+                    loading="lazy"
+                    className="max-h-72 w-full bg-white object-contain"
+                  />
+                )}
+                <div className="p-4">
+                  {o.price && (
+                    <p className="text-lg font-bold text-slate-900 dark:text-white">
+                      {o.price}
+                    </p>
+                  )}
+                  <h3 className="font-semibold text-slate-900 dark:text-white">
+                    {o.title}
+                  </h3>
+                  {o.text && (
+                    <p className="mt-1 whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">
+                      {o.text}
+                    </p>
+                  )}
+                  {(o.from || o.until) && (
+                    <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                      {o.from && o.from > todayLocalISO()
+                        ? `From ${formatDate(o.from)}`
+                        : ""}
+                      {o.until
+                        ? `${o.from && o.from > todayLocalISO() ? " until" : "Until"} ${formatDate(o.until)}`
+                        : ""}
+                    </p>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        </MiniSiteSection>
+      )}
+
+      {/* ── Videos ───────────────────────────────────────────────────────── */}
+      {sections.has("videos") && videos.length > 0 && (
+        <MiniSiteSection id="videos">
+          <SectionHeading icon={Clapperboard} title="Videos" accent={primary} />
+          <div className="grid grid-cols-1 items-start gap-5 sm:grid-cols-2">
+            {videos.map((v) => (
+              <PromoVideo key={v.url} video={v} />
+            ))}
+          </div>
+        </MiniSiteSection>
+      )}
 
       {/* ── About ────────────────────────────────────────────────────────── */}
       {sections.has("about") && doc.about && (
@@ -636,8 +748,8 @@ export default function MiniSite() {
         <MiniSiteSection id="prices">
           <SectionHeading
             icon={Fuel}
-            title="Today's fuel prices"
-            subtitle="Prices published by the station."
+            title="Fuel prices"
+            subtitle={`As set at the station on ${formatDate(new Date(doc.pricesAt || doc.publishedAt).toISOString())}.`}
             accent={primary}
           />
           <div className={`overflow-hidden rounded-2xl border ${preset.card}`}>
@@ -663,8 +775,7 @@ export default function MiniSite() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900 dark:text-white">
-                      {doc.currencySymbol}
-                      {Number(p.price).toFixed(2)}
+                      {doc.currencySymbol} {formatNumber(p.price, 2)}
                       <span className="text-xs font-normal text-slate-400">
                         /{p.unit || "L"}
                       </span>
@@ -1067,14 +1178,7 @@ export default function MiniSite() {
             </div>
           </div>
           <p className="mt-6 border-t border-slate-100 dark:border-slate-800 pt-4 text-[11px] text-slate-400">
-            This site was published by {doc.siteName} using FuelPro. Questions
-            about this station?{" "}
-            <a
-              href={`mailto:${SUPPORT_EMAIL}`}
-              className="underline hover:text-slate-600"
-            >
-              {SUPPORT_EMAIL}
-            </a>
+            {doc.siteName} keeps this page itself, with FuelPro.
           </p>
         </div>
       </footer>

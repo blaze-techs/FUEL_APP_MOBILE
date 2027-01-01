@@ -302,8 +302,8 @@ describe("period helpers", () => {
 });
 
 describe("buildRenewalLetterPdf", () => {
-  it("generates a PDF letter with the document + station details", () => {
-    const pdf = buildRenewalLetterPdf({
+  it("generates a PDF letter with the document + station details", async () => {
+    const pdf = await buildRenewalLetterPdf({
       doc: doc({
         name: "EPRA Retail Licence",
         permitType: "EPRA Licence",

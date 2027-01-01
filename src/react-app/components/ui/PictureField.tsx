@@ -43,7 +43,7 @@ export default function PictureField({
           <img
             src={value}
             alt=""
-            className="h-16 w-16 rounded-lg border border-gray-200 object-cover dark:border-gray-600"
+            className="h-16 w-16 rounded-lg border border-gray-200 bg-white object-contain dark:border-gray-600"
           />
         )}
         <button

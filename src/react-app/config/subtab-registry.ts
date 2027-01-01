@@ -234,6 +234,18 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         description: "News on the station's page",
         keywords: "blog articles posts offers",
       },
+      {
+        id: "videos",
+        label: "Videos",
+        description: "Promotional videos on the station's page",
+        keywords: "promo video youtube tiktok advert clip upload",
+      },
+      {
+        id: "offers",
+        label: "Offers",
+        description: "Special prices and actions on the station's page",
+        keywords: "promotion discount poster advert deal",
+      },
       { id: "pictures", label: "Pictures", keywords: "gallery portfolio" },
       { id: "team", label: "Team", keywords: "staff on the web page" },
       { id: "reviews", label: "Reviews", keywords: "testimonials" },
