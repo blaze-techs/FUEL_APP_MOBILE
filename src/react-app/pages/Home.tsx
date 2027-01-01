@@ -852,7 +852,10 @@ function HomeContent() {
   if (showCombined) {
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-        <Header onShowStations={() => setShowStationManager(true)} />
+        <Header
+          onShowStations={() => setShowStationManager(true)}
+          onPickStation={() => setShowCombined(false)}
+        />
         <div className="container mx-auto px-2 md:px-4 py-6">
           <div className="mb-4 flex items-center gap-3">
             <button

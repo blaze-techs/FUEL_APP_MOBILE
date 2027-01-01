@@ -33,6 +33,14 @@ export interface DataMatrixGroup {
 
 export const DATA_MATRIX: DataMatrixGroup[] = [
   {
+    group: "Top bar",
+    domain: "Notifications each person has read or hidden",
+    keys: ["alert_marks"],
+    writers: ["NotificationCenter.tsx"],
+    readers: ["NotificationCenter.tsx"],
+    viaModule: "alert-prefs",
+  },
+  {
     group: "Fuel Type Manager",
     domain: "Fuel types & prices",
     keys: ["fuel_types_config"],

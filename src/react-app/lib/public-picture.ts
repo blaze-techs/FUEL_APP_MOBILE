@@ -12,18 +12,21 @@ export async function smallPicture(file: File, longest = 1400): Promise<File> {
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const ctx = canvas.getContext("2d");
-  if (ctx) {
-    // A see-through picture would turn black as a JPEG.
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  }
+  ctx?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
+  // A logo cut out of its background must stay cut out.
+  let clear = false;
+  if (ctx && !/jpe?g/i.test(file.type)) {
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    for (let i = 3; i < data.length && !clear; i += 4 * 5)
+      clear = data[i] < 250;
+  }
+  const type = clear ? "image/png" : "image/jpeg";
   const blob = await new Promise<Blob | null>((done) =>
-    canvas.toBlob(done, "image/jpeg", 0.82),
+    canvas.toBlob(done, type, 0.82),
   );
   if (!blob) throw new Error("The picture could not be prepared.");
-  return new File([blob], "picture.jpg", { type: "image/jpeg" });
+  return new File([blob], clear ? "picture.png" : "picture.jpg", { type });
 }
 
 /** Anybody with the address can see the picture: it is for the public page. */

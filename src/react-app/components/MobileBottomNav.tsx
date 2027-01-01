@@ -35,9 +35,8 @@ import { usePermissions } from "@/react-app/context/PermissionContext";
 import { useTenant } from "@/react-app/context/TenantContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { NAVIGATION_WORKSPACES } from "@/react-app/config/navigation-config";
-import { getFeatureContract } from "@/react-app/config/feature-registry";
 import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
-import QuickSearch from "@/react-app/components/QuickSearch";
+import { OPEN_SEARCH } from "@/react-app/components/QuickSearch";
 import CompanyQrModal from "@/react-app/components/CompanyQrModal";
 import Teleport from "@/react-app/components/ui/Teleport";
 
@@ -213,69 +212,6 @@ export default function MobileBottomNav({
     setShowMoreMenu(false);
   };
 
-  // Site-wide search entries for the mobile QuickSearch — mirrors the
-  // desktop Header scope (navigation + quick actions). Movies/sub-tabs are
-  // searched automatically by QuickSearch's own index.
-  const searchEntries = useMemo(() => {
-    const entries = (state.tabConfigurations || [])
-      .filter((t) => t.visible && isTabAllowed(t.id))
-      .map((tab) => ({
-        id: tab.id,
-        label: tab.label,
-        description:
-          getFeatureContract(tab.id)?.purpose || tab.description || "",
-        category: "Navigation" as "Navigation" | "Quick Action",
-        tabId: tab.id,
-        keywords: `${tab.id} ${tab.label}`,
-      }));
-    entries.push(
-      ...[
-        {
-          id: "qa-pos",
-          label: "New Sale (POS)",
-          description: "Quick fuel sale",
-          category: "Quick Action" as const,
-          tabId: "pos",
-          keywords: "sell checkout pos cart",
-        },
-        {
-          id: "qa-invoice",
-          label: "New Invoice",
-          description: "Create a new invoice",
-          category: "Quick Action" as const,
-          tabId: "invoice",
-          keywords: "bill receipt customer",
-        },
-        {
-          id: "qa-expense",
-          label: "Record Expense",
-          description: "Log a new expense",
-          category: "Quick Action" as const,
-          tabId: "expenses",
-          keywords: "cost spend money",
-        },
-        {
-          id: "qa-credit",
-          label: "Credit Accounts",
-          description: "Manage customer credit",
-          category: "Quick Action" as const,
-          tabId: "credit",
-          keywords: "debt loan customer balance",
-        },
-        {
-          id: "qa-stkpush",
-          label: "M-PESA STK Push",
-          description: "Collect payment via M-PESA",
-          category: "Quick Action" as const,
-          tabId: "livetransaction",
-          keywords: "mpesa payment collect phone",
-        },
-      ],
-    );
-    return entries;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.tabConfigurations, featureFlags, canAccessTab]);
-
   // Open the sheet at the workspace of the tab that is open. Every tab is in it,
   // also the ones of the bar below, so the one you are on is always there.
   const rail = useRef<HTMLUListElement>(null);
@@ -291,11 +227,6 @@ export default function MobileBottomNav({
 
   return (
     <>
-      {/* QuickSearch (Ctrl+K palette) — full site search on mobile.
-              The bottom-nav Search button clicks the (hidden) trigger, so
-              mobile users get the exact same palette as desktop. */}
-      <QuickSearch entries={searchEntries} triggerHidden />
-
       {/* Company QR modal (secure shareable/revocable grant). Teleported to
           <body> — a `fixed` overlay nested under this nav (also position:
           fixed) would be confined to the nav's box. */}
@@ -493,12 +424,7 @@ export default function MobileBottomNav({
               desktop header uses (essential tool previously unavailable
               on mobile mode). */}
           <button
-            onClick={() => {
-              const evt = document.querySelector(
-                '[aria-label="Quick search (Ctrl+K)"]',
-              ) as HTMLButtonElement | null;
-              evt?.click();
-            }}
+            onClick={() => window.dispatchEvent(new Event(OPEN_SEARCH))}
             aria-label="Search anything (tabs, actions, movies)"
             title="Search anything"
             className="flex flex-col items-center justify-center flex-1 h-full transition-all active:scale-95 relative"
