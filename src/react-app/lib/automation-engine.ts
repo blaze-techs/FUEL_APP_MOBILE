@@ -62,7 +62,7 @@ export type DomainEvent =
       type: "stock:adjusted";
       productId: string;
       stationId: string;
-      newQty: number;
+      newQty: number | null;
       reason: string;
     }
   | {
@@ -341,6 +341,12 @@ export async function initAutomationEngine(
     await checkAndCreateReorder(e.stationId, e.productId, e.newQty, prefs);
   });
 
+  react("stock:wastage", async (event) => {
+    if (!prefs.autoReorderEnabled) return;
+    const e = event as Extract<DomainEvent, { type: "stock:wastage" }>;
+    await checkAndCreateReorder(e.stationId, e.productId, null, prefs);
+  });
+
   react("product:updated", async (event) => {
     if (!prefs.autoReorderEnabled) return;
     const e = event as Extract<DomainEvent, { type: "product:updated" }>;
@@ -362,7 +368,8 @@ export async function initAutomationEngine(
           type: "stock:adjusted",
           productId: item.productId,
           stationId: e.stationId,
-          newQty: -(item.quantity || 0),
+          // The sale has taken its stock already: look at what is left.
+          newQty: null,
           reason: `Sale (auto)`,
         });
       }
@@ -414,7 +421,8 @@ async function recordInventoryTxn(
         previous_quantity: prevQty,
         new_quantity: newQty,
         quantity_change: delta,
-        reason,
+        // The table has no "reason" column: such rows were refused.
+        notes: reason,
         transaction_type: delta >= 0 ? "adjustment_in" : "adjustment_out",
         created_at: new Date().toISOString(),
       });
@@ -435,7 +443,8 @@ async function recordInventoryTxn(
 async function checkAndCreateReorder(
   stationId: string,
   productId: string,
-  currentQty: number,
+  /** Null to use the stock as it is saved now. */
+  currentQty: number | null,
   prefs: AutomationPreferences,
 ): Promise<void> {
   try {
@@ -447,10 +456,11 @@ async function checkAndCreateReorder(
       .single();
     if (!product) return;
 
-    const threshold =
-      (product.reorder_level || 10) * prefs.autoReorderThresholdMultiplier;
-    const effectiveQty =
-      currentQty < 0 ? (product.stock_quantity || 0) + currentQty : currentQty;
+    // A reorder level of 0 means: do not remind me about this one.
+    const level = Number(product.reorder_level ?? 10);
+    if (!(level > 0)) return;
+    const threshold = level * prefs.autoReorderThresholdMultiplier;
+    const effectiveQty = currentQty ?? Number(product.stock_quantity || 0);
 
     if (effectiveQty <= threshold) {
       // Check if there's already a pending reorder for this product
@@ -470,11 +480,8 @@ async function checkAndCreateReorder(
         stationId,
         productName: product.name,
         currentStock: effectiveQty,
-        reorderLevel: product.reorder_level || 10,
-        suggestedQty: Math.max(
-          (product.reorder_level || 10) * 2 - effectiveQty,
-          1,
-        ),
+        reorderLevel: level,
+        suggestedQty: Math.max(level * 2 - effectiveQty, 1),
         status: "pending",
         createdAt: Date.now(),
       };

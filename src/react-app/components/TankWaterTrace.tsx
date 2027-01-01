@@ -6,6 +6,7 @@
  */
 import { Droplets } from "lucide-react";
 import { useMemo, useEffect, useRef } from "react";
+import { getFuelLabel } from "@/react-app/config/pricing";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import {
@@ -74,7 +75,7 @@ export default function TankWaterTrace() {
     const path = pts
       .map(
         (p, i) =>
-          `${i === 0 ? "M" : "L"}${i * step},${h - (p.mm / (max || 1)) * (h - 4) + 2}`,
+          `${i === 0 ? "M" : "L"}${i * step},${h - 2 - (p.mm / max) * (h - 4)}`,
       )
       .join(" ");
     return path;
@@ -91,7 +92,8 @@ export default function TankWaterTrace() {
       </p>
       {trends.length === 0 ? (
         <p className="text-sm text-gray-500">
-          No water readings yet — add tank readings with a water_mm value.
+          No water readings yet. Enter the water in mm with a tank reading
+          above.
         </p>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -102,7 +104,7 @@ export default function TankWaterTrace() {
             >
               <div className="flex items-center justify-between mb-1">
                 <span className="font-medium text-sm text-gray-900 dark:text-gray-900 dark:text-white">
-                  {t.fuelType}
+                  {getFuelLabel(t.fuelType)}
                 </span>
                 <span
                   className={`text-sm font-bold ${t.currentMm > WATER_ALERT_MM ? "text-red-600" : "text-emerald-600"}`}
@@ -110,7 +112,12 @@ export default function TankWaterTrace() {
                   {t.currentMm} mm
                 </span>
               </div>
-              <svg width="160" height="32" className="w-full">
+              <svg
+                viewBox="0 0 160 32"
+                preserveAspectRatio="none"
+                className="h-8 w-full"
+                aria-hidden="true"
+              >
                 <path
                   d={spark(t.pts)}
                   stroke={t.currentMm > WATER_ALERT_MM ? "#dc2626" : "#059669"}
@@ -120,14 +127,16 @@ export default function TankWaterTrace() {
                 <line
                   x1="0"
                   y1={
-                    32 -
-                    (WATER_ALERT_MM / Math.max(10, ...t.pts.map((p) => p.mm))) *
+                    30 -
+                    (WATER_ALERT_MM /
+                      Math.max(WATER_ALERT_MM * 2, ...t.pts.map((p) => p.mm))) *
                       28
                   }
                   x2="160"
                   y2={
-                    32 -
-                    (WATER_ALERT_MM / Math.max(10, ...t.pts.map((p) => p.mm))) *
+                    30 -
+                    (WATER_ALERT_MM /
+                      Math.max(WATER_ALERT_MM * 2, ...t.pts.map((p) => p.mm))) *
                       28
                   }
                   stroke="#f59e0b"
@@ -136,8 +145,8 @@ export default function TankWaterTrace() {
                 />
               </svg>
               <p className="text-[11px] text-gray-500 mt-1">
-                {t.pts.length} readings • {t.pts[0]?.date} →{" "}
-                {t.pts[t.pts.length - 1]?.date}
+                {t.pts.length} reading{t.pts.length === 1 ? "" : "s"}, last{" "}
+                {new Date(t.pts[t.pts.length - 1].date).toLocaleDateString()}
               </p>
             </div>
           ))}

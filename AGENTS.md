@@ -17506,3 +17506,30 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   highest invoice number, so a deleted sale's number is not given out again.
 - M-PESA Analyzer opens empty. Restoring the last session is a switch, off on every
   visit. Live Transaction lists open with the 5 newest.
+
+## 2027-01-01: Every upload is read for every tab; Stock Management repaired
+
+- **Document intake.** `components/DocumentIntake.tsx` is mounted once in Home and
+  listens to every file field and drop in the app. `lib/intake-read.ts` picks the
+  reader (tables and printed reports without AI, the rest with the
+  `document_intake` task of `/api/gemini-ocr`, then text on the device),
+  `lib/document-intake.ts` checks and compares, `lib/intake-save.ts` makes each
+  tab's record. Nothing is saved before the operator presses Save.
+- **A new file field** is read by itself. Put `data-intake="off"` on logos, backups
+  and the like, or `data-intake="quality"` (kinds, comma separated) for what the
+  screen reads itself. To open the review at once, call `requestIntake({files,
+  asked: true, wanted})` as Fuel Offloading does.
+- **A new kind** needs: a list in `_lib/intake-prompt.ts`, its map in `AI`, its form
+  in `KINDS`, its repeat check in `findSaved`, and a writer. A test compares them.
+- Write shared lists with `cloudStorageService.setAndShow`, not `set`, when a screen
+  of the same page can be showing them: it would write its old copy back.
+- **Tank book stock** (`lib/tank-book.ts`) is the last dipstick, plus deliveries,
+  minus sales. Dipsticks of saved shifts are tank readings; `useTankReadings` joins
+  them with typed ones. It used to be the closing dip of whatever shift was open.
+- `useStationFuelTypes()` without a station means the open station. Fourteen
+  screens called it that way and got an empty fuel list.
+- **A stock transfer** finds the product at the other station by SKU or name, and
+  makes it when missing. Before, the stock left one station and arrived nowhere.
+- `inventory_transactions` has no `reason` column; use `notes`. Reorder level 0
+  means no reminder. Pro Inventory works on `products`; the `inventory` table is
+  not filled by anything.

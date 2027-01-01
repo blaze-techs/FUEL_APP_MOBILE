@@ -14,6 +14,7 @@ import { usePermissions } from "@/react-app/context/PermissionContext";
 import { useTheme } from "@/react-app/context/ThemeContext";
 import { useZoom } from "@/react-app/context/ZoomContext";
 import { useTenant } from "@/react-app/context/TenantContext";
+import DocumentIntake from "@/react-app/components/DocumentIntake";
 import { PriceAutomation } from "@/react-app/components/PriceAutomation";
 import { LocationProvider } from "@/react-app/context/LocationContext";
 import { useFuel } from "@/react-app/context/FuelContext";
@@ -986,6 +987,7 @@ function HomeContent() {
           </div>
 
           {/* Mobile Bottom Navigation - NO duplicate AI here */}
+          <DocumentIntake canOpen={canAccessTab} />
           <MobileBottomNav
             activeTab={activeTab}
             onTabChange={(tab) => {

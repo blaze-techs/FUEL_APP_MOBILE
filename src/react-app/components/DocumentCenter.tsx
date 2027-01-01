@@ -1,4 +1,10 @@
-import { toastError } from "@/react-app/lib/toast";
+import { toastError, toastInfo } from "@/react-app/lib/toast";
+import {
+  canRead,
+  readsUploads,
+  requestIntake,
+  setReadsUploads,
+} from "@/react-app/lib/intake-read";
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
   Upload,
@@ -384,6 +390,21 @@ export default function DocumentCenter() {
     URL.revokeObjectURL(url);
   }, []);
 
+  const [reads, setReads] = useState(readsUploads);
+  const handleRead = useCallback(async (doc: DocMetadata) => {
+    const result = await getDocument(doc.id).catch(() => null);
+    if (!result) {
+      toastError(`Could not open ${doc.name}. Check your connection.`);
+      return;
+    }
+    const file = new window.File([result.data], doc.name, { type: doc.type });
+    if (!canRead(file)) {
+      toastInfo("This kind of file has no records that can be read.");
+      return;
+    }
+    requestIntake({ files: [file], asked: true });
+  }, []);
+
   const clearCompleted = useCallback(() => {
     setUploads((prev) =>
       prev.filter((u) => u.status === "queued" || u.status === "uploading"),
@@ -657,6 +678,27 @@ export default function DocumentCenter() {
             )}
           </div>
 
+          <label className="mb-3 flex items-start gap-3 rounded-lg border border-gray-200 p-3 text-sm dark:border-gray-700">
+            <input
+              type="checkbox"
+              checked={reads}
+              onChange={(e) => {
+                setReads(e.target.checked);
+                setReadsUploads(e.target.checked);
+              }}
+              className="mt-0.5 h-5 w-5 shrink-0"
+            />
+            <span>
+              Read uploaded files for the other tabs
+              <span className="block text-xs text-gray-600 dark:text-gray-300">
+                Files you choose anywhere in the app are sent to the AI reader.
+                Deliveries, expenses, payments, stock, permits and more are
+                offered to you to check and save. Switch off on this device to
+                only store files.
+              </span>
+            </span>
+          </label>
+
           {/* Upload zone — premium animated dropzone (design spec file 10) */}
           <div
             onDragOver={handleDragOver}
@@ -664,8 +706,10 @@ export default function DocumentCenter() {
             onDrop={handleDrop}
             onPaste={(e) => {
               const files = Array.from(e.clipboardData.files);
-              if (files.length > 0)
+              if (files.length > 0) {
                 addFilesToQueue(files as unknown as FileList);
+                if (readsUploads()) requestIntake({ files });
+              }
             }}
             tabIndex={0}
             style={{
@@ -1327,6 +1371,7 @@ export default function DocumentCenter() {
               onClose={() => setSelectedDoc(null)}
               onDelete={handleDelete}
               onDownload={handleDownload}
+              onRead={handleRead}
             />
           )}
 
@@ -2056,8 +2101,10 @@ function DocDetailPanel({
   onClose,
   onDelete,
   onDownload,
+  onRead,
 }: {
   doc: DocMetadata;
+  onRead: (d: DocMetadata) => void;
   onClose: () => void;
   onDelete: (id: string) => void;
   onDownload: (d: DocMetadata) => void;
@@ -2173,6 +2220,16 @@ function DocDetailPanel({
         <DetailRow label="Tags" value={doc.tags.join(", ")} />
       </div>
 
+      <button
+        type="button"
+        className="btn btn-outline mb-2 w-full justify-center"
+        onClick={() => {
+          onRead(doc);
+          onClose();
+        }}
+      >
+        Read it and send the data to its tabs
+      </button>
       <div style={{ display: "flex", gap: 8 }}>
         <button
           onClick={() => onDownload(doc)}

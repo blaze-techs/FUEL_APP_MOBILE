@@ -1,10 +1,13 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { requestIntake } from "@/react-app/lib/intake-read";
 import DeliveryReconciliation from "@/react-app/components/DeliveryReconciliation";
 import TankerRegistry from "@/react-app/components/TankerRegistry";
 import { PackageCheck } from "lucide-react";
 import {
+  Camera,
   Plus,
   Save,
+  Upload,
   Trash2,
   Truck,
   Fuel,
@@ -151,6 +154,14 @@ export default function FuelOffloading() {
     };
   }, [currentStation?.id]);
 
+  const camera = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const readFiles = (el: HTMLInputElement) => {
+    const files = [...(el.files || [])];
+    el.value = "";
+    if (files.length) requestIntake({ files, asked: true, wanted: "delivery" });
+  };
+
   const generateId = () => {
     return "OFF" + Date.now().toString().slice(-8);
   };
@@ -270,7 +281,8 @@ export default function FuelOffloading() {
     let totalQuantity = 0;
     let totalAmount = 0;
     for (const r of records) {
-      const ft = r.fuelType || "UNKNOWN";
+      // "Diesel" and "AGO" are the same fuel.
+      const ft = getFuelCode(r.fuelType) || r.fuelType || "UNKNOWN";
       if (!byFuel[ft]) byFuel[ft] = { quantity: 0, amount: 0 };
       byFuel[ft].quantity += r.quantity || 0;
       byFuel[ft].amount += r.totalAmount || 0;
@@ -294,7 +306,10 @@ export default function FuelOffloading() {
           r.fuelType?.toLowerCase().includes(q)
         );
       })
-      .filter((r) => !fuelFilter || r.fuelType === fuelFilter)
+      .filter(
+        (r) =>
+          !fuelFilter || (getFuelCode(r.fuelType) || r.fuelType) === fuelFilter,
+      )
       .filter((r) => !dateFrom || r.date >= dateFrom)
       .filter((r) => !dateTo || r.date <= dateTo)
       .sort(
@@ -495,7 +510,7 @@ export default function FuelOffloading() {
           onClick={() => setView("records")}
           className={`px-3 py-1.5 text-sm rounded-lg border ${
             view === "records"
-              ? "bg-blue-600 text-white border-blue-600"
+              ? "bg-blue-600 !text-white border-blue-600"
               : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-600"
           }`}
         >
@@ -505,7 +520,7 @@ export default function FuelOffloading() {
           onClick={() => setView("recon")}
           className={`px-3 py-1.5 text-sm rounded-lg border flex items-center gap-1.5 ${
             view === "recon"
-              ? "bg-blue-600 text-white border-blue-600"
+              ? "bg-blue-600 !text-white border-blue-600"
               : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-600"
           }`}
         >
@@ -515,7 +530,7 @@ export default function FuelOffloading() {
           onClick={() => setView("tankers")}
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium transition-colors ${
             view === "tankers"
-              ? "bg-blue-600 text-white border-blue-600"
+              ? "bg-blue-600 !text-white border-blue-600"
               : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-600"
           }`}
         >
@@ -543,9 +558,48 @@ export default function FuelOffloading() {
                   <Plus size={16} />
                   New Offloading
                 </button>
+                <button
+                  onClick={() => camera.current?.click()}
+                  className="btn btn-outline"
+                >
+                  <Camera size={16} />
+                  Photograph document
+                </button>
+                <button
+                  onClick={() => picker.current?.click()}
+                  className="btn btn-outline"
+                >
+                  <Upload size={16} />
+                  Upload document
+                </button>
+                <input
+                  ref={camera}
+                  type="file"
+                  data-intake="off"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  aria-label="Photograph delivery document"
+                  onChange={(e) => readFiles(e.target)}
+                />
+                <input
+                  ref={picker}
+                  type="file"
+                  data-intake="off"
+                  multiple
+                  accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt"
+                  className="hidden"
+                  aria-label="Upload delivery document"
+                  onChange={(e) => readFiles(e.target)}
+                />
                 <ExportDropdown onExport={exportHandlers} title="Export" />
               </div>
             </div>
+
+            <p className="mb-4 text-sm text-gray-600 dark:text-gray-300">
+              Photograph or upload a delivery note, loading order or invoice.
+              You check what was read before it is saved.
+            </p>
 
             {/* Summary Cards — Total Quantity, Total Value, then ONE card per fuel
             type that has been offloaded (was hardcoded to ONLY PMS + AGO, so

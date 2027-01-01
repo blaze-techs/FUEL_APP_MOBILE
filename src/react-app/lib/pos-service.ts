@@ -492,6 +492,40 @@ export async function adjustStock(
   return { success: true };
 }
 
+/** Goods that arrived: adds them to what is in stock now. */
+export async function receiveStock(
+  stationId: string,
+  productId: string,
+  quantity: number,
+  notes: string,
+  unitCost?: number,
+): Promise<{ success: boolean; newQuantity?: number; error?: string }> {
+  const { data: product, error } = await supabase
+    .from("products")
+    .select("stock_quantity, cost_price")
+    .eq("id", productId)
+    .single();
+  if (error || !product)
+    return { success: false, error: error?.message || "Product not found" };
+  const before = Number(product.stock_quantity) || 0;
+  const after = before + quantity;
+  const { error: failed } = await updateProductStock(
+    productId,
+    after,
+    stationId,
+    "restock",
+    quantity,
+    before,
+    null,
+    "delivery",
+    notes,
+    unitCost ?? product.cost_price,
+  );
+  return failed
+    ? { success: false, error: failed }
+    : { success: true, newQuantity: after };
+}
+
 // ─── Stock Transfer ─────────────────────────────────────────────────────────
 
 export async function createStockTransfer(transfer: StockTransfer): Promise<{
@@ -555,25 +589,71 @@ export async function completeStockTransfer(
     return { success: false, error: "Transfer not found" };
   }
 
-  // Update source station stock
+  if (transfer.status !== "pending")
+    return { success: false, error: "This transfer is already finished" };
+  const quantity = Number(transfer.quantity) || 0;
+
   const { data: fromProduct } = await supabase
     .from("products")
-    .select("stock_quantity, cost_price")
+    .select("*")
     .eq("id", transfer.product_id)
     .eq("station_id", transfer.from_station_id)
     .single();
+  if (!fromProduct)
+    return { success: false, error: "The product is no longer at the sender" };
+  if ((Number(fromProduct.stock_quantity) || 0) < quantity)
+    return {
+      success: false,
+      error: `Only ${Number(fromProduct.stock_quantity) || 0} left at the sending station`,
+    };
 
-  if (fromProduct) {
-    const newFromQty = Math.max(
-      0,
-      (fromProduct.stock_quantity || 0) - transfer.quantity,
-    );
+  // The receiving station's own row, made now when it has none, before
+  // anything is taken from the sender.
+  const { data: there } = await supabase
+    .from("products")
+    .select("id, sku, name, stock_quantity")
+    .eq("station_id", transfer.to_station_id);
+  const plain = (v: unknown) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase();
+  let toProduct =
+    (there || []).find(
+      (p) => plain(p.sku) && plain(p.sku) === plain(fromProduct.sku),
+    ) ?? (there || []).find((p) => plain(p.name) === plain(fromProduct.name));
+  if (!toProduct) {
+    const {
+      id: _id,
+      created_at: _created,
+      updated_at: _updated,
+      ...copy
+    } = fromProduct;
+    const { data: made, error: makeError } = await supabase
+      .from("products")
+      .insert({
+        ...copy,
+        station_id: transfer.to_station_id,
+        stock_quantity: 0,
+        owner_id: ownerId,
+      })
+      .select("id, sku, name, stock_quantity")
+      .single();
+    if (makeError || !made)
+      return {
+        success: false,
+        error: `The product could not be added at the other station: ${makeError?.message ?? ""}`,
+      };
+    toProduct = made;
+  }
+
+  {
+    const newFromQty = (Number(fromProduct.stock_quantity) || 0) - quantity;
     const { error: outErr } = await updateProductStock(
       transfer.product_id,
       newFromQty,
       transfer.from_station_id,
       "transfer_out",
-      -transfer.quantity,
+      -quantity,
       fromProduct.stock_quantity || 0,
       transferId,
       "transfer",
@@ -588,22 +668,17 @@ export async function completeStockTransfer(
     }
   }
 
-  // Update destination station stock (or create product there)
-  const { data: toProduct } = await supabase
-    .from("products")
-    .select("stock_quantity, cost_price")
-    .eq("id", transfer.product_id)
-    .eq("station_id", transfer.to_station_id)
-    .single();
-
+  // Each station has its own row for the same goods, so the other one is
+  // found by SKU or name. Looking for this station's row id over there never
+  // found anything, and what was sent simply disappeared.
   if (toProduct) {
-    const newToQty = (toProduct.stock_quantity || 0) + transfer.quantity;
+    const newToQty = (Number(toProduct.stock_quantity) || 0) + quantity;
     const { error: inErr } = await updateProductStock(
-      transfer.product_id,
+      toProduct.id,
       newToQty,
       transfer.to_station_id,
       "transfer_in",
-      transfer.quantity,
+      quantity,
       toProduct.stock_quantity || 0,
       transferId,
       "transfer",
@@ -634,6 +709,18 @@ export async function completeStockTransfer(
   return { success: true };
 }
 
+/** Call off a transfer that was not received. No stock has moved yet. */
+export async function cancelStockTransfer(
+  transferId: string,
+): Promise<{ success: boolean; error?: string }> {
+  const { error } = await supabase
+    .from("stock_transfers")
+    .update({ status: "cancelled" })
+    .eq("id", transferId)
+    .eq("status", "pending");
+  return error ? { success: false, error: error.message } : { success: true };
+}
+
 // ─── Stock Count ─────────────────────────────────────────────────────────────
 
 export async function processStockCount(
@@ -658,7 +745,8 @@ export async function processStockCount(
     if (!product) continue;
 
     const newQty = count.countedQuantity;
-    const variance = count.variance;
+    // Against the stock now: something may have been sold during the count.
+    const variance = newQty - (Number(product.stock_quantity) || 0);
 
     const { error: countError } = await updateProductStock(
       count.productId,
@@ -707,8 +795,10 @@ export async function recordWastage(
     return { success: false, error: "Product not found" };
   }
 
-  const previousQty = product.stock_quantity || 0;
-  const newQty = Math.max(0, previousQty - quantity);
+  const previousQty = Number(product.stock_quantity) || 0;
+  if (quantity > previousQty)
+    return { success: false, error: `Only ${previousQty} in stock` };
+  const newQty = previousQty - quantity;
 
   const { error: stockError } = await updateProductStock(
     productId,

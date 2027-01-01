@@ -104,6 +104,10 @@ async function ask(
 ): Promise<Response> {
   const text = `${r.prompt}\n\nThe JSON must match this schema, with every field present:\n${JSON.stringify(r.schema)}`;
   const signal = AbortSignal.timeout(80_000);
+  const plain =
+    r.mimeType === "text/plain"
+      ? Buffer.from(r.data, "base64").toString("utf8")
+      : null;
   if (s.provider === "anthropic")
     return fetch(s.url, {
       method: "POST",
@@ -121,14 +125,17 @@ async function ask(
           {
             role: "user",
             content: [
-              {
-                type: r.mimeType === "application/pdf" ? "document" : "image",
-                source: {
-                  type: "base64",
-                  media_type: r.mimeType,
-                  data: r.data,
-                },
-              },
+              plain !== null
+                ? { type: "text", text: plain }
+                : {
+                    type:
+                      r.mimeType === "application/pdf" ? "document" : "image",
+                    source: {
+                      type: "base64",
+                      media_type: r.mimeType,
+                      data: r.data,
+                    },
+                  },
               { type: "text", text },
             ],
           },
@@ -150,10 +157,12 @@ async function ask(
           role: "user",
           content: [
             { type: "text", text },
-            {
-              type: "image_url",
-              image_url: { url: `data:${r.mimeType};base64,${r.data}` },
-            },
+            plain !== null
+              ? { type: "text", text: plain }
+              : {
+                  type: "image_url",
+                  image_url: { url: `data:${r.mimeType};base64,${r.data}` },
+                },
           ],
         },
       ],

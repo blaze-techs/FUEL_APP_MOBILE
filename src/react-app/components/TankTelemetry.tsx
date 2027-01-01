@@ -5,7 +5,8 @@
  * shared `tank_readings` cloud list (same as TankMonitor) — components
  * cross-link (this is not a new duplicate widget but an ingest front).
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
 import {
   AlertTriangle,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   Fuel,
   Plus,
   Trash2,
+  Upload,
   Wifi,
 } from "lucide-react";
 import { useStations } from "@/react-app/context/StationContext";
@@ -32,10 +34,36 @@ interface TelemetryReading extends TankReading {
   source: string;
 }
 
+// Shown as an example only: loading it used to put made-up levels in the book.
 const SAMPLE = `[
   {"product": "Super Petrol", "level_liters": 4320.5, "temperature": 22.4, "water_mm": 0.8},
   {"product": "Diesel", "level_liters": 2500, "temperature": 23.1, "water_mm": 5.2}
 ]`;
+
+/** A table with a heading row, as gauges export it. */
+function fromCsv(raw: string): Array<Record<string, string>> | null {
+  const rows = raw
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.split(/[;\t,]/).map((c) => c.trim().replace(/^"|"$/g, "")));
+  const head = (rows[0] || []).map((h) => h.toLowerCase());
+  const at = (re: RegExp) => head.findIndex((h) => re.test(h));
+  const cols = {
+    product: at(/product|fuel|grade|tank/),
+    level_liters: at(/level|litre|liter|volume/),
+    temperature: at(/temp/),
+    water_mm: at(/water/),
+    timestamp: at(/time|date/),
+  };
+  if (rows.length < 2 || cols.product < 0 || cols.level_liters < 0) return null;
+  return rows.slice(1).map((r) =>
+    Object.fromEntries(
+      Object.entries(cols)
+        .filter(([, i]) => i >= 0 && r[i])
+        .map(([k, i]) => [k, r[i]]),
+    ),
+  );
+}
 
 const SOURCE_LABEL = "telemetry-ingest";
 
@@ -45,6 +73,8 @@ export default function TankTelemetry() {
   const { data: readings, setData: setReadings } = useCloudKV<
     TelemetryReading[]
   >(CLOUD_KEYS.tankReadings, stationId, []);
+  const { book } = useTankReadings(stationId);
+  const file = useRef<HTMLInputElement>(null);
 
   const [open, setOpen] = useState(true);
   const [payload, setPayload] = useState("");
@@ -61,9 +91,11 @@ export default function TankTelemetry() {
     try {
       obj = JSON.parse(raw);
     } catch {
-      throw new Error(
-        "Payload must be valid JSON (array of readings or single object).",
-      );
+      obj = fromCsv(raw);
+      if (!obj)
+        throw new Error(
+          "This is neither JSON nor a table with a fuel and a level column.",
+        );
     }
     const list = Array.isArray(obj) ? obj : [obj];
     const out: TelemetryReading[] = [];
@@ -82,11 +114,19 @@ export default function TankTelemetry() {
       if (!Number.isFinite(measured) || measured < 0) continue;
       const canonical =
         normalizeFuelType(String(productRaw)) || String(productRaw);
-      // Expected level is optional; if missing, rely on classifyReading default (0).
+      const at = new Date(
+        String(r.timestamp ?? r.date ?? r.time ?? new Date().toISOString()),
+      );
+      const when = Number.isNaN(at.getTime()) ? new Date() : at;
+      // Without a level from the gauge, a fresh reading is compared with the
+      // book. An old one has no book level to compare with.
+      const fresh = Date.now() - when.getTime() < 12 * 3600_000;
       const expected =
         expectedRaw != null && Number.isFinite(Number(expectedRaw))
           ? Number(expectedRaw)
-          : 0;
+          : fresh
+            ? (book[canonical]?.litres ?? 0)
+            : 0;
       const water =
         waterRaw !== undefined && waterRaw !== null
           ? Number(waterRaw)
@@ -98,7 +138,7 @@ export default function TankTelemetry() {
         id: `tel_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${out.length}`,
         fuelType: canonical,
         label: getFuelLabel(String(productRaw)),
-        date: new Date().toISOString(),
+        date: when.toISOString(),
         measuredLevel: measured,
         temperature: temp,
         waterMm: water,
@@ -125,9 +165,22 @@ export default function TankTelemetry() {
         toastError("No usable readings found in the payload.");
         return;
       }
-      setReadings((prev) => [...parsed, ...(prev as TelemetryReading[])]);
+      // The same export pasted twice is not two readings.
+      const known = new Set(
+        readings.map((r) => `${r.fuelType}|${r.date}|${r.measuredLevel}`),
+      );
+      const fresh = parsed.filter(
+        (r) => !known.has(`${r.fuelType}|${r.date}|${r.measuredLevel}`),
+      );
+      if (!fresh.length) {
+        toastError("These readings are saved already.");
+        return;
+      }
+      setReadings((prev) =>
+        [...fresh, ...(prev as TelemetryReading[])].slice(0, 1000),
+      );
       toastSuccess(
-        `Ingested ${parsed.length} telemetry reading(s) into Tank Monitor.`,
+        `${fresh.length} reading${fresh.length === 1 ? "" : "s"} added to Tank Monitor.`,
       );
       setPayload("");
     } catch (e) {
@@ -181,8 +234,8 @@ export default function TankTelemetry() {
               Telemetry Ingest (ATG / GPS telematics)
             </h3>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Paste readings exported from your automatic tank gauge (JSON) to
-              update tank levels.
+              Paste or choose an export of your automatic tank gauge, JSON or
+              CSV, to update the tank levels.
             </p>
           </div>
         </div>
@@ -203,31 +256,45 @@ export default function TankTelemetry() {
           <div className="flex items-start gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 p-3 text-xs text-blue-800 dark:text-blue-300">
             <Wifi className="w-4 h-4 mt-0.5 shrink-0" />
             <p>
-              Paste an ATG/GPS JSON payload (array or single object). Fields
-              accepted: <code>product/fuelType</code>,{" "}
-              <code>level_liters/level/measuredLevel</code>,{" "}
-              <code>expected</code>, <code>temperature</code>,{" "}
-              <code>water_mm</code>. Ingested readings are tagged{" "}
-              <code>{SOURCE_LABEL}</code> so the Tank Monitor can still
-              distinguish manual entries.
+              Columns or fields that are read: product, level_liters,
+              temperature, water_mm, timestamp and, if your gauge gives it,
+              expected.
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2">
             <button
+              type="button"
               className="btn btn-secondary"
-              onClick={() => setPayload(SAMPLE)}
+              onClick={() => file.current?.click()}
             >
-              Fill sample payload
+              <Upload className="w-4 h-4" /> Choose file
             </button>
+            <input
+              ref={file}
+              type="file"
+              data-intake="off"
+              accept=".json,.csv,.txt"
+              className="hidden"
+              aria-label="Gauge export"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void f.text().then(setPayload);
+              }}
+            />
             <button
               disabled={busy}
               className="btn btn-primary"
               onClick={handleIngest}
             >
-              <Plus className="w-4 h-4" /> Ingest
+              <Plus className="w-4 h-4" /> Add readings
             </button>
-            <button className="btn btn-secondary" onClick={exportCsv}>
+            <button
+              className="btn btn-secondary"
+              disabled={!ingested.length}
+              onClick={exportCsv}
+            >
               <Download className="w-4 h-4" /> Export
             </button>
           </div>
@@ -288,7 +355,7 @@ export default function TankTelemetry() {
           ) : (
             <div className="rounded border border-dashed p-4 text-center text-xs text-gray-500">
               <CloudOff className="w-6 h-6 mx-auto mb-2 text-gray-400" />
-              No telemetry readings ingested yet.
+              No gauge readings yet.
             </div>
           )}
         </>

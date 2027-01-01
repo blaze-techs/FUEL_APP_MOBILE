@@ -9,13 +9,11 @@
 import { AlertTriangle, Gauge } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useStations } from "@/react-app/context/StationContext";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import {
-  CLOUD_KEYS,
-  type TankReading,
-} from "@/react-app/lib/forecourt-features";
+import type { TankReading } from "@/react-app/lib/forecourt-features";
 import { computeAnomalies } from "@/react-app/lib/theft-anomaly";
-import { toastSuccess } from "@/react-app/lib/toast";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
 const THRESHOLD_KEY = "theft_anomaly_threshold_pct";
 const DEFAULT_THRESHOLD = 3;
@@ -23,11 +21,7 @@ const DEFAULT_THRESHOLD = 3;
 export default function TheftAnomalyDetector() {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const { data: readings } = useCloudKV<TankReading[]>(
-    CLOUD_KEYS.tankReadings,
-    stationId,
-    [],
-  );
+  const { readings } = useTankReadings(stationId);
   const { data: threshold, setData: setThreshold } = useCloudKV<number>(
     THRESHOLD_KEY,
     stationId,
@@ -42,11 +36,13 @@ export default function TheftAnomalyDetector() {
 
   const handleApply = (value: string) => {
     const n = parseFloat(value || input);
-    if (Number.isFinite(n) && n > 0) {
-      setThreshold(n);
-      setInput("");
-      toastSuccess(`Anomaly threshold set to ${n}%.`);
+    if (!(Number.isFinite(n) && n > 0 && n <= 100)) {
+      toastError("Enter a percentage above 0, up to 100.");
+      return;
     }
+    setThreshold(n);
+    setInput("");
+    toastSuccess(`Losses above ${n}% are flagged now.`);
   };
 
   return (
@@ -67,6 +63,8 @@ export default function TheftAnomalyDetector() {
         <div className="flex gap-1 items-center">
           <input
             className="input w-20"
+            inputMode="decimal"
+            aria-label="Loss to flag, in percent"
             placeholder={`${threshold ?? DEFAULT_THRESHOLD}%`}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -81,7 +79,8 @@ export default function TheftAnomalyDetector() {
       </div>
       {readings.length === 0 ? (
         <p className="text-xs text-gray-500">
-          No tank readings yet. Add readings in Tank Monitor / Telemetry Ingest.
+          No tank readings yet. Close a shift with a dipstick, or record one
+          above.
         </p>
       ) : anomalies.length === 0 ? (
         <p className="text-xs text-gray-500 rounded border p-2">
@@ -89,7 +88,7 @@ export default function TheftAnomalyDetector() {
         </p>
       ) : (
         <ul className="space-y-1.5">
-          {anomalies.map((a) => (
+          {anomalies.slice(0, 20).map((a) => (
             <li
               key={a.id}
               className="rounded border p-2 text-sm flex flex-wrap items-center gap-2"

@@ -1740,6 +1740,41 @@ class CloudStorageService {
     stationId: string | undefined,
     callback: (value: T | null) => void,
   ): () => void {
+    const here = `${key}|${stationId ?? ""}`;
+    const cbs = this.openScreens.get(here) ?? new Set();
+    this.openScreens.set(here, cbs);
+    const own = callback as (value: unknown) => void;
+    cbs.add(own);
+    const stop = this.subscribeRemote(key, stationId, callback);
+    return () => {
+      cbs.delete(own);
+      if (!cbs.size) this.openScreens.delete(here);
+      stop();
+    };
+  }
+
+  private openScreens = new Map<string, Set<(value: unknown) => void>>();
+
+  /**
+   * Save a value and show it on every screen that is open here. `set` alone
+   * tells other devices, but a screen of this page kept its old copy and could
+   * write it back over the new one.
+   */
+  async setAndShow<T = Json>(
+    key: string,
+    value: T,
+    stationId?: string,
+  ): Promise<void> {
+    await this.set(key, value, stationId);
+    for (const cb of this.openScreens.get(`${key}|${stationId ?? ""}`) ?? [])
+      cb(value);
+  }
+
+  private subscribeRemote<T = Json>(
+    key: string,
+    stationId: string | undefined,
+    callback: (value: T | null) => void,
+  ): () => void {
     // EGRESS-SAVER: when the user has disabled Realtime (Data Manager →
     // Storage & Egress), open NO channels. Cross-device sync falls back to
     // the read-through cache + manual refresh. This is the single biggest

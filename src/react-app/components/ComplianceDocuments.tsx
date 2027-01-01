@@ -1310,6 +1310,7 @@ export default function ComplianceDocuments({
                 </label>
                 <input
                   type="file"
+                  data-intake="permit"
                   accept=".pdf,image/*,.txt,.csv,.doc,.docx"
                   onChange={(e) =>
                     void handleEditorFile(e.target.files?.[0] || null)
@@ -1411,6 +1412,7 @@ export default function ComplianceDocuments({
               </label>
               <input
                 type="file"
+                data-intake="permit"
                 accept=".pdf,image/*,.txt,.csv,.doc,.docx"
                 onChange={(e) => setRenewFile(e.target.files?.[0] || null)}
                 className="block w-full text-sm text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100"

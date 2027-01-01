@@ -10,12 +10,12 @@
  */
 import { AlarmClock, Fuel, ShoppingCart, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useFuel } from "@/react-app/context/FuelContext";
+import { todayLocalISO } from "@/react-app/lib/dates";
+import { dailyUse } from "@/react-app/lib/tank-book";
 import { useStations } from "@/react-app/context/StationContext";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import {
-  CLOUD_KEYS,
-  type TankReading,
-} from "@/react-app/lib/forecourt-features";
 import {
   computeReplenishmentSuggestions,
   DEFAULT_TARGET_DAYS,
@@ -30,11 +30,7 @@ export default function AutoReplenishment() {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
 
-  const { data: readings } = useCloudKV<TankReading[]>(
-    CLOUD_KEYS.tankReadings,
-    stationId,
-    [],
-  );
+  const { readings, book } = useTankReadings(stationId);
   const { data: targetDays, setData: setTargetDays } = useCloudKV<number>(
     TARGET_KEY,
     stationId,
@@ -48,22 +44,30 @@ export default function AutoReplenishment() {
 
   const [targetInput, setTargetInput] = useState("");
 
+  const { state } = useFuel();
   const suggestions = useMemo(
     () =>
       computeReplenishmentSuggestions(
         readings || [],
         targetDays ?? DEFAULT_TARGET_DAYS,
+        { use: dailyUse(state.salesHistory), book },
       ),
-    [readings, targetDays],
+    [readings, targetDays, state.salesHistory, book],
   );
+  // Put aside for the day only: tomorrow the tank is lower.
+  const today = todayLocalISO();
+  const mark = (id: string) => `${id}|${today}`;
 
   const visibleQueue = suggestions.filter(
-    (s) => s.status !== "ok" && !(dismissed || []).includes(s.id),
+    (s) => s.status !== "ok" && !(dismissed || []).includes(mark(s.id)),
   );
 
   const handleDismiss = (id: string) => {
-    setDismissed([...(dismissed || []), id]);
-    toastSuccess("Suggestion dismissed. It will re-appear on next edit.");
+    setDismissed([
+      ...(dismissed || []).filter((d) => d.endsWith(`|${today}`)),
+      mark(id),
+    ]);
+    toastSuccess("Put aside for today.");
   };
 
   const handleApplyTarget = () => {
@@ -84,11 +88,11 @@ export default function AutoReplenishment() {
           <ShoppingCart className="w-5 h-5 text-emerald-500" />
           <div>
             <h4 className="font-bold text-gray-900 dark:text-white">
-              Auto-Replenishment (eVMI)
+              When to order fuel
             </h4>
             <p className="text-xs text-gray-500">
-              Computed continuously from tank readings — orders suggested when
-              stock drops below your days-cover target.
+              From what is in the tanks and what was sold a day in the last 14
+              days. Target: {targetDays ?? DEFAULT_TARGET_DAYS} days of stock.
             </p>
           </div>
         </div>
@@ -113,9 +117,10 @@ export default function AutoReplenishment() {
       </div>
 
       {visibleQueue.length === 0 ? (
-        <p className="text-sm text-emerald-600 dark:text-emerald-400">
-          All fuel levels are within the target days cover. No orders suggested
-          right now.
+        <p className="text-sm text-emerald-700 dark:text-emerald-400">
+          {suggestions.some((s) => s.avgDailyUsage > 0)
+            ? "Every tank has enough for the target days."
+            : "Close a few shifts with a dipstick first, then this can be worked out."}
         </p>
       ) : (
         <div className="space-y-2">
@@ -168,8 +173,7 @@ export default function AutoReplenishment() {
 
       <div className="text-xs text-gray-500 flex items-center gap-1">
         <AlarmClock className="w-3 h-3" />
-        Suggested quantities restore stock to your target days cover from real
-        usage velocity. Dismissed items may re-appear as stock changes.
+        The quantity fills the tank up to your target days of sales.
       </div>
     </div>
   );

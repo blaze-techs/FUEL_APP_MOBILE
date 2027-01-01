@@ -12,6 +12,8 @@
  * using the established cloudStorageService / useCloudKV pattern.
  */
 
+import { normalizeFuelType } from "@/react-app/config/pricing";
+
 export const CLOUD_KEYS = {
   tankReadings: "tank_monitor_readings",
   daybook: "daybook_entries",
@@ -48,6 +50,8 @@ export interface TankReading {
   variancePct: number;
   /** ok | variance | water | low */
   status: "ok" | "variance" | "water" | "low";
+  /** Absent when typed in Tank Monitor. */
+  source?: string;
 }
 
 export const WATER_ALERT_MM = 5;
@@ -85,6 +89,22 @@ export interface TankCalibration {
   /** tank length in mm (informational, stored for audit) */
   lengthMm: number;
 }
+
+/** Litres each fuel's tanks can hold together. */
+export function capacities(
+  tanks: TankCalibration[] | undefined,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const t of Array.isArray(tanks) ? tanks : []) {
+    const id = normalizeFuelType(t.fuelType) || t.fuelType.toLowerCase();
+    out[id] = (out[id] || 0) + (Number(t.capacity) || 0);
+  }
+  return out;
+}
+
+/** Litres a horizontal cylinder of this size holds. */
+export const cylinderLitres = (diameterMm: number, lengthMm: number) =>
+  (Math.PI / 4) * diameterMm * diameterMm * lengthMm * 1e-6;
 
 export function cylinderVolumeFraction(
   dipMm: number,

@@ -24,6 +24,11 @@ export const DEFAULT_TARGET_DAYS = 7;
 export function computeReplenishmentSuggestions(
   readings: TankReading[],
   targetDays = DEFAULT_TARGET_DAYS,
+  /** Litres really sold a day, and what the book says is left. */
+  known: {
+    use?: Record<string, number>;
+    book?: Record<string, { litres: number }>;
+  } = {},
 ): ReplenishmentSuggestion[] {
   if (!readings || readings.length === 0) return [];
   const byFuel = new Map<string, TankReading[]>();
@@ -49,8 +54,12 @@ export function computeReplenishmentSuggestions(
       const drop = sorted[i - 1].expectedLevel - sorted[i].expectedLevel;
       if (drop > 0) usageTotal += drop;
     }
-    const avgDailyUsage = usageTotal / spanDays;
-    const currentStock = Math.max(0, last.measuredLevel);
+    const avgDailyUsage = known.use?.[fuelType] ?? usageTotal / spanDays;
+    // Fuel sold or offloaded since the last reading counts too.
+    const currentStock = Math.max(
+      0,
+      known.book?.[fuelType]?.litres ?? last.measuredLevel,
+    );
     const daysToEmpty =
       avgDailyUsage > 0 ? currentStock / avgDailyUsage : Infinity;
     const suggestedQty = Math.max(

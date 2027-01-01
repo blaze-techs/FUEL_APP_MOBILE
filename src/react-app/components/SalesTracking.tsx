@@ -46,7 +46,10 @@ import {
   getCurrencySymbol,
   resolveCurrencySymbol,
 } from "@/react-app/lib/currency";
-import { switchToTab } from "@/react-app/lib/mpesa-integration-service";
+import {
+  onTabPayload,
+  switchToTab,
+} from "@/react-app/lib/mpesa-integration-service";
 import ImageCropper from "@/react-app/components/ImageCropper";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
 import { ocrImage, extractPdfTextSmart } from "@/react-app/lib/ocr-service";
@@ -255,6 +258,28 @@ export default function SalesTracking() {
   );
   /** Manual Entry: one shift in the form, or many reports at once. */
   const [entryMode, setEntryMode] = useState<"single" | "batch">("single");
+  /** Bumped when another screen hands reports over, to start Batch afresh. */
+  const [batchRun, setBatchRun] = useState(0);
+  const [pages, setPages] = useState<{ id: string; files: File[] } | null>(
+    null,
+  );
+  useEffect(() => {
+    let last = "";
+    return onTabPayload("sales", (raw) => {
+      const p = (raw || {}) as { intake?: string; files?: File[] };
+      // The same hand-over is announced several times.
+      if (!p.intake || p.intake === last) return;
+      last = p.intake;
+      if (p.files) {
+        setView("close");
+        setPages({ id: p.intake, files: p.files });
+      } else {
+        setView("form");
+        setEntryMode("batch");
+        setBatchRun((n) => n + 1);
+      }
+    });
+  }, []);
   /** Shift picked in History, to open in Close Shift. */
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [tillBreakdown, setTillBreakdown] = useState<number[]>([]);
@@ -2332,6 +2357,7 @@ export default function SalesTracking() {
           )}
           fuels={trackedFuelTypes}
           openKey={openKey}
+          handed={pages}
           onOpenMonth={() => setView("month")}
         />
       )}
@@ -2376,7 +2402,7 @@ export default function SalesTracking() {
         </div>
       )}
       {view === "form" && entryMode === "batch" && (
-        <BatchEntry stationId={stationId} />
+        <BatchEntry key={batchRun} stationId={stationId} />
       )}
 
       <div
@@ -3910,6 +3936,7 @@ export default function SalesTracking() {
         {/* Hidden file inputs */}
         <input
           type="file"
+          data-intake="shift"
           ref={cameraInputRef}
           onChange={handleFileChange}
           accept="image/*"
@@ -3918,6 +3945,7 @@ export default function SalesTracking() {
         />
         <input
           type="file"
+          data-intake="shift"
           ref={fileInputRef}
           onChange={handleFileChange}
           accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"

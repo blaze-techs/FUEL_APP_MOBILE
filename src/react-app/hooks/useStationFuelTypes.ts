@@ -21,6 +21,7 @@ import {
   onFuelPriceChange,
   onFuelTypeChange,
 } from "@/react-app/lib/fuel-interlink-bus";
+import { useCurrentStationId } from "@/react-app/context/StationContext";
 import { resolveMarketCountry } from "@/react-app/lib/station-market";
 import { findInFuelList, isFuelNamed } from "@/react-app/lib/station-fuel-list";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
@@ -96,9 +97,13 @@ export interface StationFuelTypesApi {
  * fall back to static/regulator/market data.
  */
 export function useStationFuelTypes(
-  stationId?: string,
+  station?: string,
   _legacyFallbackToStatic = false,
 ): StationFuelTypesApi {
+  // Many screens call this without naming a station. They mean the open one,
+  // but got an empty fuel list.
+  const open = useCurrentStationId();
+  const stationId = station ?? open;
   const [fuelTypes, setFuelTypes] = useState<CustomFuelType[]>([]);
   const [loading, setLoading] = useState(true);
   const fuelTypesRef = useRef<CustomFuelType[]>([]);

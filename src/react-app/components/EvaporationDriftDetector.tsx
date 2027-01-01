@@ -9,11 +9,9 @@
 import { FlaskConical, Info } from "lucide-react";
 import { useMemo } from "react";
 import { useStations } from "@/react-app/context/StationContext";
+import { useTankReadings } from "@/react-app/hooks/useTankReadings";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import {
-  CLOUD_KEYS,
-  type TankReading,
-} from "@/react-app/lib/forecourt-features";
+import type { TankReading } from "@/react-app/lib/forecourt-features";
 
 const THRESHOLD_KEY = "theft_anomaly_threshold_pct";
 
@@ -29,11 +27,7 @@ interface DriftHit {
 export default function EvaporationDriftDetector() {
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const { data: readings } = useCloudKV<TankReading[]>(
-    CLOUD_KEYS.tankReadings,
-    stationId,
-    [],
-  );
+  const { readings } = useTankReadings(stationId);
   const { data: thresholdPct } = useCloudKV<number>(
     THRESHOLD_KEY,
     stationId,
@@ -55,26 +49,30 @@ export default function EvaporationDriftDetector() {
       let lossTotal = 0;
       let lossReadings = 0;
       let totalLoss = 0;
+      let pctTotal = 0;
       for (const r of sorted) {
+        // A first reading has no book level to compare with.
+        if (!(r.expectedLevel > 0)) continue;
         const loss = r.expectedLevel - r.measuredLevel;
         if (loss > 0) {
           const pct = r.expectedLevel > 0 ? (loss / r.expectedLevel) * 100 : 0;
           // slow drift = per-reading loss above threshold but below a sudden
           // theft drop (theft detector flags jumps; drift is a persistent base)
-          if (pct >= threshold && pct < threshold * 4) {
+          // The same threshold as the theft detector, seen from below: a loss
+          // that stays under it each time, and comes back every time.
+          if (pct >= 0.2 && pct < threshold) {
             lossTotal += loss;
             lossReadings += 1;
+            pctTotal += pct;
+            totalLoss += loss;
           }
-          totalLoss += loss;
         }
       }
-      if (lossReadings >= 2) {
+      // Most readings short by a little is a pattern; one or two is not.
+      const compared = sorted.filter((r) => r.expectedLevel > 0).length;
+      if (lossReadings >= 3 && lossReadings > compared * 0.6) {
         const avgLossPerReading = lossTotal / lossReadings;
-        const first = sorted[0];
-        const avgLossPct =
-          first.expectedLevel > 0
-            ? (avgLossPerReading / first.expectedLevel) * 100
-            : 0;
+        const avgLossPct = pctTotal / lossReadings;
         out.push({
           fuelType,
           label: sorted[sorted.length - 1].label || fuelType,
@@ -98,8 +96,8 @@ export default function EvaporationDriftDetector() {
               Evaporation &amp; Meter-Drift Detector
             </h4>
             <p className="text-xs text-gray-500">
-              Slow persistent losses (Advatech anomaly detection): meter drift /
-              evaporation, distinct from sudden theft drops.
+              A small loss that comes back at almost every reading: a meter that
+              gives too much, a leaking joint, or evaporation.
             </p>
           </div>
         </div>

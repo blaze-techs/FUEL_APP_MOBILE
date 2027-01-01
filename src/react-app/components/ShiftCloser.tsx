@@ -182,12 +182,15 @@ export default function ShiftCloser({
   prices,
   fuels,
   openKey,
+  handed,
   onOpenMonth,
 }: {
   stationId?: string;
   prices: Record<string, number>;
   fuels: string[];
   openKey: string | null;
+  /** Notebook photos uploaded on another screen. */
+  handed?: { id: string; files: File[] } | null;
   onOpenMonth: () => void;
 }) {
   const { state, dispatch } = useFuel();
@@ -302,6 +305,13 @@ export default function ShiftCloser({
     );
     if (images.length) setPhotos({ key, files: [...files, ...images] });
   };
+
+  const taken = useRef("");
+  useEffect(() => {
+    if (!handed || handed.id === taken.current) return;
+    taken.current = handed.id;
+    setPhotos({ key, files: handed.files });
+  }, [handed, key]);
 
   /* Reading ----------------------------------------------------------- */
   /** Photos already read. Each is read once, so corrections are not undone. */
@@ -669,6 +679,7 @@ export default function ShiftCloser({
               <input
                 ref={camera}
                 type="file"
+                data-intake="shift"
                 accept="image/*"
                 capture="environment"
                 className="hidden"
@@ -680,6 +691,7 @@ export default function ShiftCloser({
               <input
                 ref={gallery}
                 type="file"
+                data-intake="shift"
                 accept="image/*"
                 multiple
                 className="hidden"

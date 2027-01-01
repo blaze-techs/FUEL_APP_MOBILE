@@ -141,6 +141,7 @@ export default function DataRecovery({ onRestore }: DataRecoveryProps) {
           <label className="w-full">
             <input
               type="file"
+              data-intake="off"
               accept=".json"
               onChange={handleImport}
               className="hidden"

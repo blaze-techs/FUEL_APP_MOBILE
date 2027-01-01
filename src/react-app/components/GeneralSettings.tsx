@@ -689,6 +689,7 @@ export default function GeneralSettings() {
               <Upload size={12} /> Import
               <input
                 type="file"
+                data-intake="off"
                 accept=".json"
                 onChange={importSettings}
                 className="hidden"
@@ -1033,6 +1034,7 @@ function CompanyProfileTab({
             <input
               ref={fileInputRef}
               type="file"
+              data-intake="off"
               accept="image/png,image/jpeg,image/svg+xml,image/webp"
               onChange={onLogoChange}
               className="hidden"
