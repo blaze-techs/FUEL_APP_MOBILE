@@ -311,6 +311,16 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     ],
   },
   {
+    hostTab: "projtime",
+    kind: "subtabbar",
+    subTabs: [
+      { id: "projects", label: "Projects", keywords: "tasks job" },
+      { id: "times", label: "Hours", keywords: "timer timesheet" },
+      { id: "week", label: "Week", keywords: "timesheet" },
+      { id: "summary", label: "Summary", keywords: "budget cost" },
+    ],
+  },
+  {
     hostTab: "communication",
     kind: "buttons",
     subTabs: [

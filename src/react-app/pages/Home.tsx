@@ -85,6 +85,7 @@ const InventoryManagement = lazy(
 const CustomerLoyalty = lazy(
   () => import("@/react-app/components/CustomerLoyalty"),
 );
+import PhoneBar from "@/react-app/components/PhoneBar";
 const AuditTrail = lazy(() => import("@/react-app/components/AuditTrail"));
 const CreditManagement = lazy(
   () => import("@/react-app/components/CreditManagement"),
@@ -994,6 +995,7 @@ function HomeContent() {
 
           {/* Mobile Bottom Navigation - NO duplicate AI here */}
           <DocumentIntake canOpen={canAccessTab} />
+          <PhoneBar onCallScreen={activeTab === "communication"} />
           <MobileBottomNav
             activeTab={activeTab}
             onTabChange={(tab) => {

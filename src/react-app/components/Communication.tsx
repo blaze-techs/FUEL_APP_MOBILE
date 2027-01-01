@@ -1,2041 +1,1713 @@
-import { useState, useEffect, useRef } from "react";
+/* Communication: everyone the station knows, writing to one or to many of
+ * them, ready texts, the phone, complaints, and the message services. */
 import {
-  Users,
-  Send,
-  MessageSquare,
-  Mail,
-  Phone,
-  Search,
-  Plus,
-  Edit,
-  Trash2,
-  Clock,
-  CheckCircle,
-  XCircle,
-  User,
-  MessageCircleMore,
   Archive,
-  Star,
+  Check,
   Download,
-  Settings as SettingsIcon,
+  FileText,
+  Mail,
+  MessageSquare,
   MessageSquareWarning,
-  Headphones,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  Send,
+  Settings,
+  Star,
+  Trash2,
+  Upload,
+  Users,
 } from "lucide-react";
-import { useFuel } from "@/react-app/context/FuelContext";
+import { useCallback, useMemo, useRef, useState } from "react";
+import CallCenter from "@/react-app/components/CallCenter";
+import CustomerComplaintsLog from "@/react-app/components/CustomerComplaintsLog";
+import SubTabBar from "@/react-app/components/SubTabBar";
+import {
+  Ask,
+  Empty,
+  Field,
+  inputClass,
+  Stat,
+} from "@/react-app/components/ui/Bits";
+import { getRegionalConfig } from "@/react-app/config/regions";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
-import ComplaintsPanel from "@/react-app/components/ComplaintsPanel";
-import CallCenter from "@/react-app/components/CallCenter";
-import cloudStorageService from "@/react-app/lib/cloud-storage-service";
-import { resolveCurrencySymbol } from "@/react-app/lib/currency";
-import { toastSuccess, toastError } from "@/react-app/lib/toast";
-import { isWindowVisible } from "@/react-app/lib/visibility";
-import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
-import MiniSiteLink from "@/react-app/components/MiniSiteLink";
+import {
+  GROUPS,
+  usePeople,
+  type Contact,
+  type Group,
+  type Person,
+} from "@/react-app/hooks/usePeople";
+import {
+  useSubTabDeepLink,
+  type SubTabPayload,
+} from "@/react-app/hooks/useSubTabDeepLink";
+import { getCurrencySymbol } from "@/react-app/lib/currency";
 import { todayLocalISO } from "@/react-app/lib/dates";
-import SubTabBar from "@/react-app/components/SubTabBar";
-
-interface Contact {
-  id: string;
-  name: string;
-  phone: string;
-  email: string;
-  company: string;
-  tags: string[];
-  balance: number;
-  lastContact: string;
-  notes: string;
-  starred: boolean;
-}
+import { downloadCsv, parseCsv } from "@/react-app/lib/forecourt-features";
+import {
+  CHANNELS,
+  fillIn,
+  isReady,
+  missingFor,
+  NO_COMM_CONFIG,
+  openMessage,
+  sendBy,
+  smsParts,
+  type Channel,
+  type CommConfig,
+} from "@/react-app/lib/messaging";
+import { sameNumber } from "@/react-app/lib/phone";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
+import { formatNumber } from "@/react-app/utils/formatUtils";
 
 interface Message {
   id: string;
   contactId: string;
-  type: "sms" | "email" | "call";
+  /** Kept with the message: the person may have no contact entry. */
+  name?: string;
+  to?: string;
+  type: Channel | "call";
   content: string;
   subject?: string;
+  /** "pending": opened in the phone's own app, or never sent. */
   status: "sent" | "delivered" | "failed" | "pending";
+  error?: string;
   timestamp: string;
   sentBy: string;
 }
-
-interface MessageTemplate {
+interface Template {
   id: string;
   name: string;
-  type: "sms" | "email";
+  type: Channel;
   subject?: string;
   content: string;
   category: string;
 }
+/** Shown until the station writes its own. */
+const READY_TEXTS: Omit<Template, "id">[] = [
+  {
+    name: "Balance reminder",
+    type: "sms",
+    category: "payment",
+    content:
+      "Hello {name}, your balance at {station} is {balance}. Kindly pay when you can. Thank you.",
+  },
+  {
+    name: "New price",
+    type: "sms",
+    category: "price",
+    content: "Hello {name}, fuel prices at {station} changed today, {date}.",
+  },
+  {
+    name: "Thank you",
+    type: "whatsapp",
+    category: "general",
+    content: "Thank you for fuelling with {station}, {name}. See you again.",
+  },
+];
+const KINDS = ["general", "payment", "price", "order", "staff"];
+const newId = (p: string) =>
+  `${p}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const list = <T,>(v: T[] | null | undefined): T[] =>
+  Array.isArray(v) ? v.filter(Boolean) : [];
+const when = (at: string) => {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime())
+    ? ""
+    : d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+};
+type View =
+  "contacts" | "messages" | "templates" | "calls" | "complaints" | "settings";
 
-/**
- * Normalize a contact from cloud/localStorage so it always has every field
- * the UI expects. Cloud data may be partial (from older app versions, API
- * imports, or cross-device sync where the record was created with a subset of
- * fields). Without this, rendering crashes with
- * "Cannot read properties of undefined (reading 'map')" etc.
- */
-function normalizeContact(c: Partial<Contact> | null | undefined): Contact {
-  const id =
-    c?.id || `ct_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return {
-    id,
-    name: c?.name ?? "",
-    phone: c?.phone ?? "",
-    email: c?.email ?? "",
-    company: c?.company ?? "",
-    tags: Array.isArray(c?.tags) ? c.tags : [],
-    balance: typeof c?.balance === "number" ? c.balance : 0,
-    lastContact: c?.lastContact ?? "",
-    notes: c?.notes ?? "",
-    starred: typeof c?.starred === "boolean" ? c.starred : false,
-  };
-}
-
-function normalizeMessage(m: Partial<Message> | null | undefined): Message {
-  const id =
-    m?.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return {
-    id,
-    contactId: m?.contactId ?? "",
-    type: m?.type === "email" || m?.type === "call" ? m.type : "sms",
-    content: m?.content ?? "",
-    subject: m?.subject,
-    status:
-      m?.status === "sent" ||
-      m?.status === "delivered" ||
-      m?.status === "failed" ||
-      m?.status === "pending"
-        ? m.status
-        : "pending",
-    timestamp: m?.timestamp ?? "",
-    sentBy: m?.sentBy ?? "",
-  };
-}
-
-function normalizeTemplate(
-  t: Partial<MessageTemplate> | null | undefined,
-): MessageTemplate {
-  const id =
-    t?.id || `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return {
-    id,
-    name: t?.name ?? "",
-    type: t?.type === "email" ? t.type : "sms",
-    subject: t?.subject,
-    content: t?.content ?? "",
-    category: t?.category ?? "general",
-  };
-}
-
-function normalizeContacts(arr: unknown): Contact[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.map((c) => normalizeContact(c as Partial<Contact>));
-}
-
-function normalizeMessages(arr: unknown): Message[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.map((m) => normalizeMessage(m as Partial<Message>));
-}
-
-function normalizeTemplates(arr: unknown): MessageTemplate[] {
-  if (!Array.isArray(arr)) return [];
-  return arr.map((t) => normalizeTemplate(t as Partial<MessageTemplate>));
+interface Draft {
+  channel: Channel;
+  to: Person[];
+  subject: string;
+  text: string;
 }
 
 export default function Communication() {
   const { user } = useAuth();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
-  const { state } = useFuel();
-  const currencySymbol = resolveCurrencySymbol(
-    state.companyData?.currency,
-    currentStation?.currency,
+  const currency = getCurrencySymbol(currentStation?.currency);
+  const country = getRegionalConfig(
+    currentStation?.country || "KE",
+  ).phoneCode.replace(/\D/g, "");
+  const { people, contacts, setContacts } = usePeople();
+  const { data: rawMessages, setData: setMessages } = useCloudKV<Message[]>(
+    "comm_messages",
+    stationId,
+    [],
   );
+  const { data: rawTemplates, setData: setTemplates } = useCloudKV<Template[]>(
+    "comm_templates",
+    stationId,
+    [],
+  );
+  const { data: saved } = useCloudKV<Partial<CommConfig>>(
+    "comm_integration_config",
+    stationId,
+    {},
+  );
+  const { data: complaints } = useCloudKV<Array<{ resolved?: boolean }>>(
+    "customer_complaints",
+    stationId,
+    [],
+  );
+  const config = useMemo<CommConfig>(
+    () => ({ ...NO_COMM_CONFIG, ...(saved || {}) }),
+    [saved],
+  );
+  const station = config.stationName || currentStation?.name || "";
+  const messages = list(rawMessages);
+  const templates: Template[] = list(rawTemplates).length
+    ? list(rawTemplates)
+    : READY_TEXTS.map((t, i) => ({ ...t, id: `ready_${i}` }));
 
-  // State management — initialize from the synchronous cache so the FIRST
-  // render shows data instantly (no blank flash while the async cloud get
-  // resolves).
-  const [activeTab, setActiveTab] = useState<
-    "contacts" | "messages" | "templates" | "settings" | "complaints" | "calls"
-  >("contacts");
-  useSubTabDeepLink("communication", setActiveTab);
-  // Open complaints from CustomerLoyalty so the comms team can act on them
-  // immediately (send an SMS/email or route to the right person).
-  const { data: openComplaints } = useCloudKV<
-    {
-      id: string;
-      date: string;
-      customer: string;
-      subject: string;
-      severity: "low" | "medium" | "high";
-      resolved: boolean;
-    }[]
-  >("customer_complaints", stationId, []);
-  const [contacts, setContacts] = useState<Contact[]>(() => {
-    const cached = cloudStorageService.getCached<unknown[]>(
-      "comm_contacts",
-      stationId,
-    );
-    return Array.isArray(cached) ? normalizeContacts(cached) : [];
-  });
-  const [messages, setMessages] = useState<Message[]>(() => {
-    const cached = cloudStorageService.getCached<unknown[]>(
-      "comm_messages",
-      stationId,
-    );
-    return Array.isArray(cached) ? normalizeMessages(cached) : [];
-  });
-  const [templates, setTemplates] = useState<MessageTemplate[]>(() => {
-    const cached = cloudStorageService.getCached<unknown[]>(
-      "comm_templates",
-      stationId,
-    );
-    return Array.isArray(cached) ? normalizeTemplates(cached) : [];
-  });
+  const [view, setView] = useState<View>("contacts");
+  const [search, setSearch] = useState("");
+  const [group, setGroup] = useState<Group | "all" | "owes" | "starred">("all");
+  const [tag, setTag] = useState("");
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [limit, setLimit] = useState(40);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [form, setForm] = useState<Partial<Contact> | null>(null);
+  const [text, setText] = useState<Partial<Template> | null>(null);
+  const [asking, setAsking] = useState<{
+    title: string;
+    body: string;
+    yes: string;
+    act: () => void;
+  } | null>(null);
+  const [openThread, setOpenThread] = useState<string | null>(null);
+  const [callNo, setCallNo] = useState("");
+  const importer = useRef<HTMLInputElement>(null);
 
-  // UI state
-  const [searchTerm, setSearchTerm] = useState("");
-  const [filterTag, setFilterTag] = useState<string>("all");
-  const [showContactModal, setShowContactModal] = useState(false);
-  const [showMessageModal, setShowMessageModal] = useState(false);
-  const [showTemplateModal, setShowTemplateModal] = useState(false);
-  const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
-  const [selectedContacts, setSelectedContacts] = useState<string[]>([]);
-
-  // Form state
-  const [contactForm, setContactForm] = useState({
-    name: "",
-    phone: "",
-    email: "",
-    company: "",
-    tags: "",
-    balance: 0,
-    notes: "",
-  });
-
-  const [messageForm, setMessageForm] = useState({
-    type: "sms" as "sms" | "email",
-    subject: "",
-    content: "",
-    recipients: [] as string[],
-  });
-
-  const [templateForm, setTemplateForm] = useState({
-    name: "",
-    type: "sms" as "sms" | "email",
-    subject: "",
-    content: "",
-    category: "general",
-  });
-
-  // CRITICAL: cloud-load race guard. Without this, a save/delete fired
-  // BEFORE the initial cloud load completes reads an empty/default state
-  // and writes it back to cloud, wiping ALL the user's data on a fresh
-  // device. Same class of bug fixed in FuelContext + PayrollSystem.
-  const cloudLoadCompleteRef = useRef(false);
-  // Refs to the latest contacts/messages/templates so save/delete functions
-  // operate on the CURRENT state (not a stale re-fetch that may return []
-  // before load completes).
-  const contactsRef = useRef<Contact[]>([]);
-  const messagesRef = useRef<Message[]>([]);
-  const templatesRef = useRef<MessageTemplate[]>([]);
-  contactsRef.current = contacts;
-  messagesRef.current = messages;
-  templatesRef.current = templates;
-
-  // Reset the load-complete guard on user/station change so a fresh load
-  // is required before any save is allowed.
-  useEffect(() => {
-    cloudLoadCompleteRef.current = false;
-  }, [user, stationId]);
-
-  // Load data from backend + real-time cross-device sync
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-
-    // Load all three collections; mark load complete only after ALL resolve
-    // so no save can fire against an empty (pre-load) state.
-    Promise.all([loadContacts(), loadMessages(), loadTemplates()]).finally(
-      () => {
-        if (!cancelled) cloudLoadCompleteRef.current = true;
-      },
-    );
-
-    // Real-time: when another device updates contacts/messages/templates, update instantly
-    const unsubs = [
-      cloudStorageService.subscribe<Contact[]>(
-        "comm_contacts",
-        stationId,
-        (val) => {
-          setContacts(normalizeContacts(val));
-        },
-      ),
-      cloudStorageService.subscribe<Message[]>(
-        "comm_messages",
-        stationId,
-        (val) => {
-          setMessages(normalizeMessages(val));
-        },
-      ),
-      cloudStorageService.subscribe<MessageTemplate[]>(
-        "comm_templates",
-        stationId,
-        (val) => {
-          setTemplates(normalizeTemplates(val));
-        },
-      ),
-    ];
-    return () => {
-      cancelled = true;
-      unsubs.forEach((u) => u());
+  // Credit, Customers and others send a person or a text here.
+  const take = useCallback((payload: SubTabPayload) => {
+    const p = payload as {
+      call?: string;
+      prefill?: {
+        customer?: string;
+        phone?: string;
+        email?: string;
+        message?: string;
+        type?: Channel;
+      };
     };
-  }, [user, stationId]);
-
-  // Auto-refresh messages every 30 seconds for live updates — skip the
-  // work (and its Supabase reads) while the tab is hidden/backgrounded.
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (user && activeTab === "messages" && isWindowVisible()) {
-        loadMessages();
-      }
-    }, 30000);
-
-    return () => clearInterval(interval);
-  }, [user, activeTab]);
-
-  const loadContacts = async () => {
-    try {
-      const data = await cloudStorageService.get<Contact[]>(
-        "comm_contacts",
-        stationId,
-      );
-      setContacts(normalizeContacts(data));
-    } catch (error) {
-      console.error("Error loading contacts:", error);
+    if (p.call) {
+      setCallNo(String(p.call));
+      setView("calls");
     }
-  };
-
-  const loadMessages = async () => {
-    try {
-      const data = await cloudStorageService.get<Message[]>(
-        "comm_messages",
-        stationId,
-      );
-      setMessages(normalizeMessages(data));
-    } catch (error) {
-      console.error("Error loading messages:", error);
-    }
-  };
-
-  const loadTemplates = async () => {
-    try {
-      const data = await cloudStorageService.get<MessageTemplate[]>(
-        "comm_templates",
-        stationId,
-      );
-      setTemplates(normalizeTemplates(data));
-    } catch (error) {
-      console.error("Error loading templates:", error);
-    }
-  };
-
-  const saveContact = async () => {
-    // Validation: require at least a name.
-    if (!contactForm.name.trim()) {
-      toastError("Contact name is required.");
-      return;
-    }
-    // Guard: don't save before the initial cloud load completes (would wipe).
-    if (!cloudLoadCompleteRef.current) {
-      toastError(
-        "Still loading your contacts from cloud. Please try again in a moment.",
-      );
-      return;
-    }
-    try {
-      const tags = contactForm.tags
-        ? typeof contactForm.tags === "string"
-          ? contactForm.tags
-              .split(",")
-              .map((t) => t.trim())
-              .filter((t) => t)
-          : contactForm.tags
-        : [];
-
-      const newContact: Contact = {
-        // Add random suffix to avoid ID collision on rapid double-save.
-        id:
-          selectedContact?.id ||
-          `ct_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        name: contactForm.name.trim(),
-        phone: contactForm.phone.trim(),
-        email: contactForm.email.trim(),
-        company: contactForm.company.trim(),
-        tags: tags as string[],
-        balance:
-          typeof (contactForm as any).balance === "number"
-            ? (contactForm as any).balance
-            : 0,
-        lastContact: selectedContact?.lastContact || new Date().toISOString(),
-        notes: contactForm.notes || "",
-        starred: selectedContact?.starred || false,
-      };
-
-      // Operate on the LATEST state (ref), not a stale re-fetch.
-      const existing = contactsRef.current;
-      let updated: Contact[];
-      if (selectedContact) {
-        updated = existing.map((c) =>
-          c.id === selectedContact.id ? { ...c, ...newContact } : c,
-        );
-      } else {
-        updated = [...existing, newContact];
-      }
-      await cloudStorageService.set("comm_contacts", updated, stationId);
-      setContacts(updated);
-      setShowContactModal(false);
-      setSelectedContact(null);
-      resetContactForm();
-      import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-        toastSuccess("Contact saved"),
-      );
-    } catch (error) {
-      console.error("Error saving contact:", error);
-      toastError("Failed to save contact: " + (error as Error).message);
-    }
-  };
-
-  const deleteContact = async (id: string) => {
-    if (!confirm("Delete this contact? Related messages will also be deleted."))
-      return;
-    if (!cloudLoadCompleteRef.current) {
-      toastError("Still loading from cloud. Please try again in a moment.");
-      return;
-    }
-
-    try {
-      // Delete the contact + orphaned messages (cascade).
-      const updatedContacts = contactsRef.current.filter((c) => c.id !== id);
-      const updatedMessages = messagesRef.current.filter(
-        (m) => m.contactId !== id,
-      );
-      await cloudStorageService.set(
-        "comm_contacts",
-        updatedContacts,
-        stationId,
-      );
-      await cloudStorageService.set(
-        "comm_messages",
-        updatedMessages,
-        stationId,
-      );
-      setContacts(updatedContacts);
-      setMessages(updatedMessages);
-      import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-        toastSuccess("Contact deleted"),
-      );
-    } catch (error) {
-      console.error("Error deleting contact:", error);
-      toastError("Failed to delete contact: " + (error as Error).message);
-    }
-  };
-
-  const sendMessage = async () => {
-    // Validation: require content + at least one recipient.
-    if (!messageForm.content.trim()) {
-      toastError("Message content is required.");
-      return;
-    }
-    const recipients =
-      selectedContacts.length > 0 ? selectedContacts : messageForm.recipients;
-    if (!recipients || recipients.length === 0) {
-      toastError("Please select at least one recipient.");
-      return;
-    }
-    if (!cloudLoadCompleteRef.current) {
-      toastError("Still loading from cloud. Please try again in a moment.");
-      return;
-    }
-    try {
-      // Create one message per recipient (bulk send was ignoring all but the first).
-      const now = new Date().toISOString();
-      const sentBy = user?.email || user?.id || "user";
-      const newMessages: Message[] = recipients.map((rid, idx) => ({
-        id: `msg_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 8)}`,
-        contactId: rid,
-        type: messageForm.type || "sms",
-        content: messageForm.content || "",
-        subject: messageForm.subject || "",
-        // Status starts "pending" — it is upgraded to "sent"/"failed" below
-        // when a real gateway is configured and the institution responds.
-        status: "pending",
-        timestamp: now,
-        sentBy,
-      }));
-
-      // REAL gateway sending. If the station configured an SMS/email/WhatsApp
-      // gateway in Communication → Settings, actually send each message via
-      // the real institution and record the true delivery status. Without a
-      // configured gateway the messages stay "pending" (honest) and the toast
-      // says exactly what to configure.
-      const commCfg =
-        (await cloudStorageService
-          .get<CommIntegrationConfig>("comm_integration_config", stationId)
-          .catch(() => null)) || null;
-      let sentCount = 0;
-      let failedCount = 0;
-      const wantSms = (messageForm.type || "sms") === "sms";
-      const smsReady = !!(
-        commCfg?.smsEnabled &&
-        (commCfg.smsProvider === "custom"
-          ? commCfg.smsCustomUrl
-          : commCfg.smsProvider === "twilio"
-            ? commCfg.smsAccountSid &&
-              commCfg.smsAuthToken &&
-              commCfg.smsFromNumber
-            : commCfg.smsApiKey && commCfg.smsUsername)
-      );
-      const emailReady = !!(
-        commCfg?.emailEnabled &&
-        commCfg?.emailApiKey &&
-        commCfg?.emailProvider !== "smtp"
-      );
-
-      if ((wantSms && smsReady) || (!wantSms && emailReady)) {
-        const { callIntegration } =
-          await import("@/react-app/lib/integrations-client");
-        for (const msg of newMessages) {
-          const contact = contactsRef.current.find(
-            (c) => c.id === msg.contactId,
-          );
-          try {
-            let result: { success: boolean; error?: string };
-            if (wantSms) {
-              const to = contact?.phone || "";
-              result = await callIntegration("sms-send", {
-                provider: commCfg!.smsProvider,
-                to,
-                message: msg.content,
-                accountSid: commCfg!.smsAccountSid,
-                authToken: commCfg!.smsAuthToken,
-                fromNumber: commCfg!.smsFromNumber,
-                apiKey: commCfg!.smsApiKey,
-                username: commCfg!.smsUsername,
-                senderId: commCfg!.smsSender,
-                customUrl: commCfg!.smsCustomUrl,
-              });
-            } else {
-              const to = contact?.email || "";
-              result = await callIntegration("email-send", {
-                provider: commCfg!.emailProvider,
-                to,
-                subject:
-                  msg.subject ||
-                  `Message from ${commCfg!.stationName || "Fuel Station"}`,
-                text: msg.content,
-                fromEmail: commCfg!.senderEmail || commCfg!.smtpUser,
-                fromName: commCfg!.stationName,
-                apiKey: commCfg!.emailApiKey,
-                domain: commCfg!.emailDomain,
-              });
-            }
-            msg.status = result.success ? "sent" : "failed";
-            if (result.success) sentCount++;
-            else {
-              failedCount++;
-              console.warn(
-                `[comm] real send failed for ${msg.contactId}:`,
-                result.error,
-              );
-            }
-          } catch (e) {
-            msg.status = "failed";
-            failedCount++;
-            console.warn(`[comm] real send error for ${msg.contactId}:`, e);
-          }
-        }
-      }
-
-      const updated = [...newMessages, ...messagesRef.current];
-      await cloudStorageService.set("comm_messages", updated, stationId);
-      setMessages(updated);
-      setShowMessageModal(false);
-      setSelectedContacts([]);
-      resetMessageForm();
-      import("@/react-app/lib/toast").then(({ toastSuccess, toastWarning }) => {
-        if (sentCount > 0 && failedCount === 0) {
-          toastSuccess(
-            `Sent ${sentCount} message(s) via the configured gateway.`,
-          );
-        } else if (sentCount > 0 && failedCount > 0) {
-          toastWarning(
-            `Sent ${sentCount}, failed ${failedCount}. Check the gateway config.`,
-          );
-        } else if (failedCount > 0) {
-          toastWarning(
-            `All ${failedCount} message(s) failed to send. Check the gateway config in Communication → Settings.`,
-          );
-        } else {
-          toastSuccess(
-            `Message queued for ${recipients.length} recipient(s). Configure an SMS/email gateway in Communication → Settings to actually send.`,
-          );
-        }
+    if (p.prefill?.customer || p.prefill?.phone) {
+      const f = p.prefill;
+      setView("messages");
+      setDraft({
+        channel: f.type || "sms",
+        subject: "",
+        text: f.message || "",
+        to: [
+          {
+            id: `p:${(f.customer || f.phone || "").toLowerCase()}`,
+            name: f.customer || f.phone || "",
+            phone: f.phone || "",
+            email: f.email || "",
+            groups: [],
+            owes: 0,
+          },
+        ],
       });
-    } catch (error) {
-      console.error("Error sending message:", error);
-      import("@/react-app/lib/toast").then(({ toastError }) =>
-        toastError("Error sending message: " + (error as Error).message),
-      );
     }
-  };
+  }, []);
+  useSubTabDeepLink("communication", setView, take);
 
-  const deleteMessage = async (id: string) => {
-    if (!confirm("Delete this message?")) return;
-    if (!cloudLoadCompleteRef.current) {
-      toastError("Still loading from cloud. Please try again in a moment.");
-      return;
-    }
-    try {
-      const updated = messagesRef.current.filter((m) => m.id !== id);
-      await cloudStorageService.set("comm_messages", updated, stationId);
-      setMessages(updated);
-      import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-        toastSuccess("Message deleted"),
-      );
-    } catch (error) {
-      console.error("Error deleting message:", error);
-      toastError("Failed to delete message: " + (error as Error).message);
-    }
-  };
-
-  const saveTemplate = async () => {
-    if (!templateForm.name.trim()) {
-      toastError("Template name is required.");
-      return;
-    }
-    if (!templateForm.content.trim()) {
-      toastError("Template content is required.");
-      return;
-    }
-    if (!cloudLoadCompleteRef.current) {
-      toastError("Still loading from cloud. Please try again in a moment.");
-      return;
-    }
-    try {
-      const existing = templatesRef.current;
-      // If editing (a template with a matching id was selected), update; else add.
-      const editingId = (templateForm as any)._editingId;
-      const newTemplate: MessageTemplate = {
-        id:
-          editingId ||
-          `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        name: templateForm.name.trim(),
-        type: templateForm.type || "sms",
-        subject: templateForm.subject || "",
-        content: templateForm.content.trim(),
-        category: templateForm.category || "general",
-      };
-      let updated: MessageTemplate[];
-      if (editingId) {
-        updated = existing.map((t) =>
-          t.id === editingId ? { ...t, ...newTemplate } : t,
-        );
-      } else {
-        updated = [...existing, newTemplate];
-      }
-      await cloudStorageService.set("comm_templates", updated, stationId);
-      setTemplates(updated);
-      setShowTemplateModal(false);
-      resetTemplateForm();
-      import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-        toastSuccess("Template saved"),
-      );
-    } catch (error) {
-      console.error("Error saving template:", error);
-      toastError("Failed to save template: " + (error as Error).message);
-    }
-  };
-
-  const deleteTemplate = async (id: string) => {
-    if (!confirm("Delete this template?")) return;
-    if (!cloudLoadCompleteRef.current) {
-      toastError("Still loading from cloud. Please try again in a moment.");
-      return;
-    }
-
-    try {
-      const updated = templatesRef.current.filter((t) => t.id !== id);
-      await cloudStorageService.set("comm_templates", updated, stationId);
-      setTemplates(updated);
-      import("@/react-app/lib/toast").then(({ toastSuccess }) =>
-        toastSuccess("Template deleted"),
-      );
-    } catch (error) {
-      console.error("Error deleting template:", error);
-      toastError("Failed to delete template: " + (error as Error).message);
-    }
-  };
-
-  const toggleStarContact = async (contact: Contact) => {
-    if (!cloudLoadCompleteRef.current) return;
-    try {
-      const existing = contactsRef.current;
-      const updated = existing.map((c) =>
-        c.id === contact.id ? { ...c, starred: !c.starred } : c,
-      );
-      await cloudStorageService.set("comm_contacts", updated, stationId);
-      setContacts(updated);
-    } catch (error) {
-      console.error("Error updating contact:", error);
-    }
-  };
-
-  const exportContactsCSV = () => {
-    if (contacts.length === 0) {
-      toastError("No contacts to export.");
-      return;
-    }
-    const escape = (val: string) => `"${String(val).replace(/"/g, '""')}"`;
-    const headers = [
-      "Name",
-      "Phone",
-      "Email",
-      "Company",
-      "Tags",
-      "Balance",
-      "Notes",
-      "Starred",
-    ];
-    const rows = contacts.map((c) => [
-      c.name,
-      c.phone,
-      c.email,
-      c.company,
-      (c.tags || []).join("; "),
-      String(c.balance || 0),
-      c.notes || "",
-      c.starred ? "Yes" : "No",
-    ]);
-    const csv = [headers, ...rows]
-      .map((r) => r.map(escape).join(","))
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `contacts_${todayLocalISO()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const applyTemplate = (template: MessageTemplate) => {
-    setMessageForm({
-      type: template.type,
-      subject: template.subject || "",
-      content: template.content,
-      recipients: selectedContacts,
+  const tags = [...new Set(contacts.flatMap((c) => c.tags))].sort();
+  const q = search.trim().toLowerCase();
+  const shown = people.filter(
+    (p) =>
+      (group === "all" ||
+        (group === "owes"
+          ? p.owes > 0
+          : group === "starred"
+            ? p.contact?.starred
+            : p.groups.includes(group))) &&
+      (!tag || p.contact?.tags.includes(tag)) &&
+      (!q ||
+        `${p.name} ${p.phone} ${p.email} ${p.contact?.company || ""} ${p.contact?.notes || ""}`
+          .toLowerCase()
+          .includes(q)),
+  );
+  const write = (to: Person[], channel?: Channel, d?: Partial<Draft>) =>
+    setDraft({
+      channel:
+        channel ||
+        (to.every((p) => !p.phone) && to.some((p) => p.email)
+          ? "email"
+          : isReady(config, "sms") || !isReady(config, "whatsapp")
+            ? "sms"
+            : "whatsapp"),
+      to,
+      subject: "",
+      text: "",
+      ...d,
     });
-    setShowTemplateModal(false);
-    setShowMessageModal(true);
-  };
 
-  const resetContactForm = () => {
-    setContactForm({
-      name: "",
-      phone: "",
-      email: "",
+  /** One line of talk per person. */
+  const threads = useMemo(() => {
+    const out = new Map<string, { name: string; items: Message[] }>();
+    for (const m of messages) {
+      const known = people.find(
+        (p) =>
+          p.id === m.contactId ||
+          (m.to && p.phone && sameNumber(p.phone, m.to)),
+      );
+      const name = known?.name || m.name || m.to || "Deleted contact";
+      const t = out.get(name) ?? { name, items: [] };
+      t.items.push(m);
+      out.set(name, t);
+    }
+    return [...out.values()].map((t) => ({
+      ...t,
+      items: t.items.sort((a, b) =>
+        String(b.timestamp).localeCompare(String(a.timestamp)),
+      ),
+    }));
+  }, [rawMessages, people]); // eslint-disable-line react-hooks/exhaustive-deps
+  const talks = threads
+    .filter((t) => !q || t.name.toLowerCase().includes(q))
+    .sort((a, b) => b.items[0].timestamp.localeCompare(a.items[0].timestamp));
+  const month = todayLocalISO().slice(0, 7);
+  const thisMonth = messages.filter((m) => m.timestamp?.startsWith(month));
+
+  const saveContact = () => {
+    if (!form) return;
+    const name = form.name?.trim() || "";
+    if (!name) return toastError("Enter a name.");
+    const phone = form.phone?.trim() || "";
+    const email = form.email?.trim() || "";
+    if (email && !/^\S+@\S+\.\S+$/.test(email))
+      return toastError("That email address is not complete.");
+    const twin = contacts.find(
+      (c) =>
+        c.id !== form.id &&
+        c.name.toLowerCase() === name.toLowerCase() &&
+        (!phone || !c.phone || sameNumber(c.phone, phone)),
+    );
+    if (twin) return toastError(`${twin.name} is in the contacts already.`);
+    const full: Contact = {
       company: "",
-      tags: "",
       balance: 0,
+      lastContact: "",
       notes: "",
-    });
+      starred: false,
+      tags: [],
+      ...form,
+      id: form.id || newId("ct"),
+      name,
+      phone,
+      email,
+    };
+    setContacts((l) =>
+      form.id
+        ? list(l).map((c) => (c.id === form.id ? full : c))
+        : [...list(l), full],
+    );
+    setForm(null);
+    toastSuccess("Contact saved.");
   };
+  const star = (p: Person) =>
+    setContacts((l) =>
+      p.contact
+        ? list(l).map((c) =>
+            c.id === p.contact!.id ? { ...c, starred: !c.starred } : c,
+          )
+        : [
+            ...list(l),
+            {
+              id: newId("ct"),
+              name: p.name,
+              phone: p.phone,
+              email: p.email,
+              company: "",
+              tags: [],
+              balance: 0,
+              lastContact: "",
+              notes: "",
+              starred: true,
+            },
+          ],
+    );
 
-  const resetMessageForm = () => {
-    setMessageForm({
-      type: "sms",
-      subject: "",
-      content: "",
-      recipients: [],
-    });
-  };
-
-  const resetTemplateForm = () => {
-    setTemplateForm({
-      name: "",
-      type: "sms",
-      subject: "",
-      content: "",
-      category: "general",
-    });
-    // Clear the hidden editing-id flag.
-    (templateForm as any)._editingId = undefined;
-  };
-
-  const openEditTemplate = (template: MessageTemplate) => {
-    setTemplateForm({
-      name: template.name,
-      type: template.type,
-      subject: template.subject || "",
-      content: template.content,
-      category: template.category,
-    } as any);
-    // Stash the id so saveTemplate knows to update instead of insert.
-    (templateForm as any)._editingId = template.id;
-    setShowTemplateModal(true);
-  };
-
-  const openEditContact = (contact: Contact) => {
-    setSelectedContact(contact);
-    setContactForm({
-      name: contact.name,
-      phone: contact.phone,
-      email: contact.email,
-      company: contact.company,
-      tags: (contact.tags || []).join(", "),
-      balance: contact.balance,
-      notes: contact.notes,
-    });
-    setShowContactModal(true);
-  };
-
-  const openNewMessage = (contactIds?: string[]) => {
-    if (contactIds && contactIds.length > 0) {
-      setSelectedContacts(contactIds);
-      setMessageForm((prev) => ({ ...prev, recipients: contactIds }));
-    }
-    setShowMessageModal(true);
-  };
-
-  // Filter contacts
-  const filteredContacts = contacts.filter((contact) => {
-    const matchesSearch =
-      (contact.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (contact.phone || "").includes(searchTerm) ||
-      (contact.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (contact.company || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchesTag =
-      filterTag === "all" ||
-      (filterTag === "starred" && contact.starred) ||
-      (contact.tags || []).includes(filterTag);
-
-    return matchesSearch && matchesTag;
-  });
-
-  // Get all unique tags
-  const allTags = Array.from(new Set(contacts.flatMap((c) => c.tags || [])));
-
-  // Get status icon
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case "sent":
-      case "delivered":
-        return <CheckCircle size={16} className="text-green-500" />;
-      case "failed":
-        return <XCircle size={16} className="text-red-500" />;
-      case "pending":
-        return <Clock size={16} className="text-yellow-500" />;
-      default:
-        return null;
+  const importCsv = async (file?: File) => {
+    if (!file) return;
+    try {
+      const rows = parseCsv(await file.text());
+      const head = (rows[0] || []).map((h) => h.toLowerCase().trim());
+      const at = (...names: string[]) =>
+        head.findIndex((h) => names.some((n) => h.includes(n)));
+      const [n, p, e, c] = [
+        at("name"),
+        at("phone", "mobile", "tel", "number"),
+        at("mail"),
+        at("company", "organi"),
+      ];
+      if (n < 0 || (p < 0 && e < 0))
+        return toastError(
+          "The first line needs the words Name and Phone (or Email).",
+        );
+      const fresh: Contact[] = [];
+      for (const r of rows.slice(1)) {
+        const name = (r[n] || "").trim();
+        const phone = p < 0 ? "" : (r[p] || "").trim();
+        if (!name) continue;
+        if (
+          [...contacts, ...fresh].some(
+            (x) =>
+              x.name.toLowerCase() === name.toLowerCase() &&
+              (!phone || !x.phone || sameNumber(x.phone, phone)),
+          )
+        )
+          continue;
+        fresh.push({
+          id: newId("ct"),
+          name,
+          phone,
+          email: e < 0 ? "" : (r[e] || "").trim(),
+          company: c < 0 ? "" : (r[c] || "").trim(),
+          tags: [],
+          balance: 0,
+          lastContact: "",
+          notes: "",
+          starred: false,
+        });
+      }
+      setContacts((l) => [...list(l), ...fresh]);
+      toastSuccess(
+        `${fresh.length} added, ${rows.length - 1 - fresh.length} left out (in the list already, or no name).`,
+      );
+    } catch {
+      toastError("That file could not be read.");
     }
   };
 
-  // Render contacts tab
-  const renderContactsTab = () => (
-    <div className="space-y-4">
-      {/* Header with search and actions */}
-      <div className="flex flex-col md:flex-row gap-4 justify-between items-start md:items-center">
-        <div className="flex-1 w-full md:w-auto">
-          <div className="relative">
-            <Search
-              className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500 dark:text-gray-400"
-              size={20}
-            />
-            <input
-              type="text"
-              placeholder="Search contacts..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700"
-            />
-          </div>
-        </div>
-
-        <div className="flex gap-2 w-full md:w-auto">
-          <select
-            value={filterTag}
-            onChange={(e) => setFilterTag(e.target.value)}
-            className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700"
-          >
-            <option value="all">All Tags</option>
-            <option value="starred">Starred</option>
-            {allTags.map((tag) => (
-              <option key={tag} value={tag}>
-                {tag}
-              </option>
-            ))}
-          </select>
-
-          <button
-            onClick={() => {
-              resetContactForm();
-              setSelectedContact(null);
-              setShowContactModal(true);
-            }}
-            className="btn btn-primary px-4 py-2 flex items-center gap-2"
-          >
-            <Plus size={20} />
-            Add Contact
-          </button>
-          <button
-            onClick={exportContactsCSV}
-            disabled={contacts.length === 0}
-            className="btn px-4 py-2 flex items-center gap-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg disabled:opacity-50"
-            title="Export contacts as CSV"
-            aria-label="Export contacts as CSV"
-          >
-            <Download size={18} />
-            <span>Export</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Bulk actions */}
-      {selectedContacts.length > 0 && (
-        <div className="bg-blue-50 dark:bg-blue-900/20 p-4 rounded-lg flex justify-between items-center">
-          <span className="font-medium">
-            {selectedContacts.length} contact
-            {selectedContacts.length > 1 ? "s" : ""} selected
-          </span>
-          <div className="flex gap-2">
-            <button
-              onClick={() => openNewMessage(selectedContacts)}
-              className="btn btn-primary px-4 py-2 flex items-center gap-2"
-            >
-              <Send size={16} />
-              Send Message
-            </button>
-            <button
-              onClick={() => setSelectedContacts([])}
-              className="btn btn-outline px-4 py-2"
-            >
-              Clear
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Contacts grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredContacts.map((contact) => (
-          <div
-            key={contact.id}
-            className="bg-white dark:bg-gray-800 rounded-lg p-4 shadow border border-gray-200 dark:border-gray-700 hover:shadow-lg transition-shadow"
-          >
-            <div className="flex justify-between items-start mb-3">
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={selectedContacts.includes(contact.id)}
-                  onChange={(e) => {
-                    if (e.target.checked) {
-                      setSelectedContacts([...selectedContacts, contact.id]);
-                    } else {
-                      setSelectedContacts(
-                        selectedContacts.filter((id) => id !== contact.id),
-                      );
-                    }
-                  }}
-                  className="w-4 h-4"
-                />
-                <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center">
-                  <User
-                    size={20}
-                    className="text-blue-600 dark:text-blue-400"
-                  />
-                </div>
-              </div>
-              <button
-                onClick={() => toggleStarContact(contact)}
-                className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-              >
-                <Star
-                  size={18}
-                  className={
-                    contact.starred
-                      ? "fill-yellow-400 text-yellow-400"
-                      : "text-gray-500 dark:text-gray-400"
-                  }
-                />
-              </button>
-            </div>
-
-            <h3 className="font-semibold text-lg mb-1">{contact.name}</h3>
-            {contact.company && (
-              <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400 mb-2">
-                {contact.company}
-              </p>
-            )}
-
-            <div className="space-y-1 mb-3 text-sm">
-              {contact.phone && (
-                <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300">
-                  <Phone size={14} />
-                  {contact.phone}
-                </div>
-              )}
-              {contact.email && (
-                <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300">
-                  <Mail size={14} />
-                  {contact.email}
-                </div>
-              )}
-            </div>
-
-            {(contact.tags || []).length > 0 && (
-              <div className="flex flex-wrap gap-1 mb-3">
-                {(contact.tags || []).map((tag) => (
-                  <span
-                    key={tag}
-                    className="px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded text-xs"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {contact.balance !== 0 && (
-              <div
-                className={`text-sm font-medium mb-3 ${contact.balance > 0 ? "text-red-600" : "text-green-600"}`}
-              >
-                Balance: {currencySymbol}{" "}
-                {Math.abs(contact.balance || 0).toLocaleString()}
-                {contact.balance > 0 ? " (Owed)" : " (Credit)"}
-              </div>
-            )}
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => openNewMessage([contact.id])}
-                className="flex-1 btn btn-primary py-2 flex items-center justify-center gap-2 text-sm"
-              >
-                <Send size={16} />
-                Message
-              </button>
-              <button
-                onClick={() => openEditContact(contact)}
-                className="btn btn-outline p-2"
-              >
-                <Edit size={16} />
-              </button>
-              <button
-                onClick={() => deleteContact(contact.id)}
-                className="btn btn-outline p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {filteredContacts.length === 0 && (
-        <div className="text-center py-12">
-          <Users
-            size={48}
-            className="mx-auto text-gray-500 dark:text-gray-400 mb-4"
-          />
-          <p className="text-gray-500">No contacts found</p>
-        </div>
-      )}
-    </div>
-  );
-
-  // Render messages tab
-  const renderMessagesTab = () => (
-    <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <h3 className="text-xl font-bold">Communication History</h3>
-        <button
-          onClick={() => openNewMessage()}
-          className="btn btn-primary px-4 py-2 flex items-center gap-2"
-        >
-          <Plus size={20} />
-          New Message
-        </button>
-      </div>
-
-      <div className="space-y-2">
-        {messages.map((message) => {
-          const contact = contacts.find((c) => c.id === message.contactId);
-          return (
-            <div
-              key={message.id}
-              className="bg-white dark:bg-gray-800 rounded-lg p-4 shadow border border-gray-200 dark:border-gray-700"
-            >
-              <div className="flex justify-between items-start mb-2">
-                <div className="flex items-center gap-3">
-                  {message.type === "sms" && (
-                    <MessageSquare size={20} className="text-blue-500" />
-                  )}
-                  {message.type === "email" && (
-                    <Mail size={20} className="text-green-500" />
-                  )}
-                  {message.type === "call" && (
-                    <Phone size={20} className="text-purple-500" />
-                  )}
-                  <div>
-                    <h4 className="font-semibold">
-                      {contact?.name || "Unknown"}
-                    </h4>
-                    {message.subject && (
-                      <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                        {message.subject}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {getStatusIcon(message.status)}
-                  <span className="text-xs text-gray-500">
-                    {new Date(message.timestamp || "").toLocaleString()}
-                  </span>
-                  <button
-                    onClick={() => deleteMessage(message.id)}
-                    className="text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 p-1 rounded ml-1"
-                    title="Delete message"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-              <p className="text-sm text-gray-700 dark:text-gray-300 mb-2">
-                {message.content}
-              </p>
-              <div className="flex justify-between items-center text-xs text-gray-500">
-                <span>Sent by: {message.sentBy}</span>
-                <span className="capitalize">{message.status}</span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {messages.length === 0 && (
-        <div className="text-center py-12">
-          <MessageCircleMore
-            size={48}
-            className="mx-auto text-gray-500 dark:text-gray-400 mb-4"
-          />
-          <p className="text-gray-500">No messages yet</p>
-          <button
-            onClick={() => openNewMessage()}
-            className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-gray-900 dark:text-white text-sm font-medium hover:bg-blue-700"
-          >
-            <Plus size={16} /> New Message
-          </button>
-        </div>
-      )}
-    </div>
-  );
-
-  // Render templates tab
-  const renderTemplatesTab = () => (
-    <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <h3 className="text-xl font-bold">Message Templates</h3>
-        <button
-          onClick={() => {
-            resetTemplateForm();
-            setShowTemplateModal(true);
-          }}
-          className="btn btn-primary px-4 py-2 flex items-center gap-2"
-        >
-          <Plus size={20} />
-          Create Template
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {templates.map((template) => (
-          <div
-            key={template.id}
-            className="bg-white dark:bg-gray-800 rounded-lg p-4 shadow border border-gray-200 dark:border-gray-700"
-          >
-            <div className="flex justify-between items-start mb-2">
-              <div>
-                <h4 className="font-semibold">{template.name}</h4>
-                <span className="text-xs px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded">
-                  {(template.type || "").toUpperCase()}
-                </span>
-                <span className="text-xs px-2 py-1 bg-blue-100 dark:bg-blue-900 rounded ml-2">
-                  {template.category}
-                </span>
-              </div>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => openEditTemplate(template)}
-                  className="text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 p-1 rounded"
-                  title="Edit template"
-                >
-                  <Edit size={16} />
-                </button>
-                <button
-                  onClick={() => deleteTemplate(template.id)}
-                  className="text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 p-1 rounded"
-                  title="Delete template"
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            </div>
-
-            {template.subject && (
-              <p className="text-sm font-medium mb-1">
-                Subject: {template.subject}
-              </p>
-            )}
-            <p className="text-sm text-gray-600 dark:text-gray-500 dark:text-gray-400 mb-3 line-clamp-2">
-              {template.content}
-            </p>
-
-            <button
-              onClick={() => applyTemplate(template)}
-              className="w-full btn btn-primary py-2 flex items-center justify-center gap-2"
-            >
-              <Send size={16} />
-              Use Template
-            </button>
-          </div>
-        ))}
-      </div>
-
-      {templates.length === 0 && (
-        <div className="text-center py-12">
-          <Archive
-            size={48}
-            className="mx-auto text-gray-500 dark:text-gray-400 mb-4"
-          />
-          <p className="text-gray-500">No templates created yet</p>
-        </div>
-      )}
-    </div>
-  );
+  const open = list(complaints).filter((c) => !c.resolved).length;
 
   return (
-    <div
-      className="p-6 space-y-6 fp-motion-enter"
-      data-ux-surface="communication"
-    >
-      {/* Tab Navigation */}
+    <div className="space-y-5" data-ux-surface="communication">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-2xl font-bold">
+            <MessageSquare
+              size={24}
+              className="text-amber-600 dark:text-amber-400"
+            />
+            Communication
+          </h2>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Customers, members, suppliers and staff are in the list by
+            themselves.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            setView("messages");
+            write(people.filter((p) => chosen.has(p.id)));
+          }}
+        >
+          <Send size={16} /> New message
+        </button>
+      </div>
       <SubTabBar
         host="communication"
         tabs={[
-          {
-            id: "contacts",
-            label: `Contacts (${contacts.length})`,
-            icon: Users,
-          },
-          {
-            id: "messages",
-            label: `Messages (${messages.length})`,
-            icon: MessageSquare,
-          },
-          { id: "calls", label: "Call Center", icon: Headphones },
+          { id: "contacts", label: "Contacts", icon: Users },
+          { id: "messages", label: "Messages", icon: MessageSquare },
+          { id: "templates", label: "Templates", icon: FileText },
+          { id: "calls", label: "Call Center", icon: Phone },
           {
             id: "complaints",
-            label: `Complaints (${openComplaints.filter((c) => !c.resolved).length})`,
+            label: open ? `Complaints (${open})` : "Complaints",
             icon: MessageSquareWarning,
           },
-          {
-            id: "templates",
-            label: `Templates (${templates.length})`,
-            icon: Archive,
-          },
-          { id: "settings", label: "Settings", icon: SettingsIcon },
+          { id: "settings", label: "Settings", icon: Settings },
         ]}
-        active={activeTab}
-        onChange={(id) => setActiveTab(id as typeof activeTab)}
+        active={view}
+        onChange={(id) => setView(id as View)}
       />
 
-      {/* Quick Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-        <div className="bg-white dark:bg-gray-800 rounded-xl p-3 border border-gray-200 dark:border-gray-700">
-          <p className="text-[10px] text-gray-500">Total Contacts</p>
-          <p className="text-lg font-bold text-gray-900 dark:text-white">
-            {contacts.length}
-          </p>
-        </div>
-        <div className="bg-amber-50 dark:bg-amber-500/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-500">Starred</p>
-          <p className="text-lg font-bold text-amber-600 dark:text-amber-400">
-            {contacts.filter((c) => c.starred).length}
-          </p>
-        </div>
-        <div className="bg-blue-50 dark:bg-blue-500/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-500">Messages</p>
-          <p className="text-lg font-bold text-blue-600 dark:text-blue-400">
-            {messages.length}
-          </p>
-        </div>
-        <div className="bg-violet-50 dark:bg-violet-500/10 rounded-xl p-3">
-          <p className="text-[10px] text-gray-500">Templates</p>
-          <p className="text-lg font-bold text-violet-600 dark:text-violet-400">
-            {templates.length}
-          </p>
-        </div>
-      </div>
-
-      {/* Tab Content */}
-      {activeTab === "contacts" && renderContactsTab()}
-      {activeTab === "messages" && renderMessagesTab()}
-      {activeTab === "templates" && renderTemplatesTab()}
-      {activeTab === "settings" && <CommSettingsTab stationId={stationId} />}
-      {activeTab === "calls" && <CallCenter />}
-      {activeTab === "complaints" && (
-        <ComplaintsPanel complaints={openComplaints} stationId={stationId} />
+      {draft && (
+        <Compose
+          key={draft.to.map((p) => p.id).join() + draft.text.slice(0, 20)}
+          draft={draft}
+          people={people}
+          templates={templates}
+          config={config}
+          country={country}
+          station={station}
+          money={(n) => `${currency} ${formatNumber(n, 0)}`}
+          onClose={() => setDraft(null)}
+          onSaved={(sent) => {
+            setMessages((l) => [
+              ...sent.map((m) => ({
+                ...m,
+                id: newId("msg"),
+                timestamp: new Date().toISOString(),
+                sentBy: user?.name || user?.email || "",
+              })),
+              ...list(l),
+            ]);
+            const now = new Date().toISOString();
+            const ids = new Set(sent.map((m) => m.contactId));
+            if (contacts.some((c) => ids.has(c.id)))
+              setContacts((l) =>
+                list(l).map((c) =>
+                  ids.has(c.id) ? { ...c, lastContact: now } : c,
+                ),
+              );
+            setChosen(new Set());
+          }}
+        />
       )}
 
-      {/* Contact Modal */}
-      {showContactModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold mb-4">
-              {selectedContact ? "Edit Contact" : "Add New Contact"}
-            </h3>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="form-group">
-                <label>Name *</label>
-                <input
-                  type="text"
-                  value={contactForm.name}
-                  onChange={(e) =>
-                    setContactForm({ ...contactForm, name: e.target.value })
-                  }
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Phone *</label>
-                <input
-                  type="tel"
-                  value={contactForm.phone}
-                  onChange={(e) =>
-                    setContactForm({ ...contactForm, phone: e.target.value })
-                  }
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Email</label>
-                <input
-                  type="email"
-                  value={contactForm.email}
-                  onChange={(e) =>
-                    setContactForm({ ...contactForm, email: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Company</label>
-                <input
-                  type="text"
-                  value={contactForm.company}
-                  onChange={(e) =>
-                    setContactForm({ ...contactForm, company: e.target.value })
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Tags (comma-separated)</label>
-                <input
-                  type="text"
-                  value={contactForm.tags}
-                  onChange={(e) =>
-                    setContactForm({ ...contactForm, tags: e.target.value })
-                  }
-                  placeholder="customer, vip, dealer"
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Balance</label>
-                <input
-                  type="number"
-                  value={contactForm.balance}
-                  onChange={(e) =>
-                    setContactForm({
-                      ...contactForm,
-                      balance: parseFloat(e.target.value) || 0,
-                    })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="form-group mt-4">
-              <label>Notes</label>
-              <textarea
-                value={contactForm.notes}
-                onChange={(e) =>
-                  setContactForm({ ...contactForm, notes: e.target.value })
-                }
-                rows={3}
+      {view === "contacts" && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="People" value={people.length} />
+            <Stat
+              label="With a phone number"
+              value={people.filter((p) => p.phone).length}
+            />
+            <Stat
+              label="Owe money"
+              value={people.filter((p) => p.owes > 0).length}
+            />
+            <Stat label="Messages this month" value={thisMonth.length} />
+          </div>
+          <div className="card space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <SearchBox
+                value={search}
+                onChange={setSearch}
+                label="Search people"
               />
-            </div>
-
-            <div className="flex gap-4 mt-6">
-              <button
-                onClick={() => {
-                  setShowContactModal(false);
-                  setSelectedContact(null);
-                }}
-                className="btn btn-outline"
+              <select
+                aria-label="Group"
+                className={`${inputClass} !w-auto`}
+                value={group}
+                onChange={(e) => setGroup(e.target.value as typeof group)}
               >
-                Cancel
-              </button>
-              <button onClick={saveContact} className="btn btn-primary">
-                Save Contact
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Message Modal */}
-      {showMessageModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold mb-4">Send Message</h3>
-
-            <div className="space-y-4">
-              <div className="form-group">
-                <label>Message Type</label>
+                <option value="all">Everyone</option>
+                {Object.entries(GROUPS).map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+                <option value="owes">Owe money</option>
+                <option value="starred">Starred</option>
+              </select>
+              {tags.length > 0 && (
                 <select
-                  value={messageForm.type}
-                  onChange={(e) =>
-                    setMessageForm({
-                      ...messageForm,
-                      type: e.target.value as "sms" | "email",
-                    })
-                  }
+                  aria-label="Tag"
+                  className={`${inputClass} !w-auto`}
+                  value={tag}
+                  onChange={(e) => setTag(e.target.value)}
                 >
-                  <option value="sms">SMS</option>
-                  <option value="email">Email</option>
+                  <option value="">Any tag</option>
+                  {tags.map((t) => (
+                    <option key={t}>{t}</option>
+                  ))}
                 </select>
-              </div>
-
-              {messageForm.type === "email" && (
-                <div className="form-group">
-                  <label>Subject</label>
+              )}
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setForm({})}
+              >
+                <Plus size={16} /> Add contact
+              </button>
+              <input
+                ref={importer}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                aria-label="Contacts file"
+                data-intake="off"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  void importCsv(f);
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => importer.current?.click()}
+              >
+                <Upload size={16} /> Import CSV
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={!shown.length}
+                onClick={() =>
+                  downloadCsv(`contacts-${todayLocalISO()}.csv`, [
+                    [
+                      "Name",
+                      "Phone",
+                      "Email",
+                      "Company",
+                      "Groups",
+                      "Tags",
+                      "Owes",
+                      "Notes",
+                    ],
+                    ...shown.map((p) => [
+                      p.name,
+                      p.phone,
+                      p.email,
+                      p.contact?.company,
+                      p.groups.map((g) => GROUPS[g]).join("; "),
+                      p.contact?.tags.join("; "),
+                      p.owes || "",
+                      p.contact?.notes,
+                    ]),
+                  ])
+                }
+              >
+                <Download size={16} /> CSV
+              </button>
+            </div>
+            {form && (
+              <form
+                className="space-y-3 rounded-xl bg-gray-50 p-3 dark:bg-gray-900"
+                aria-label="Contact"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveContact();
+                }}
+              >
+                <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {(
+                    [
+                      ["name", "Name", "text"],
+                      ["phone", "Phone", "tel"],
+                      ["email", "Email", "email"],
+                      ["company", "Company", "text"],
+                      ["notes", "Notes", "text"],
+                    ] as const
+                  ).map(([k, label, mode]) => (
+                    <Field key={k} label={label}>
+                      <input
+                        className={inputClass}
+                        inputMode={mode}
+                        value={String(form[k] ?? "")}
+                        onChange={(e) =>
+                          setForm({ ...form, [k]: e.target.value })
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <Field label="Tags, with commas">
+                    <input
+                      className={inputClass}
+                      defaultValue={(form.tags || []).join(", ")}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          tags: e.target.value
+                            .split(",")
+                            .map((t) => t.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+                <label className="flex items-center gap-2 text-sm">
                   <input
-                    type="text"
-                    value={messageForm.subject}
+                    type="checkbox"
+                    checked={!!form.quiet}
                     onChange={(e) =>
-                      setMessageForm({
-                        ...messageForm,
-                        subject: e.target.value,
-                      })
+                      setForm({ ...form, quiet: e.target.checked })
                     }
                   />
+                  Asked not to get messages
+                </label>
+                <div className="flex gap-2">
+                  <button type="submit" className="btn btn-primary">
+                    Save contact
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setForm(null)}
+                  >
+                    Cancel
+                  </button>
                 </div>
-              )}
-
-              <div className="form-group">
-                <label>Message Content</label>
-                <textarea
-                  value={messageForm.content}
-                  onChange={(e) =>
-                    setMessageForm({ ...messageForm, content: e.target.value })
-                  }
-                  rows={6}
-                  placeholder="Type your message here..."
-                />
-                {messageForm.type === "sms" && (
-                  <p className="text-xs text-gray-500 mt-1">
-                    {messageForm.content.length} characters
-                  </p>
+              </form>
+            )}
+            {shown.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={shown.every((p) => chosen.has(p.id))}
+                    onChange={(e) =>
+                      setChosen(
+                        e.target.checked
+                          ? new Set(shown.map((p) => p.id))
+                          : new Set(),
+                      )
+                    }
+                  />
+                  Choose all {shown.length}
+                </label>
+                {chosen.size > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setView("messages");
+                      write(people.filter((p) => chosen.has(p.id)));
+                    }}
+                  >
+                    <Send size={14} /> Write to {chosen.size}
+                  </button>
                 )}
-                {/* Broadcasts usually end with "where can I see prices?" —
-                    attaching the station's public page answers it in the same
-                    message. Hidden entirely when nothing is published. */}
-                <MiniSiteLink variant="inline" className="mt-2" />
               </div>
-
-              <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded">
-                <p className="text-sm">
-                  Recipients:{" "}
-                  {selectedContacts.length > 0
-                    ? `${selectedContacts.length} contact(s) selected`
-                    : "No recipients selected"}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex gap-4 mt-6">
+            )}
+            {shown.length === 0 ? (
+              <Empty>
+                {people.length ? "Nothing matches." : "No contacts yet."}
+              </Empty>
+            ) : (
+              <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+                {shown.slice(0, limit).map((p) => (
+                  <li
+                    key={p.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Choose ${p.name}`}
+                      checked={chosen.has(p.id)}
+                      onChange={() =>
+                        setChosen((s) => {
+                          const n = new Set(s);
+                          if (!n.delete(p.id)) n.add(p.id);
+                          return n;
+                        })
+                      }
+                    />
+                    <span className="min-w-[10rem] flex-1">
+                      <span className="font-medium">{p.name}</span>
+                      <span className="block break-words text-sm text-gray-600 dark:text-gray-300">
+                        {[
+                          p.phone || "no number",
+                          p.email,
+                          p.contact?.company,
+                          p.groups
+                            .filter((g) => g !== "contact")
+                            .map((g) => GROUPS[g].replace(/s$/, ""))
+                            .join(", "),
+                          p.contact?.quiet ? "no messages" : "",
+                          ...(p.contact?.tags || []),
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </span>
+                    </span>
+                    {p.owes > 0 && (
+                      <span className="text-sm font-semibold tabular-nums text-amber-800 dark:text-amber-300">
+                        owes {currency} {formatNumber(p.owes, 0)}
+                      </span>
+                    )}
+                    <span className="flex">
+                      <button
+                        type="button"
+                        className="p-2"
+                        aria-label={`${p.contact?.starred ? "Unstar" : "Star"} ${p.name}`}
+                        onClick={() => star(p)}
+                      >
+                        <Star
+                          size={16}
+                          className={
+                            p.contact?.starred
+                              ? "fill-amber-500 text-amber-500"
+                              : ""
+                          }
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        className="p-2 disabled:opacity-30"
+                        aria-label={`Call ${p.name}`}
+                        disabled={!p.phone}
+                        onClick={() => {
+                          setCallNo(p.phone);
+                          setView("calls");
+                        }}
+                      >
+                        <Phone size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="p-2 disabled:opacity-30"
+                        aria-label={`Write to ${p.name}`}
+                        disabled={!p.phone && !p.email}
+                        onClick={() => {
+                          setView("messages");
+                          write([p]);
+                        }}
+                      >
+                        <MessageSquare size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="p-2"
+                        aria-label={`Change ${p.name}`}
+                        onClick={() => {
+                          setForm(
+                            p.contact ?? {
+                              name: p.name,
+                              phone: p.phone,
+                              email: p.email,
+                            },
+                          );
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                      >
+                        <Pencil size={16} />
+                      </button>
+                      {p.contact && (
+                        <button
+                          type="button"
+                          className="p-2 text-red-600"
+                          aria-label={`Delete ${p.name}`}
+                          onClick={() =>
+                            setAsking({
+                              title: "Delete this contact?",
+                              yes: "Delete contact",
+                              body: `${p.name}. The messages stay${p.groups.length > 1 ? ", and so does the entry in the other tabs" : ""}.`,
+                              act: () =>
+                                setContacts((l) =>
+                                  list(l).filter((c) => c.id !== p.contact!.id),
+                                ),
+                            })
+                          }
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {shown.length > limit && (
               <button
-                onClick={() => {
-                  setShowMessageModal(false);
-                  setSelectedContacts([]);
-                }}
-                className="btn btn-outline"
+                type="button"
+                className="btn btn-outline w-full"
+                onClick={() => setLimit(limit + 40)}
               >
-                Cancel
+                Show more ({shown.length - limit} left)
               </button>
-              <button
-                onClick={sendMessage}
-                disabled={!messageForm.content || selectedContacts.length === 0}
-                className="btn btn-primary flex items-center gap-2"
-              >
-                <Send size={20} />
-                Send Message
-              </button>
-            </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Template Modal */}
-      {showTemplateModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold mb-4">Create Message Template</h3>
+      {view === "messages" && (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <SearchBox
+              value={search}
+              onChange={setSearch}
+              label="Search messages by person"
+            />
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={!messages.length}
+              onClick={() =>
+                downloadCsv(`messages-${todayLocalISO()}.csv`, [
+                  [
+                    "When",
+                    "To",
+                    "Number or email",
+                    "By",
+                    "Result",
+                    "Subject",
+                    "Text",
+                    "Sent by",
+                  ],
+                  ...threads.flatMap((t) =>
+                    t.items.map((m) => [
+                      when(m.timestamp),
+                      t.name,
+                      m.to,
+                      m.type,
+                      m.status,
+                      m.subject,
+                      m.content,
+                      m.sentBy,
+                    ]),
+                  ),
+                ])
+              }
+            >
+              <Download size={16} /> CSV
+            </button>
+          </div>
+          {talks.length === 0 ? (
+            <Empty>
+              {messages.length ? "Nothing matches." : "No messages yet."}
+            </Empty>
+          ) : (
+            <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+              {talks.slice(0, limit).map((t) => {
+                const last = t.items[0];
+                const person = people.find((p) => p.name === t.name);
+                return (
+                  <li key={t.name} className="py-2">
+                    <button
+                      type="button"
+                      aria-expanded={openThread === t.name}
+                      className="flex w-full items-start gap-3 text-left"
+                      onClick={() =>
+                        setOpenThread(openThread === t.name ? null : t.name)
+                      }
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">{t.name}</span>
+                        <span className="block truncate text-sm text-gray-600 dark:text-gray-300">
+                          {last.content}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-right text-xs text-gray-600 dark:text-gray-300">
+                        {when(last.timestamp)}
+                        <Result m={last} />
+                      </span>
+                    </button>
+                    {openThread === t.name && (
+                      <div className="mt-2 space-y-2 pl-2">
+                        {t.items.map((m) => (
+                          <div
+                            key={m.id}
+                            className="rounded-xl bg-gray-100 p-3 text-sm dark:bg-gray-700"
+                          >
+                            {m.subject && (
+                              <p className="font-semibold">{m.subject}</p>
+                            )}
+                            <p className="whitespace-pre-wrap break-words">
+                              {m.content}
+                            </p>
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+                              {[
+                                m.type === "call" ? "Call" : CHANNELS[m.type],
+                                when(m.timestamp),
+                                m.sentBy,
+                                m.error,
+                              ]
+                                .filter(Boolean)
+                                .join(", ")}
+                              <Result m={m} />
+                              {m.status === "pending" && (
+                                <button
+                                  type="button"
+                                  className="underline"
+                                  onClick={() =>
+                                    setMessages((l) =>
+                                      list(l).map((x) =>
+                                        x.id === m.id
+                                          ? { ...x, status: "sent" }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                >
+                                  <Check size={12} className="inline" /> It was
+                                  sent
+                                </button>
+                              )}
+                              {m.type !== "call" && person && (
+                                <button
+                                  type="button"
+                                  className="underline"
+                                  onClick={() =>
+                                    write([person], m.type as Channel, {
+                                      text: m.content,
+                                      subject: m.subject || "",
+                                    })
+                                  }
+                                >
+                                  Send again
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="text-red-700 underline dark:text-red-400"
+                                onClick={() =>
+                                  setAsking({
+                                    title: "Delete this message?",
+                                    yes: "Delete message",
+                                    body: m.content.slice(0, 120),
+                                    act: () =>
+                                      setMessages((l) =>
+                                        list(l).filter((x) => x.id !== m.id),
+                                      ),
+                                  })
+                                }
+                              >
+                                Delete
+                              </button>
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
-            <div className="space-y-4">
-              <div className="form-group">
-                <label>Template Name</label>
-                <input
-                  type="text"
-                  value={templateForm.name}
-                  onChange={(e) =>
-                    setTemplateForm({ ...templateForm, name: e.target.value })
-                  }
-                  placeholder="e.g., Payment Reminder"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="form-group">
-                  <label>Type</label>
-                  <select
-                    value={templateForm.type}
-                    onChange={(e) =>
-                      setTemplateForm({
-                        ...templateForm,
-                        type: e.target.value as "sms" | "email",
-                      })
-                    }
-                  >
-                    <option value="sms">SMS</option>
-                    <option value="email">Email</option>
-                  </select>
-                </div>
-
-                <div className="form-group">
-                  <label>Category</label>
-                  <select
-                    value={templateForm.category}
-                    onChange={(e) =>
-                      setTemplateForm({
-                        ...templateForm,
-                        category: e.target.value,
-                      })
-                    }
-                  >
-                    <option value="general">General</option>
-                    <option value="payment">Payment</option>
-                    <option value="reminder">Reminder</option>
-                    <option value="promotional">Promotional</option>
-                  </select>
-                </div>
-              </div>
-
-              {templateForm.type === "email" && (
-                <div className="form-group">
-                  <label>Subject</label>
+      {view === "templates" && (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              {"{name}, {balance}, {station} and {date}"} are filled in for each
+              person.
+            </p>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setText({ type: "sms", category: "general" })}
+            >
+              <Plus size={16} /> Add template
+            </button>
+          </div>
+          {text && (
+            <form
+              className="space-y-3 rounded-xl bg-gray-50 p-3 dark:bg-gray-900"
+              aria-label="Template"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!text.name?.trim() || !text.content?.trim())
+                  return toastError("Enter a name and the text.");
+                const full: Template = {
+                  type: "sms",
+                  category: "general",
+                  ...text,
+                  id: text.id || newId("tpl"),
+                  name: text.name.trim(),
+                  content: text.content.trim(),
+                };
+                // The ready-made ones become the station's own on a change.
+                setTemplates((l) => {
+                  const now = list(l).length ? list(l) : templates;
+                  return now.some((t) => t.id === full.id)
+                    ? now.map((t) => (t.id === full.id ? full : t))
+                    : [...now, full];
+                });
+                setText(null);
+                toastSuccess("Template saved.");
+              }}
+            >
+              <div className="grid items-start gap-3 sm:grid-cols-3">
+                <Field label="Name">
                   <input
-                    type="text"
-                    value={templateForm.subject}
+                    className={inputClass}
+                    value={text.name || ""}
+                    onChange={(e) => setText({ ...text, name: e.target.value })}
+                  />
+                </Field>
+                <Field label="Goes by">
+                  <select
+                    className={inputClass}
+                    value={text.type}
                     onChange={(e) =>
-                      setTemplateForm({
-                        ...templateForm,
-                        subject: e.target.value,
-                      })
+                      setText({ ...text, type: e.target.value as Channel })
+                    }
+                  >
+                    {Object.entries(CHANNELS).map(([id, l]) => (
+                      <option key={id} value={id}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Kind">
+                  <select
+                    className={inputClass}
+                    value={text.category}
+                    onChange={(e) =>
+                      setText({ ...text, category: e.target.value })
+                    }
+                  >
+                    {[...new Set([...KINDS, text.category || "general"])].map(
+                      (k) => (
+                        <option key={k}>{k}</option>
+                      ),
+                    )}
+                  </select>
+                </Field>
+              </div>
+              {text.type === "email" && (
+                <Field label="Subject">
+                  <input
+                    className={inputClass}
+                    value={text.subject || ""}
+                    onChange={(e) =>
+                      setText({ ...text, subject: e.target.value })
                     }
                   />
-                </div>
+                </Field>
               )}
-
-              <div className="form-group">
-                <label>Template Content</label>
+              <Field label="Text">
                 <textarea
-                  value={templateForm.content}
+                  rows={4}
+                  className={inputClass}
+                  value={text.content || ""}
                   onChange={(e) =>
-                    setTemplateForm({
-                      ...templateForm,
-                      content: e.target.value,
-                    })
+                    setText({ ...text, content: e.target.value })
                   }
-                  rows={6}
-                  placeholder="Dear [Name], ..."
                 />
-                <p className="text-xs text-gray-500 mt-1">
-                  Use [Name], [Company], [Balance] as placeholders
-                </p>
+              </Field>
+              <div className="flex gap-2">
+                <button type="submit" className="btn btn-primary">
+                  Save template
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setText(null)}
+                >
+                  Cancel
+                </button>
               </div>
-            </div>
-
-            <div className="flex gap-4 mt-6">
-              <button
-                onClick={() => setShowTemplateModal(false)}
-                className="btn btn-outline"
+            </form>
+          )}
+          <ul className="grid gap-3 md:grid-cols-2">
+            {templates.map((t) => (
+              <li
+                key={t.id}
+                className="rounded-xl border border-gray-200 p-3 dark:border-gray-700"
               >
-                Cancel
-              </button>
-              <button onClick={saveTemplate} className="btn btn-primary">
-                Save Template
-              </button>
-            </div>
-          </div>
+                <p className="font-semibold">{t.name}</p>
+                <p className="text-xs text-gray-600 dark:text-gray-300">
+                  {CHANNELS[t.type] || t.type}, {t.category}
+                </p>
+                <p className="my-2 whitespace-pre-wrap text-sm">{t.content}</p>
+                <div className="flex gap-2 text-sm">
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => {
+                      setView("messages");
+                      write(
+                        people.filter((p) => chosen.has(p.id)),
+                        t.type,
+                        { text: t.content, subject: t.subject || "" },
+                      );
+                    }}
+                  >
+                    Use
+                  </button>
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => setText(t)}
+                  >
+                    Change
+                  </button>
+                  <button
+                    type="button"
+                    className="text-red-700 underline dark:text-red-400"
+                    onClick={() =>
+                      setAsking({
+                        title: "Delete this template?",
+                        yes: "Delete template",
+                        body: t.name,
+                        act: () =>
+                          setTemplates((l) =>
+                            (list(l).length ? list(l) : templates).filter(
+                              (x) => x.id !== t.id,
+                            ),
+                          ),
+                      })
+                    }
+                  >
+                    Delete
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
+      )}
+
+      {view === "calls" && <CallCenter call={callNo} />}
+      {view === "complaints" && <CustomerComplaintsLog />}
+      {view === "settings" && (
+        <MessageServices stationId={stationId} country={country} />
+      )}
+
+      {asking && (
+        <Ask
+          title={asking.title}
+          yes={asking.yes}
+          onNo={() => setAsking(null)}
+          onYes={() => {
+            asking.act();
+            setAsking(null);
+          }}
+        >
+          {asking.body}
+        </Ask>
       )}
     </div>
   );
 }
 
-// ============================================================
-// CommSettingsTab — per-station communication integration settings.
-// Lets each station configure their own SMS gateway, email, WhatsApp
-// Business API, and default sender info so the Communication tab uses
-// the station's own channels (not a global default).
-// ============================================================
-interface CommIntegrationConfig {
-  stationName: string;
-  senderPhone: string;
-  senderEmail: string;
-  // SMS gateway
-  smsEnabled: boolean;
-  smsProvider: string; // "twilio" | "africa-talking" | "custom"
-  smsApiKey: string;
-  smsSender: string; // sender ID / shortcode
-  // Real-gateway extra fields
-  smsAccountSid: string; // twilio Account SID
-  smsAuthToken: string; // twilio Auth Token
-  smsFromNumber: string; // twilio From number
-  smsUsername: string; // africa's talking username
-  smsCustomUrl: string; // custom HTTP gateway URL
-  // Email
-  emailEnabled: boolean;
-  emailProvider: string; // "sendgrid" | "mailgun" | "resend" | "smtp"
-  emailApiKey: string;
-  emailDomain: string; // mailgun domain
-  smtpHost: string;
-  smtpPort: string;
-  smtpUser: string;
-  smtpPassword: string;
-  // WhatsApp Business
-  whatsappEnabled: boolean;
-  whatsappPhone: string; // WhatsApp Business phone_number_id
-  whatsappApiUrl: string;
-  whatsappToken: string;
+function SearchBox({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label: string;
+}) {
+  return (
+    <div className="relative min-w-[12rem] flex-1">
+      <Search
+        size={16}
+        className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"
+      />
+      <input
+        aria-label={label}
+        placeholder="Name or number"
+        className={`${inputClass} pl-9`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
 }
 
-const DEFAULT_COMM_CONFIG: CommIntegrationConfig = {
-  stationName: "",
-  senderPhone: "",
-  senderEmail: "",
-  smsEnabled: false,
-  smsProvider: "africa-talking",
-  smsApiKey: "",
-  smsSender: "",
-  smsAccountSid: "",
-  smsAuthToken: "",
-  smsFromNumber: "",
-  smsUsername: "",
-  smsCustomUrl: "",
-  emailEnabled: false,
-  emailProvider: "sendgrid",
-  emailApiKey: "",
-  emailDomain: "",
-  smtpHost: "",
-  smtpPort: "587",
-  smtpUser: "",
-  smtpPassword: "",
-  whatsappEnabled: false,
-  whatsappPhone: "",
-  whatsappApiUrl: "",
-  whatsappToken: "",
-};
+function Result({ m }: { m: Message }) {
+  const [label, tone] =
+    m.status === "failed"
+      ? ["not sent", "text-red-700 dark:text-red-400"]
+      : m.status === "pending"
+        ? ["not confirmed", "text-amber-800 dark:text-amber-300"]
+        : ["sent", "text-emerald-700 dark:text-emerald-400"];
+  return <span className={`block font-semibold ${tone}`}>{label}</span>;
+}
 
-function CommSettingsTab({ stationId }: { stationId?: string }) {
-  const [config, setConfig] = useState<CommIntegrationConfig>(
-    () =>
-      cloudStorageService.getCached<CommIntegrationConfig>(
-        "comm_integration_config",
-        stationId,
-      ) || DEFAULT_COMM_CONFIG,
-  );
-  const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState("");
+type Sent = Omit<Message, "id" | "timestamp" | "sentBy">;
 
-  useEffect(() => {
-    cloudStorageService
-      .get<CommIntegrationConfig>("comm_integration_config", stationId)
-      .then((data) => {
-        if (data) setConfig({ ...DEFAULT_COMM_CONFIG, ...data });
-      })
-      .catch((err) => console.error("Failed to load comm config:", err));
-  }, [stationId]);
+function Compose({
+  draft,
+  people,
+  templates,
+  config,
+  country,
+  station,
+  money,
+  onClose,
+  onSaved,
+}: {
+  draft: Draft;
+  people: Person[];
+  templates: Template[];
+  config: CommConfig;
+  country: string;
+  station: string;
+  money: (n: number) => string;
+  onClose: () => void;
+  onSaved: (m: Sent[]) => void;
+}) {
+  const [d, setD] = useState(draft);
+  const [add, setAdd] = useState("");
+  const [busy, setBusy] = useState(0);
+  /** With no service, one at a time in the phone's own app. */
+  const [byHand, setByHand] = useState<number | null>(null);
+  const auto = isReady(config, d.channel);
+  const addressOf = (p: Person) => (d.channel === "email" ? p.email : p.phone);
+  const reach = d.to.filter((p) => addressOf(p) && !p.contact?.quiet);
+  const left = d.to.length - reach.length;
+  const textFor = (p?: Person) =>
+    fillIn(d.text, {
+      name: p?.name || "",
+      balance: money(p?.owes || 0),
+      station,
+      date: new Date().toLocaleDateString("en-GB", { dateStyle: "medium" }),
+    }).trim();
+  const size = smsParts(textFor(reach[0]));
+  const made = (
+    p: Person,
+    status: Message["status"],
+    error?: string,
+  ): Sent => ({
+    contactId: p.id,
+    name: p.name,
+    to: addressOf(p),
+    type: d.channel,
+    content: textFor(p),
+    ...(d.channel === "email" && {
+      subject: fillIn(d.subject, { name: p.name, station }),
+    }),
+    status,
+    ...(error && { error }),
+  });
 
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      await cloudStorageService.set(
-        "comm_integration_config",
-        config,
-        stationId,
+  const ready = (): boolean => {
+    if (!d.text.trim()) toastError("Write the message first.");
+    else if (!reach.length)
+      toastError(
+        d.to.length
+          ? `None of them has ${d.channel === "email" ? "an email address" : "a phone number"}.`
+          : "Choose who it goes to.",
       );
-      setToast("Communication settings saved (synced to cloud)");
-      setTimeout(() => setToast(""), 3000);
-    } catch (err) {
-      console.error("Failed to save comm config:", err);
-      setToast("Failed to save settings");
-      setTimeout(() => setToast(""), 3000);
-    } finally {
-      setSaving(false);
+    else return true;
+    return false;
+  };
+  const send = async () => {
+    if (!ready()) return;
+    const out: Sent[] = [];
+    setBusy(1);
+    for (const p of reach) {
+      const r = await sendBy(
+        config,
+        d.channel,
+        {
+          to: addressOf(p),
+          text: textFor(p),
+          subject: made(p, "sent").subject,
+        },
+        country,
+      );
+      out.push(made(p, r.ok ? "sent" : "failed", r.error));
+      setBusy(out.length + 1);
     }
+    setBusy(0);
+    onSaved(out);
+    const bad = out.filter((m) => m.status === "failed");
+    if (!bad.length) toastSuccess(`Sent to ${out.length}.`);
+    else
+      toastError(
+        `${bad.length} of ${out.length} not sent: ${bad[0].error}. See Messages.`,
+      );
+    onClose();
+  };
+  const openNext = (i: number) => {
+    const p = reach[i];
+    openMessage(
+      d.channel,
+      {
+        to: addressOf(p),
+        text: textFor(p),
+        subject: made(p, "pending").subject,
+      },
+      country,
+    );
+    onSaved([made(p, "pending")]);
+    if (i + 1 < reach.length) setByHand(i + 1);
+    else onClose();
   };
 
-  const update = (
-    field: keyof CommIntegrationConfig,
-    value: string | boolean,
-  ) => setConfig((prev) => ({ ...prev, [field]: value }));
-
   return (
-    <div className="space-y-6">
-      <div className="bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-200 dark:border-blue-800 p-4">
-        <h3 className="font-bold text-blue-900 dark:text-blue-200 mb-1">
-          Station Communication Settings
-        </h3>
-        <p className="text-sm text-blue-700 dark:text-blue-300">
-          Configure your station's own communication channels. These settings
-          are used by the Contacts, Messages, and Templates tabs to send via
-          your gateway (SMS, email, WhatsApp Business). Saved to the cloud so
-          all devices at this station share the same config.
-        </p>
+    <form
+      className="card space-y-3"
+      aria-label="Write a message"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (auto) void send();
+        else if (ready()) openNext(byHand ?? 0);
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {(Object.keys(CHANNELS) as Channel[]).map((c) => (
+          <button
+            key={c}
+            type="button"
+            aria-pressed={d.channel === c}
+            className={`btn ${d.channel === c ? "btn-primary" : "btn-outline"}`}
+            onClick={() => {
+              setD({ ...d, channel: c });
+              setByHand(null);
+            }}
+          >
+            {c === "email" ? <Mail size={16} /> : <MessageSquare size={16} />}
+            {CHANNELS[c]}
+          </button>
+        ))}
+        <select
+          aria-label="Use a template"
+          className={`${inputClass} !w-auto`}
+          value=""
+          onChange={(e) => {
+            const t = templates.find((x) => x.id === e.target.value);
+            if (t)
+              setD({
+                ...d,
+                text: t.content,
+                subject: t.subject || d.subject,
+              });
+          }}
+        >
+          <option value="">Use a template</option>
+          {templates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
       </div>
-
-      {/* Default Sender Info */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-        <h4 className="font-semibold dark:text-gray-900 dark:text-white mb-3">
-          Default Sender Info
-        </h4>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label className="text-xs text-gray-500">Station Name</label>
-            <input
-              type="text"
-              value={config.stationName}
-              onChange={(e) => update("stationName", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="e.g. Acme Fuel Station"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-gray-500">Sender Phone</label>
-            <input
-              type="text"
-              value={config.senderPhone}
-              onChange={(e) => update("senderPhone", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="e.g. +1 555 000 1234"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-gray-500">Sender Email</label>
-            <input
-              type="email"
-              value={config.senderEmail}
-              onChange={(e) => update("senderEmail", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="e.g. info@acme.com"
-            />
-          </div>
+      <Field
+        label={`To (${d.to.length})`}
+        hint={
+          left > 0
+            ? `${left} left out: no ${d.channel === "email" ? "email address" : "phone number"}, or asked not to get messages.`
+            : undefined
+        }
+      >
+        <input
+          className={inputClass}
+          list="write-to"
+          placeholder="Add a person, or everyone in a group"
+          value={add}
+          onChange={(e) => {
+            const v = e.target.value;
+            const g = (Object.keys(GROUPS) as Group[]).find(
+              (x) => `All ${GROUPS[x].toLowerCase()}` === v,
+            );
+            const more =
+              v === "All who owe money"
+                ? people.filter((p) => p.owes > 0)
+                : g
+                  ? people.filter((p) => p.groups.includes(g))
+                  : people.filter((p) => p.name === v).slice(0, 1);
+            if (!more.length) return setAdd(v);
+            setAdd("");
+            setD({
+              ...d,
+              to: [
+                ...d.to,
+                ...more.filter((p) => !d.to.some((x) => x.id === p.id)),
+              ],
+            });
+          }}
+        />
+      </Field>
+      <datalist id="write-to">
+        <option value="All who owe money" />
+        {Object.values(GROUPS).map((g) => (
+          <option key={g} value={`All ${g.toLowerCase()}`} />
+        ))}
+        {people.map((p) => (
+          <option key={p.id} value={p.name}>
+            {p.phone || p.email}
+          </option>
+        ))}
+      </datalist>
+      {d.to.length > 0 && (
+        <div className="flex max-h-32 flex-wrap gap-1 overflow-auto">
+          {d.to.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              aria-label={`Take ${p.name} off`}
+              className={`rounded-full border border-gray-400 px-2 py-1 text-xs text-gray-900 dark:border-gray-500 dark:text-white ${reach.includes(p) ? "" : "line-through opacity-70"}`}
+              onClick={() =>
+                setD({ ...d, to: d.to.filter((x) => x.id !== p.id) })
+              }
+            >
+              {p.name} ×
+            </button>
+          ))}
         </div>
+      )}
+      {d.channel === "email" && (
+        <Field label="Subject">
+          <input
+            className={inputClass}
+            value={d.subject}
+            onChange={(e) => setD({ ...d, subject: e.target.value })}
+          />
+        </Field>
+      )}
+      <Field
+        label="Message"
+        hint={
+          d.channel === "sms" && size.length > 0
+            ? `${size.length} letters, charged as ${size.parts} SMS each${reach.length > 1 ? `, ${size.parts * reach.length} in all` : ""}.`
+            : undefined
+        }
+      >
+        <textarea
+          rows={4}
+          className={inputClass}
+          value={d.text}
+          onChange={(e) => setD({ ...d, text: e.target.value })}
+        />
+      </Field>
+      {/\{\w+\}/.test(d.text) && reach[0] && (
+        <p className="rounded-lg bg-gray-50 p-3 text-sm dark:bg-gray-900">
+          <span className="font-semibold">{reach[0].name} gets:</span>{" "}
+          {textFor(reach[0])}
+        </p>
+      )}
+      {!auto && (
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          Opens ready-written in the {CHANNELS[d.channel]} app, where you press
+          send. To send by itself, and to many at once, set up{" "}
+          {CHANNELS[d.channel]} under Settings.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn btn-primary" disabled={busy > 0}>
+          <Send size={16} />
+          {busy > 0
+            ? `Sending ${Math.min(busy, reach.length)} of ${reach.length}`
+            : auto
+              ? `Send${reach.length > 1 ? ` to ${reach.length}` : ""}`
+              : reach.length > 1
+                ? `Open for ${reach[byHand ?? 0]?.name} (${(byHand ?? 0) + 1} of ${reach.length})`
+                : `Open in ${CHANNELS[d.channel]}`}
+        </button>
+        <button type="button" className="btn btn-outline" onClick={onClose}>
+          Close
+        </button>
       </div>
+    </form>
+  );
+}
 
-      {/* SMS Gateway */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="font-semibold dark:text-gray-900 dark:text-white flex items-center gap-2">
-            <Phone size={16} /> SMS Gateway
-          </h4>
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
+function MessageServices({
+  stationId,
+  country,
+}: {
+  stationId?: string;
+  country: string;
+}) {
+  const { data, setData } = useCloudKV<Partial<CommConfig>>(
+    "comm_integration_config",
+    stationId,
+    {},
+  );
+  const [edits, setEdits] = useState<Partial<CommConfig>>({});
+  const c: CommConfig = { ...NO_COMM_CONFIG, ...(data || {}), ...edits };
+  const [testing, setTesting] = useState<Channel | null>(null);
+  const [testTo, setTestTo] = useState<Partial<Record<Channel, string>>>({});
+  const set = (d: Partial<CommConfig>) => setEdits({ ...edits, ...d });
+  const field = (
+    k: keyof CommConfig,
+    label: string,
+    secret = false,
+    placeholder = "",
+  ) => (
+    <Field label={label}>
+      <input
+        type={secret ? "password" : "text"}
+        autoComplete="off"
+        placeholder={placeholder}
+        className={inputClass}
+        value={String(c[k] ?? "")}
+        onChange={(e) => set({ [k]: e.target.value })}
+      />
+    </Field>
+  );
+  const save = () => {
+    // Joined with what is saved now: another device may have changed a part.
+    setData((now) => ({ ...NO_COMM_CONFIG, ...(now || {}), ...edits }));
+    setEdits({});
+    toastSuccess("Settings saved.");
+  };
+  const card = (
+    channel: Channel,
+    on: "smsEnabled" | "whatsappEnabled" | "emailEnabled",
+    body: React.ReactNode,
+  ) => {
+    const missing = missingFor(c, channel);
+    return (
+      <section className="card space-y-3" aria-label={CHANNELS[channel]}>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold">{CHANNELS[channel]}</h3>
+          <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              checked={config.smsEnabled}
-              onChange={(e) => update("smsEnabled", e.target.checked)}
-              className="rounded"
+              checked={c[on]}
+              onChange={(e) => set({ [on]: e.target.checked })}
             />
-            Enabled
+            Send by itself
           </label>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label className="text-xs text-gray-500">Provider</label>
+        {c[on] && (
+          <>
+            {body}
+            {missing.length > 0 ? (
+              <p className="text-sm text-amber-800 dark:text-amber-300">
+                Still needed: {missing.join(", ")}.
+              </p>
+            ) : (
+              <div className="flex items-end gap-2">
+                <Field
+                  label={
+                    channel === "email"
+                      ? "Test to this email"
+                      : "Test to this number"
+                  }
+                  className="flex-1"
+                >
+                  <input
+                    className={inputClass}
+                    value={testTo[channel] || ""}
+                    onChange={(e) =>
+                      setTestTo({ ...testTo, [channel]: e.target.value })
+                    }
+                  />
+                </Field>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={!testTo[channel] || testing !== null}
+                  onClick={async () => {
+                    setTesting(channel);
+                    const r = await sendBy(
+                      c,
+                      channel,
+                      {
+                        to: testTo[channel]!,
+                        subject: "Test",
+                        text: `Test from ${c.stationName || "the station"}. It works.`,
+                      },
+                      country,
+                    );
+                    setTesting(null);
+                    if (r.ok) toastSuccess("Accepted. Look for the message.");
+                    else toastError(`Not sent: ${r.error}`);
+                  }}
+                >
+                  {testing === channel ? "Sending" : "Send test"}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <section className="card space-y-3">
+        <h3 className="font-semibold">Sender</h3>
+        <div className="grid items-start gap-3 sm:grid-cols-3">
+          {field("stationName", "Station name")}
+          {field("senderPhone", "Phone")}
+          {field("senderEmail", "Email")}
+        </div>
+      </section>
+      {card(
+        "sms",
+        "smsEnabled",
+        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Service">
             <select
-              value={config.smsProvider}
-              onChange={(e) => update("smsProvider", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
+              className={inputClass}
+              value={c.smsProvider}
+              onChange={(e) => set({ smsProvider: e.target.value })}
             >
               <option value="africa-talking">Africa's Talking</option>
               <option value="twilio">Twilio</option>
-              <option value="custom">Custom HTTP API</option>
+              <option value="custom">Other, by web address</option>
             </select>
+          </Field>
+          {c.smsProvider === "twilio" ? (
+            <>
+              {field("smsAccountSid", "Account SID")}
+              {field("smsAuthToken", "Auth token", true)}
+              {field("smsFromNumber", "From number")}
+            </>
+          ) : c.smsProvider === "custom" ? (
+            <>
+              {field("smsCustomUrl", "Gateway address", false, "https://")}
+              {field("smsApiKey", "API key, if any", true)}
+            </>
+          ) : (
+            <>
+              {field("smsApiKey", "API key", true)}
+              {field("smsUsername", "Username")}
+              {field("smsSender", "Sender ID, if any")}
+            </>
+          )}
+        </div>,
+      )}
+      {card(
+        "whatsapp",
+        "whatsappEnabled",
+        <>
+          <div className="grid items-start gap-3 sm:grid-cols-2">
+            {field("whatsappPhone", "Phone number ID")}
+            {field("whatsappToken", "Access token", true)}
           </div>
-          {config.smsProvider === "twilio" && (
-            <>
-              <div>
-                <label className="text-xs text-gray-500">Account SID</label>
-                <input
-                  type="text"
-                  value={config.smsAccountSid}
-                  onChange={(e) => update("smsAccountSid", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="ACxxxxxxxxxxxxxxxx"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Auth Token</label>
-                <input
-                  type="password"
-                  value={config.smsAuthToken}
-                  onChange={(e) => update("smsAuthToken", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="Twilio auth token"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">From Number</label>
-                <input
-                  type="text"
-                  value={config.smsFromNumber}
-                  onChange={(e) => update("smsFromNumber", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="+15550001234"
-                />
-              </div>
-            </>
-          )}
-          {config.smsProvider === "africa-talking" && (
-            <>
-              <div>
-                <label className="text-xs text-gray-500">API Key</label>
-                <input
-                  type="password"
-                  value={config.smsApiKey}
-                  onChange={(e) => update("smsApiKey", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="Your Africa's Talking API key"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">Username</label>
-                <input
-                  type="text"
-                  value={config.smsUsername}
-                  onChange={(e) => update("smsUsername", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="e.g. sandbox or your app username"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">
-                  Sender ID (optional)
-                </label>
-                <input
-                  type="text"
-                  value={config.smsSender}
-                  onChange={(e) => update("smsSender", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="e.g. ACME"
-                />
-              </div>
-            </>
-          )}
-          {config.smsProvider === "custom" && (
-            <>
-              <div className="md:col-span-2">
-                <label className="text-xs text-gray-500">Gateway URL</label>
-                <input
-                  type="text"
-                  value={config.smsCustomUrl}
-                  onChange={(e) => update("smsCustomUrl", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="https://your-sms-gateway.com/api/send"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500">
-                  API Key (Bearer, optional)
-                </label>
-                <input
-                  type="password"
-                  value={config.smsApiKey}
-                  onChange={(e) => update("smsApiKey", e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                  placeholder="Bearer token"
-                />
-              </div>
-            </>
-          )}
-        </div>
-        <p className="text-xs text-gray-500 mt-2">
-          When enabled, messages are ACTUALLY sent via this gateway (real
-          delivery status is recorded on each message).
-        </p>
-      </div>
-
-      {/* Email */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="font-semibold dark:text-gray-900 dark:text-white flex items-center gap-2">
-            <Mail size={16} /> Email
-          </h4>
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.emailEnabled}
-              onChange={(e) => update("emailEnabled", e.target.checked)}
-              className="rounded"
-            />
-            Enabled
-          </label>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div>
-            <label className="text-xs text-gray-500">Provider</label>
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            From the WhatsApp Business account at Meta. WhatsApp only lets a
+            business write freely to people who wrote to it in the last 24
+            hours.
+          </p>
+        </>,
+      )}
+      {card(
+        "email",
+        "emailEnabled",
+        <div className="grid items-start gap-3 sm:grid-cols-3">
+          <Field label="Service">
             <select
-              value={config.emailProvider}
-              onChange={(e) => update("emailProvider", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
+              className={inputClass}
+              value={c.emailProvider}
+              onChange={(e) => set({ emailProvider: e.target.value })}
             >
               <option value="sendgrid">SendGrid</option>
               <option value="mailgun">Mailgun</option>
               <option value="resend">Resend</option>
-              <option value="smtp">
-                SMTP (not supported — use an HTTP API)
-              </option>
             </select>
-          </div>
-          <div>
-            <label className="text-xs text-gray-500">API Key</label>
-            <input
-              type="password"
-              value={config.emailApiKey}
-              onChange={(e) => update("emailApiKey", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="Your email provider API key"
-            />
-          </div>
-          {config.emailProvider === "mailgun" && (
-            <div>
-              <label className="text-xs text-gray-500">Mailgun Domain</label>
-              <input
-                type="text"
-                value={config.emailDomain}
-                onChange={(e) => update("emailDomain", e.target.value)}
-                className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-                placeholder="mg.yourdomain.com"
-              />
-            </div>
-          )}
-        </div>
-        <p className="text-xs text-gray-500 mt-2">
-          When enabled, emails are ACTUALLY sent via this provider's real HTTP
-          API. SMTP (raw TCP) is not reachable from a serverless backend — use
-          SendGrid, Mailgun, or Resend.
-        </p>
-      </div>
-
-      {/* WhatsApp Business */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="font-semibold dark:text-gray-900 dark:text-white flex items-center gap-2">
-            <MessageSquare size={16} /> WhatsApp Business
-          </h4>
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.whatsappEnabled}
-              onChange={(e) => update("whatsappEnabled", e.target.checked)}
-              className="rounded"
-            />
-            Enabled
-          </label>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label className="text-xs text-gray-500">Business Number</label>
-            <input
-              type="text"
-              value={config.whatsappPhone}
-              onChange={(e) => update("whatsappPhone", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="e.g. 15550001234"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-gray-500">API URL</label>
-            <input
-              type="text"
-              value={config.whatsappApiUrl}
-              onChange={(e) => update("whatsappApiUrl", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="https://graph.facebook.com/v17.0/..."
-            />
-          </div>
-          <div>
-            <label className="text-xs text-gray-500">Access Token</label>
-            <input
-              type="password"
-              value={config.whatsappToken}
-              onChange={(e) => update("whatsappToken", e.target.value)}
-              className="w-full px-3 py-2 bg-gray-50 dark:bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 rounded-lg text-sm dark:text-gray-900 dark:text-white"
-              placeholder="WhatsApp Cloud API token"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="flex justify-end">
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-gray-900 dark:text-white rounded-xl font-medium flex items-center gap-2 disabled:opacity-50"
-          title="Download"
-          aria-label="Download"
-        >
-          <Download size={16} />
-          {saving ? "Saving…" : "Save Settings"}
-        </button>
-      </div>
-
-      {toast && (
-        <div className="fixed bottom-6 right-6 bg-white dark:bg-gray-900 text-gray-900 dark:text-white px-4 py-3 rounded-xl shadow-2xl text-sm font-medium z-50">
-          {toast}
-        </div>
+          </Field>
+          {field("emailApiKey", "API key", true)}
+          {c.emailProvider === "mailgun" &&
+            field("emailDomain", "Mailgun domain")}
+        </div>,
       )}
-    </div>
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={!Object.keys(edits).length}
+        >
+          <Archive size={16} /> Save settings
+        </button>
+        {Object.keys(edits).length > 0 && (
+          <span className="text-sm">Not saved yet.</span>
+        )}
+      </div>
+    </form>
   );
 }
