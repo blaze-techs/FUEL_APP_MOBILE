@@ -1,4 +1,19 @@
+import {
+  ALERT_KEY,
+  type AlertPrefs,
+  wantsAlert,
+} from "@/react-app/lib/alert-prefs";
+import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { setOpenAlerts } from "@/react-app/lib/open-alerts";
+import {
+  AGREEMENTS_KEY,
+  agreementState,
+  normalizeAgreements,
+} from "@/react-app/lib/agreements-service";
+import {
+  dueList,
+  standardDeadlines,
+} from "@/react-app/lib/compliance-deadlines";
 import { formatNumber } from "@/react-app/utils/formatUtils";
 import {
   balanceOf,
@@ -65,6 +80,7 @@ export default function NotificationCenter() {
   const { state } = useFuel();
   const { currentStation } = useStations();
   const stationId = currentStation?.id;
+  const country = (currentStation?.country || "KE").toUpperCase();
   // Canonical fuel types (fuel_types_config, via useStationFuelTypes).
   // `state.fuelTypes` is never populated — reading it made low-tank alerts
   // silently never fire for stations that configured fuels in Fuel Type
@@ -72,6 +88,8 @@ export default function NotificationCenter() {
   // what the user actually set.
   const fuelTypeApi = useStationFuelTypes(stationId);
 
+  const { data: alertPrefs } = useCloudKV<AlertPrefs>(ALERT_KEY, stationId, {});
+  const off = (alertPrefs?.off || []).join();
   useEffect(() => setOpenAlerts(notifications), [notifications]);
 
   useEffect(() => {
@@ -295,9 +313,64 @@ export default function NotificationCenter() {
           // compliance documents may not exist
         }
 
+        // 7. Taxes and fees with a fixed day, and agreements that end.
+        try {
+          const today = todayLocalISO();
+          const [done, agreements] = await Promise.all([
+            cloudStorageService.get<any>("compliance_done", stationId),
+            cloudStorageService.get<unknown>(AGREEMENTS_KEY, stationId),
+          ]);
+          const hidden: string[] = done?.hidden || [];
+          const ticks = done?.done || {};
+          for (const d of dueList(
+            [
+              ...standardDeadlines(country).filter(
+                (x) => !hidden.includes(x.id),
+              ),
+              ...(Array.isArray(done?.custom) ? done.custom : []),
+            ],
+            ticks,
+            today,
+          )) {
+            // Late ones only where the list is in use: nobody else ticked them.
+            const late = d.days < 0 && Object.keys(ticks).length > 0;
+            if (d.done || d.days > 5 || (d.days < 0 && !late)) continue;
+            items.push({
+              id: `due-${d.deadline.id}-${d.at}`,
+              type: late ? "danger" : "warning",
+              category: "compliance",
+              title: `${late ? "Late" : "Due soon"}: ${d.deadline.name}`,
+              message: late
+                ? `${-d.days} days late (${d.at})`
+                : d.days
+                  ? `In ${d.days} days (${d.at})`
+                  : "Today",
+              tabId: "regional",
+              timestamp: new Date(`${d.at}T12:00:00`).getTime(),
+            });
+          }
+          for (const a of normalizeAgreements(agreements)) {
+            const where = agreementState(a, today);
+            if (where !== "soon" && where !== "over") continue;
+            items.push({
+              id: `agreement-${a.id}`,
+              type: where === "over" ? "danger" : "warning",
+              category: "compliance",
+              title: `${where === "over" ? "Ran out" : "Ends soon"}: ${a.title}`,
+              message: `It ${where === "over" ? "ended" : "ends"} on ${a.endDate}`,
+              tabId: "agreements",
+              timestamp: new Date(`${a.endDate}T12:00:00`).getTime(),
+            });
+          }
+        } catch {
+          // the others are still shown
+        }
+
         // Sort by timestamp descending
         items.sort((a, b) => b.timestamp - a.timestamp);
-        setNotifications(items);
+        setNotifications(
+          items.filter((n) => wantsAlert({ off: off.split(",") }, n.category)),
+        );
       } catch {
         // silently fail — notifications are non-critical
       } finally {
@@ -320,6 +393,8 @@ export default function NotificationCenter() {
     state.fuelTypes,
     stationId,
     fuelTypeApi.fuelTypes,
+    off,
+    country,
   ]);
 
   // Close on outside click

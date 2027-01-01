@@ -35,12 +35,12 @@ export interface Delivery {
 
 /** The parts of the app that can be followed: tab id and its name. */
 export const FOLLOWABLE: Array<[string, string]> = [
-  ...new Map(
-    [...Object.values(KINDS), ...Object.values(PARTS)].map((k) => [
-      k.tab,
-      k.area,
-    ]),
-  ),
+  ...[...Object.values(KINDS), ...Object.values(PARTS)]
+    // The first name of a tab is the one in the menu.
+    .reduce(
+      (m, k) => (m.has(k.tab) ? m : m.set(k.tab, k.area)),
+      new Map<string, string>(),
+    ),
 ].sort((a, b) => a[1].localeCompare(b[1]));
 
 /** What is wrong with an address, or nothing. */

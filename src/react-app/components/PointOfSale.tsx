@@ -175,7 +175,9 @@ export default function PointOfSale() {
   const { currentStation } = useStations();
   const [posView, setPosView] = useState<"standard" | "enhanced">("standard");
   // Deep-link: QuickSearch/AIChatbot can jump straight into a sub-tab.
-  useSubTabDeepLink("pos", setPosView);
+  useSubTabDeepLink("pos", (v: string) =>
+    v === "tax" ? setShowSettings(true) : setPosView(v as typeof posView),
+  );
   const stationId = currentStation?.id;
   // Resolve currency symbol from companyData first, then the station record,
   // then the detected currency. This ensures a US station shows "$" even if

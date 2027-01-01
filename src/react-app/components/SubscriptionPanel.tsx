@@ -1,614 +1,379 @@
-/**
- * SubscriptionPanel — FuelPro Subscription tab.
- *
- * Port of Reatech360's `/admin/subscription` page adapted to FuelPro's
- * cloud-first architecture:
- *   - Current plan summary card (plan name, billing period, status,
- *     trial/paid dates, users usage vs plan limit)
- *   - "Pay Now" card: M-PESA (when Daraja configured) or card payment
- *     (honest pending recording when no gateway is set)
- *   - Available plans grid with monthly/yearly billing toggle + switch
- *   - Payment history table (gateway, amount, status, date)
- *   - Trial banner + lapsed/overdue warnings
- *
- * All state persisted station-scoped to app_kv via cloudStorageService,
- * so the subscription is consistent across every device.
- */
-
-import { useEffect, useMemo, useState } from "react";
-import {
-  BadgeCheck,
-  Check,
-  CreditCard,
-  Crown,
-  Loader2,
-  RefreshCcw,
-  Sparkles,
-  TriangleAlert,
-  Users,
-} from "lucide-react";
-import { useStations } from "@/react-app/context/StationContext";
+/** The station's FuelPro plan: where it stands, paying for it, past payments. */
+import { useCallback, useEffect, useState } from "react";
+import { Check, CreditCard, FileDown, RefreshCw } from "lucide-react";
+import { Empty, Stat } from "@/react-app/components/ui/Bits";
 import { useAuth } from "@/react-app/context/AuthContext";
+import { useStations } from "@/react-app/context/StationContext";
+import { useStaff } from "@/react-app/hooks/useStaff";
 import {
-  PLANS,
-  DEFAULT_SUBSCRIPTION,
-  SubscriptionPayment,
-  SubscriptionPlan,
-  SubscriptionState,
+  askBilling,
   currencySymbol,
   formatDate,
-  loadPayments,
-  loadSubscription,
   planById,
+  PLANS,
   planPrice,
-  saveSubscription,
-  subscriptionStatus,
+  planState,
+  returnedReference,
+  stationOfReference,
   trialDaysLeft,
-  upgradeRequiresPayment,
+  type BillingState,
+  type SubscriptionPayment,
+  type SubscriptionPlan,
+  type SubscriptionState,
 } from "@/react-app/lib/subscription-service";
+import { getStationMembers } from "@/react-app/lib/station-share-service";
+import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
-/* ───────────────────────── Helpers ───────────────────────── */
-
-function fmtMoney(n: number, cur: string): string {
-  return `${currencySymbol(cur)}${n.toLocaleString(undefined, {
-    minimumFractionDigits: n % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-/* ───────────────────────── Component ───────────────────────── */
+const box =
+  "rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
+const text = "text-sm text-gray-700 dark:text-gray-200";
+const money = (n: number, cur: string) =>
+  `${currencySymbol(cur)}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 
 export default function SubscriptionPanel() {
-  const { currentStation, stations } = useStations();
-  const { token } = useAuth();
+  const { currentStation } = useStations();
+  const { token, user } = useAuth();
   const stationId = currentStation?.id;
-
-  const [sub, setSub] = useState<SubscriptionState>(DEFAULT_SUBSCRIPTION);
-  const [payments, setPayments] = useState<SubscriptionPayment[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  // Pay Now state
-  const [payNote, setPayNote] = useState<string | null>(null);
-  const [payBusy, setPayBusy] = useState(false);
-
-  // Plan switch state
+  const { staff } = useStaff();
+  const [state, setState] = useState<BillingState | null>(null);
+  const [failed, setFailed] = useState("");
+  const [people, setPeople] = useState<number | null>(null);
   const [period, setPeriod] = useState<"monthly" | "yearly">("monthly");
-  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [busy, setBusy] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const [s, p] = await Promise.all([
-        loadSubscription(stationId),
-        loadPayments(stationId),
-      ]);
-      if (cancelled) return;
-      setSub(s);
-      setPayments(p);
-      setPeriod(s.billingPeriod);
-      setLoading(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [stationId]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const reference = params.get("reference") || params.get("trxref");
-    if (!reference || !token || !stationId) return;
-    let cancelled = false;
-    (async () => {
-      setPayBusy(true);
-      try {
-        const res = await fetch("/api/subscription", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ action: "verify", stationId, reference }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!cancelled && data.success) {
-          setSub(data.subscription);
-          setPayNote("Payment verified. Your subscription is now active.");
-          window.history.replaceState(
-            {},
-            "",
-            window.location.pathname + window.location.hash,
-          );
-        } else if (!cancelled) {
-          setPayNote(data.error || "Payment verification failed.");
-        }
-      } catch (err) {
-        if (!cancelled)
-          setPayNote(`Payment verification failed: ${String(err)}`);
-      } finally {
-        if (!cancelled) setPayBusy(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+  const load = useCallback(async () => {
+    if (!token || !stationId) return;
+    setFailed("");
+    try {
+      const s = await askBilling<BillingState>(token, {
+        action: "status",
+        stationId,
+      });
+      setState(s);
+      if (s.subscription.billingPeriod) setPeriod(s.subscription.billingPeriod);
+    } catch (e) {
+      setFailed((e as Error).message);
+    }
   }, [token, stationId]);
 
-  const currentPlan = planById(sub.planId);
-  const status = subscriptionStatus(sub);
-  const tLeft = trialDaysLeft(sub);
-  const totalUsers = useMemo(
-    () => Math.max(1, stations.length),
-    [stations.length],
+  const check = useCallback(
+    async (reference: string) => {
+      if (!token) return;
+      setBusy(reference);
+      try {
+        await askBilling<{ subscription: SubscriptionState }>(token, {
+          action: "verify",
+          stationId: stationOfReference(reference) || stationId,
+          reference,
+        });
+        toastSuccess("The payment came in. Thank you.");
+      } catch (e) {
+        toastError((e as Error).message);
+      } finally {
+        setBusy("");
+        await load();
+      }
+    },
+    [token, stationId, load],
   );
 
-  async function persist(next: SubscriptionState) {
-    setSub(next);
-    await saveSubscription(next, stationId);
-  }
+  useEffect(() => {
+    setState(null);
+    const back = returnedReference();
+    if (back && token) {
+      // Out of the address first, so that a reload does not ask again.
+      history.replaceState({}, "", location.pathname + location.hash);
+      void check(back);
+    } else void load();
+  }, [load, check, token]);
+  useEffect(() => {
+    if (!stationId) return;
+    void getStationMembers(stationId)
+      .then((m) =>
+        // The owner counts as well.
+        setPeople(
+          1 +
+            m.filter(
+              (x) =>
+                !["revoked", "rejected", "expired"].includes(x.status) &&
+                x.user_id !== user?.id,
+            ).length,
+        ),
+      )
+      .catch(() => setPeople(null));
+  }, [stationId, user?.id]);
 
-  async function switchPlan(plan: SubscriptionPlan) {
-    setSwitchError(null);
-    if (plan.id === sub.planId && period === sub.billingPeriod) return;
-    const next: SubscriptionState = {
-      ...sub,
-      planId: plan.id,
-      billingPeriod: period,
-      onTrial: sub.onTrial,
-      trialStartedAt: sub.trialStartedAt,
-      trialEndsAt: sub.trialEndsAt,
-      hasActiveSubscription: sub.hasActiveSubscription,
-      subscriptionPaidUntil: sub.subscriptionPaidUntil,
-    };
-    // Mirror Reatech: upgrading to a paid plan needs payment (handled via
-    // Pay Now below). Downgrades / free plan switch immediately.
-    const paid = planPrice(plan, period) > 0;
-    if (paid && !next.hasActiveSubscription && !(next.onTrial && tLeft > 0)) {
-      setSwitchError(
-        `Switching to ${plan.name} starts a ${fmtMoney(
-          planPrice(plan, period),
-          plan.currency,
-        )} subscription. Use Pay Now above to secure your access.`,
-      );
-      return;
-    }
-    setSaving(true);
-    await persist(next);
-    setSaving(false);
-    setPeriod(period);
-  }
-
-  async function handleCardPay() {
-    setPayNote(null);
-    if (!token || !stationId) {
-      setPayNote(
-        "Please sign in and select a station before starting billing.",
-      );
-      return;
-    }
-    setPayBusy(true);
+  const pay = async (plan: SubscriptionPlan) => {
+    if (!token) return;
+    setBusy(plan.id);
     try {
-      const res = await fetch("/api/subscription", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          action: "initialize",
-          stationId,
-          planId: currentPlan?.id || sub.planId,
-          billingPeriod: period,
-        }),
+      const r = await askBilling<{ authorizationUrl: string }>(token, {
+        action: "initialize",
+        stationId,
+        planId: plan.id,
+        billingPeriod: period,
+        returnTo: location.origin,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || !data.authorizationUrl) {
-        throw new Error(
-          data.error || `Billing initialization failed (HTTP ${res.status})`,
-        );
-      }
-      window.location.assign(data.authorizationUrl);
-    } catch (err) {
-      setPayNote(`Could not start the card payment: ${String(err)}`);
-    } finally {
-      setPayBusy(false);
+      location.assign(r.authorizationUrl);
+    } catch (e) {
+      toastError((e as Error).message);
+      setBusy("");
     }
-  }
+  };
 
-  async function refresh() {
-    setLoading(true);
-    const [s, p] = await Promise.all([
-      loadSubscription(stationId),
-      loadPayments(stationId),
-    ]);
-    setSub(s);
-    setPayments(p);
-    setLoading(false);
-  }
+  if (!token) return <Empty>Sign in to see your plan.</Empty>;
+  if (!state)
+    return (
+      <div className={`${box} flex flex-wrap items-center gap-3`}>
+        <p className={`${text} flex-1`}>
+          {failed ? `Your plan could not be read. ${failed}` : "One moment…"}
+        </p>
+        {failed && (
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => void load()}
+          >
+            <RefreshCw size={16} /> Try again
+          </button>
+        )}
+      </div>
+    );
 
+  const s = state.subscription;
+  const where = planState(s);
+  const now = planById(s.planId);
+  const until =
+    where === "trial"
+      ? `${trialDaysLeft(s)} days left`
+      : formatDate(s.subscriptionPaidUntil || s.trialEndsAt);
+  const used = people ?? 1;
+  const over = now?.maxUsers != null && used > now.maxUsers;
   return (
-    <div className="space-y-4 pb-8">
-      {/* Header */}
-      <div className="bg-gradient-to-r from-emerald-600 to-teal-600 rounded-xl p-5 text-white shadow-lg">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3">
-            <Crown className="w-8 h-8" />
-            <div>
-              <h2 className="text-xl font-bold">Subscription</h2>
-              <p className="text-sm text-emerald-100">
-                See your plan, usage, and billing details
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
-                status.warn ? "bg-amber-500/40" : "bg-white/20"
-              }`}
-            >
-              <TriangleAlert size={10} /> {status.text}
-            </span>
-            <button
-              onClick={refresh}
-              className="text-xs px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-lg flex items-center gap-1 transition-colors"
-            >
-              <RefreshCcw size={12} /> Refresh
-            </button>
-          </div>
-        </div>
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+          Subscription
+        </h2>
+        <p className={text}>
+          The FuelPro plan of {currentStation?.name || "this station"}.
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Stat
+          label="Plan"
+          value={now?.name || s.planId}
+          note={
+            where === "paid"
+              ? s.billingPeriod === "yearly"
+                ? "paid by the year"
+                : "paid by the month"
+              : undefined
+          }
+        />
+        <Stat
+          label={
+            where === "trial"
+              ? "Free trial"
+              : where === "paid"
+                ? "Paid until"
+                : where === "ended"
+                  ? "Ended on"
+                  : "Price"
+          }
+          value={where === "free" ? "Free" : until}
+          tone={
+            where === "ended"
+              ? "bad"
+              : where === "trial" && trialDaysLeft(s) <= 3
+                ? "warn"
+                : "good"
+          }
+        />
+        <Stat
+          label="People with access"
+          value={now?.maxUsers ? `${used} of ${now.maxUsers}` : used}
+          tone={over ? "warn" : "plain"}
+          note={over ? "more than the plan has" : undefined}
+        />
+        <Stat label="Staff in the app" value={staff.length} />
       </div>
 
-      {loading ? (
-        <div className="flex items-center justify-center min-h-[300px]">
-          <Loader2 className="w-8 h-8 animate-spin text-emerald-500" />
-        </div>
-      ) : (
-        <>
-          {/* Trial banner */}
-          {sub.onTrial && (
-            <div
-              className={`rounded-xl border p-4 flex items-center gap-3 ${
-                tLeft <= 3
-                  ? "bg-amber-50 dark:bg-amber-900/20 border-amber-300 dark:border-amber-900"
-                  : "bg-emerald-50 dark:bg-emerald-900/20 border-emerald-300 dark:border-emerald-900"
-              }`}
-            >
-              <Sparkles className="w-6 h-6 text-emerald-500" />
-              <div>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  {tLeft} day{tLeft === 1 ? "" : "s"} left in your free trial
-                </p>
-                <p className="text-xs text-gray-600 dark:text-gray-400">
-                  Pay below any time to secure your access after it ends.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Current plan + usage */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="md:col-span-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5">
-              <div className="flex items-start justify-between flex-wrap gap-3">
-                <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wide">
-                    Current plan
-                  </p>
-                  <h3 className="text-2xl font-bold text-gray-900 dark:text-white mt-1">
-                    {currentPlan?.name ?? sub.planId}{" "}
-                    <span className="text-sm font-medium text-gray-400">
-                      · {sub.billingPeriod}
-                    </span>
-                  </h3>
-                </div>
-                <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1">
-                  <BadgeCheck size={12} />{" "}
-                  {sub.hasActiveSubscription
-                    ? "Active"
-                    : sub.onTrial
-                      ? "On trial"
-                      : sub.subscriptionLapsed
-                        ? "Lapsed"
-                        : "Trial"}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-xs">
-                <div>
-                  <p className="text-gray-500 dark:text-gray-400">Trial ends</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">
-                    {formatDate(sub.trialEndsAt)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-gray-500 dark:text-gray-400">Paid until</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">
-                    {formatDate(sub.subscriptionPaidUntil)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-gray-500 dark:text-gray-400">
-                    Period start
-                  </p>
-                  <p className="font-semibold text-gray-900 dark:text-white">
-                    {formatDate(sub.currentPeriodStartedAt)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-gray-500 dark:text-gray-400">Users</p>
-                  <p className="font-semibold text-gray-900 dark:text-white flex items-center gap-1">
-                    <Users size={12} className="text-emerald-500" />{" "}
-                    {totalUsers}
-                    {currentPlan?.maxUsers ? ` / ${currentPlan.maxUsers}` : ""}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Pay Now */}
-            <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5">
-              <p className="text-sm font-semibold text-gray-900 dark:text-white">
-                Secure checkout
-              </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Review your order before continuing to the payment provider.
-              </p>
-              <div className="mt-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2">
-                <div className="flex items-start justify-between gap-3 text-sm">
-                  <span className="text-gray-600 dark:text-gray-300">
-                    {currentPlan?.name ?? sub.planId} · {period}
-                  </span>
-                  <span className="font-semibold text-gray-900 dark:text-white text-right">
-                    {fmtMoney(
-                      planPrice(currentPlan ?? PLANS[0], period),
-                      currentPlan?.currency ?? "USD",
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-start justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
-                  <span>
-                    {currentPlan?.maxUsers
-                      ? "Up to " + currentPlan.maxUsers + " users"
-                      : "Unlimited users"}
-                  </span>
-                  <span>
-                    {period === "yearly" ? "Billed yearly" : "Billed monthly"}
-                  </span>
-                </div>
-                <div className="border-t border-gray-200 dark:border-gray-700 pt-2 flex items-center justify-between gap-3">
-                  <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                    Total due
-                  </span>
-                  <span className="text-lg font-bold text-gray-900 dark:text-white">
-                    {fmtMoney(
-                      planPrice(currentPlan ?? PLANS[0], period),
-                      currentPlan?.currency ?? "USD",
-                    )}
-                  </span>
-                </div>
-              </div>
+      <section className={`${box} space-y-3`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold text-gray-900 dark:text-white">Plans</h3>
+          <div role="radiogroup" aria-label="Pay by" className="flex gap-1">
+            {(["monthly", "yearly"] as const).map((p) => (
               <button
+                key={p}
                 type="button"
-                onClick={handleCardPay}
-                disabled={payBusy}
-                className="w-full mt-3 px-3 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-50"
+                role="radio"
+                aria-checked={period === p}
+                className={`btn ${period === p ? "btn-primary" : "btn-outline"}`}
+                onClick={() => setPeriod(p)}
               >
-                {payBusy ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <CreditCard size={14} />
-                )}
-                {payBusy
-                  ? "Connecting securely…"
-                  : "Continue to secure checkout · " +
-                    fmtMoney(
-                      planPrice(currentPlan ?? PLANS[0], period),
-                      currentPlan?.currency ?? "USD",
-                    )}
+                {p === "monthly" ? "By the month" : "By the year"}
               </button>
-              <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                M-PESA subscription checkout is not enabled for USD-denominated
-                plans. No charge will be attempted; use the secure hosted
-                checkout above.
-              </p>
-              {payNote && (
-                <p
-                  role="status"
-                  aria-live="polite"
-                  className={
-                    "mt-2 rounded-lg border p-2 text-xs " +
-                    (payNote.toLowerCase().includes("verified")
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-900/20 dark:text-emerald-300"
-                      : payNote.toLowerCase().includes("failed") ||
-                          payNote.toLowerCase().includes("could not") ||
-                          payNote.toLowerCase().includes("error")
-                        ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300"
-                        : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-900/20 dark:text-amber-300")
+            ))}
+          </div>
+        </div>
+        {!state.canPay && (
+          <p
+            className={`${text} rounded-lg border border-amber-300 p-3 dark:border-amber-700`}
+          >
+            Card payments are not set up on the server yet, so plans cannot be
+            paid here now.
+          </p>
+        )}
+        <ul className="grid gap-3 md:grid-cols-3">
+          {PLANS.map((plan) => {
+            const price = planPrice(plan, period);
+            const mine = plan.id === s.planId;
+            const saving =
+              period === "yearly" && plan.yearlyPrice
+                ? plan.price * 12 - plan.yearlyPrice
+                : 0;
+            return (
+              <li
+                key={plan.id}
+                className={`flex flex-col rounded-xl border p-4 ${mine ? "border-blue-600 dark:border-blue-400" : "border-gray-200 dark:border-gray-700"}`}
+              >
+                <p className="font-semibold text-gray-900 dark:text-white">
+                  {plan.name}
+                  {mine && " (yours)"}
+                </p>
+                <p className={text}>{plan.description}</p>
+                <p className="mt-2 text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
+                  {price ? money(price, plan.currency) : "Free"}
+                  {price > 0 && (
+                    <span className="text-sm font-normal">
+                      {" "}
+                      a {period === "yearly" ? "year" : "month"}
+                    </span>
+                  )}
+                </p>
+                {saving > 0 && (
+                  <p className="text-sm text-emerald-700 dark:text-emerald-400">
+                    {money(saving, plan.currency)} less than by the month
+                  </p>
+                )}
+                <ul className="my-3 flex-1 space-y-1">
+                  {plan.features.map((f) => (
+                    <li key={f} className={`${text} flex gap-2`}>
+                      <Check
+                        size={16}
+                        className="mt-0.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                      />
+                      {f}
+                    </li>
+                  ))}
+                </ul>
+                {price > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!state.canPay || !!busy}
+                    onClick={() => void pay(plan)}
+                  >
+                    <CreditCard size={16} />
+                    {busy === plan.id
+                      ? "One moment…"
+                      : mine && where === "paid"
+                        ? `Add a ${period === "yearly" ? "year" : "month"}`
+                        : `Pay for ${plan.name}`}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        <p className="text-xs text-gray-600 dark:text-gray-300">
+          You pay on the page of Paystack. FuelPro never sees your card. Nothing
+          is taken again by itself: you pay again when you want to go on.
+        </p>
+      </section>
+
+      <section className={`${box} space-y-2`}>
+        <h3 className="font-semibold text-gray-900 dark:text-white">
+          Payments
+        </h3>
+        {!state.payments.length && <Empty>There are no payments yet.</Empty>}
+        <ul className="divide-y divide-gray-100 dark:divide-gray-700">
+          {state.payments.map((p) => (
+            <li
+              key={p.id}
+              className="flex flex-wrap items-center gap-3 py-2 text-sm"
+            >
+              <span className="min-w-0 flex-1 basis-48 text-gray-900 dark:text-white">
+                {planById(p.planId)?.name || p.planId},{" "}
+                {p.billingPeriod === "yearly" ? "one year" : "one month"}
+                <span className="block text-gray-600 dark:text-gray-300">
+                  {formatDate(p.date)},{" "}
+                  {p.status === "success"
+                    ? "paid"
+                    : p.status === "pending"
+                      ? "not finished"
+                      : "did not work"}
+                </span>
+              </span>
+              <span className="font-medium tabular-nums text-gray-900 dark:text-white">
+                {money(p.amount, p.currency)}
+              </span>
+              {p.status === "pending" && p.reference && (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={!!busy}
+                  onClick={() => void check(p.reference!)}
+                >
+                  <RefreshCw size={16} />
+                  {busy === p.reference ? "Checking…" : "I have paid"}
+                </button>
+              )}
+              {p.status === "success" && (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={`Receipt of ${formatDate(p.date)}`}
+                  onClick={() =>
+                    void receipt(p, currentStation?.name || "").catch(() =>
+                      toastError("The receipt could not be made."),
+                    )
                   }
                 >
-                  {payNote}
-                </p>
+                  <FileDown size={16} /> Receipt
+                </button>
               )}
-            </div>
-          </div>
-
-          {/* Plan switcher */}
-          <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div>
-                <p className="font-semibold text-gray-900 dark:text-white">
-                  Available Plans
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Paid upgrades require successful checkout; free-plan changes
-                  apply immediately.
-                </p>
-              </div>
-              <div className="flex gap-1">
-                <button
-                  className={`px-3 py-1.5 rounded-lg text-xs ${period === "monthly" ? "bg-emerald-600 text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}
-                  onClick={() => setPeriod("monthly")}
-                >
-                  Monthly
-                </button>
-                <button
-                  className={`px-3 py-1.5 rounded-lg text-xs ${period === "yearly" ? "bg-emerald-600 text-white" : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300"}`}
-                  onClick={() => setPeriod("yearly")}
-                >
-                  Yearly
-                </button>
-              </div>
-            </div>
-
-            {switchError && (
-              <div className="mt-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-900 text-xs text-amber-700 dark:text-amber-300">
-                {switchError}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
-              {PLANS.map((plan) => {
-                const active = plan.id === sub.planId;
-                const requiresPayment = upgradeRequiresPayment(
-                  currentPlan,
-                  plan,
-                );
-                return (
-                  <div
-                    key={plan.id}
-                    className={`relative rounded-xl border p-4 flex flex-col ${
-                      active
-                        ? "border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/30"
-                        : "border-gray-200 dark:border-gray-700"
-                    }`}
-                  >
-                    {plan.badge && (
-                      <span className="absolute -top-2.5 right-3 text-[10px] px-2 py-0.5 rounded-full bg-emerald-600 text-white">
-                        {plan.badge}
-                      </span>
-                    )}
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-gray-900 dark:text-white">
-                        {plan.name}
-                      </span>
-                      {active && (
-                        <Check size={14} className="text-emerald-500" />
-                      )}
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                      {plan.description}
-                    </p>
-                    <div className="mt-3 flex items-end gap-1">
-                      <span className="text-2xl font-bold text-gray-900 dark:text-white">
-                        {fmtMoney(planPrice(plan, period), plan.currency)}
-                      </span>
-                      <span className="text-xs text-gray-500 pb-1">
-                        /{" "}
-                        {period === "yearly" && plan.yearlyPrice !== null
-                          ? "year"
-                          : "month"}
-                      </span>
-                    </div>
-                    <ul className="mt-3 space-y-1 flex-1">
-                      {plan.features.map((ft) => (
-                        <li
-                          key={ft}
-                          className="text-xs text-gray-600 dark:text-gray-300 flex items-start gap-1.5"
-                        >
-                          <Check
-                            size={12}
-                            className="text-emerald-500 mt-0.5 flex-shrink-0"
-                          />{" "}
-                          {ft}
-                        </li>
-                      ))}
-                    </ul>
-                    <button
-                      disabled={saving || active}
-                      onClick={() => switchPlan(plan)}
-                      className={`mt-4 px-3 py-2 rounded-lg text-sm w-full flex items-center justify-center gap-1 ${
-                        active
-                          ? "bg-gray-100 dark:bg-gray-700 text-gray-400 cursor-not-allowed"
-                          : "bg-emerald-600 hover:bg-emerald-700 text-white"
-                      }`}
-                    >
-                      {active
-                        ? "Current plan"
-                        : requiresPayment
-                          ? "Upgrade"
-                          : "Switch"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            {saving && (
-              <p className="mt-3 text-xs flex items-center gap-1 text-emerald-600">
-                <Loader2 size={12} className="animate-spin" /> Saving…
-              </p>
-            )}
-          </div>
-
-          {/* Payment history */}
-          <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5">
-            <p className="font-semibold text-gray-900 dark:text-white">
-              Payment History
-            </p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Past subscription payments for this workspace.
-            </p>
-            {payments.length === 0 ? (
-              <p className="mt-4 text-sm text-gray-500 dark:text-gray-400">
-                No payments yet. When you pay, each entry appears here.
-              </p>
-            ) : (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
-                      <th className="py-2 pr-3">Gateway</th>
-                      <th className="py-2 pr-3">Amount</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3">Date</th>
-                      <th className="py-2"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {payments.map((p) => (
-                      <tr
-                        key={p.id}
-                        className="border-b border-gray-100 dark:border-gray-800"
-                      >
-                        <td className="py-2 capitalize pr-3 text-gray-900 dark:text-white">
-                          {p.gateway}
-                        </td>
-                        <td className="py-2 pr-3 text-gray-900 dark:text-white">
-                          {fmtMoney(p.amount, p.currency)}
-                        </td>
-                        <td className="py-2 pr-3">
-                          <span
-                            className={`text-xs px-2 py-0.5 rounded-full ${
-                              p.status === "success"
-                                ? "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300"
-                                : p.status === "pending"
-                                  ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300"
-                                  : "bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300"
-                            }`}
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="py-2 pr-3 text-gray-500 dark:text-gray-400">
-                          {formatDate(p.date)}
-                        </td>
-                        <td className="py-2" />
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </>
-      )}
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
+}
+
+async function receipt(p: SubscriptionPayment, station: string) {
+  const { jsPDF } = await import("jspdf");
+  const d = new jsPDF({ unit: "mm", format: "a5" });
+  d.setFontSize(16);
+  d.text("FuelPro: payment received", 12, 18);
+  d.setFontSize(11);
+  const rows: Array<[string, string]> = [
+    ["For", station],
+    [
+      "Plan",
+      `${planById(p.planId)?.name || p.planId}, ${p.billingPeriod === "yearly" ? "one year" : "one month"}`,
+    ],
+    ["Amount", `${p.currency} ${p.amount.toFixed(2)}`],
+    ["Date", formatDate(p.date)],
+    ["Paid by", "Card, through Paystack"],
+    ["Reference", p.reference || p.id],
+  ];
+  rows.forEach(([a, b], i) => {
+    d.setFont("helvetica", "bold");
+    d.text(a, 12, 32 + i * 9);
+    d.setFont("helvetica", "normal");
+    d.text(d.splitTextToSize(b, 95), 40, 32 + i * 9);
+  });
+  d.save(`FuelPro-receipt-${p.date.slice(0, 10)}.pdf`);
 }

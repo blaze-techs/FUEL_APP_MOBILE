@@ -1,6 +1,7 @@
 /** Production FuelPro subscription billing API using Paystack. */
 import type { IncomingMessage, ServerResponse } from "http";
 import { authenticate } from "./_lib/authz.js";
+import { decodeStored } from "./_lib/station-snapshot-for-grant.js";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
 
 const ORIGINS = new Set([
@@ -68,7 +69,8 @@ async function readKv<T>(id: string): Promise<T | null> {
     .eq("id", id)
     .maybeSingle();
   if (error) throw Object.assign(new Error(error.message), { status: 500 });
-  return (data?.data as T) ?? null;
+  // The app saves records packed; such a list had no entries here.
+  return (decodeStored(data?.data) as T) ?? null;
 }
 async function writeKv(
   id: string,
@@ -98,7 +100,11 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-async function authorizeStation(stationId: string, userId: string) {
+/** Lets the owner and managers in, and says whose station it is. */
+async function authorizeStation(
+  stationId: string,
+  userId: string,
+): Promise<string> {
   if (!stationId)
     throw Object.assign(new Error("stationId is required"), { status: 400 });
   if (!supabaseAdmin)
@@ -109,7 +115,10 @@ async function authorizeStation(stationId: string, userId: string) {
     .eq("id", stationId)
     .maybeSingle();
   if (error) throw Object.assign(new Error(error.message), { status: 500 });
-  if (station?.owner_id === userId) return;
+  const ownerId = String(station?.owner_id || "");
+  if (!ownerId)
+    throw Object.assign(new Error("Station not found"), { status: 404 });
+  if (ownerId === userId) return ownerId;
   const { data: assignment } = await supabaseAdmin
     .from("station_role_assignments")
     .select("role")
@@ -117,7 +126,8 @@ async function authorizeStation(stationId: string, userId: string) {
     .eq("user_id", userId)
     .eq("is_active", true)
     .maybeSingle();
-  if (assignment?.role === "owner" || assignment?.role === "manager") return;
+  if (assignment?.role === "owner" || assignment?.role === "manager")
+    return ownerId;
   throw Object.assign(
     new Error("Only the station owner or manager can manage billing"),
     { status: 403 },
@@ -147,7 +157,41 @@ export default async function handler(
     const body = await readBody(req);
     const action = String(body.action || "");
     const stationId = String(body.stationId || "");
-    await authorizeStation(stationId, ctx.userId);
+    // The plan belongs to the station: a manager's payment must not end up in
+    // a record of the manager's own.
+    const ownerId = await authorizeStation(stationId, ctx.userId);
+    if (action === "status") {
+      let subscription = await readKv<any>(subKey(stationId, ownerId));
+      if (!subscription?.createdAt) {
+        // The trial starts once. Each opening of the page used to begin it anew.
+        const start = new Date();
+        subscription = {
+          planId: "starter",
+          billingPeriod: "monthly",
+          onTrial: true,
+          trialStartedAt: start.toISOString(),
+          trialEndsAt: new Date(start.getTime() + 14 * 864e5).toISOString(),
+          subscriptionPaidUntil: null,
+          currentPeriodStartedAt: null,
+          hasActiveSubscription: false,
+          subscriptionLapsed: false,
+          createdAt: start.toISOString(),
+        };
+        await writeKv(
+          subKey(stationId, ownerId),
+          ownerId,
+          stationId,
+          subscription,
+        );
+      }
+      const list = await readKv<any[]>(payKey(stationId, ownerId));
+      return send(res, 200, {
+        success: true,
+        subscription,
+        payments: Array.isArray(list) ? list : [],
+        canPay: !!process.env.PAYSTACK_SECRET_KEY && !!ctx.email,
+      });
+    }
     if (action === "initialize") {
       const planId = String(body.planId || "");
       const period = body.billingPeriod === "yearly" ? "yearly" : "monthly";
@@ -169,9 +213,12 @@ export default async function handler(
           { status: 400 },
         );
       const reference = "FUELPRO-" + stationId + "-" + crypto.randomUUID();
-      const callback =
-        process.env.PAYSTACK_CALLBACK_URL ||
-        "https://fuel-app-mobile.vercel.app/";
+      // Back to the site where the person is signed in.
+      const origin = String(body.returnTo || req.headers.origin || "");
+      const callback = ORIGINS.has(origin)
+        ? `${origin}/`
+        : process.env.PAYSTACK_CALLBACK_URL ||
+          "https://fuel-app-mobile.vercel.app/";
       const response = await fetch(
         "https://api.paystack.co/transaction/initialize",
         {
@@ -203,8 +250,7 @@ export default async function handler(
           new Error(data.message || "Paystack initialization failed"),
           { status: 502 },
         );
-      const payments =
-        (await readKv<any[]>(payKey(stationId, ctx.userId))) || [];
+      const payments = (await readKv<any[]>(payKey(stationId, ownerId))) || [];
       payments.unshift({
         id: reference,
         gateway: "card",
@@ -217,8 +263,8 @@ export default async function handler(
         reference,
       });
       await writeKv(
-        payKey(stationId, ctx.userId),
-        ctx.userId,
+        payKey(stationId, ownerId),
+        ownerId,
         stationId,
         payments.slice(0, 200),
       );
@@ -236,16 +282,26 @@ export default async function handler(
         throw Object.assign(new Error("reference is required"), {
           status: 400,
         });
-      const payments =
-        (await readKv<any[]>(payKey(stationId, ctx.userId))) || [];
+      const payments = (await readKv<any[]>(payKey(stationId, ownerId))) || [];
       const pending = payments.find((p: any) => p?.reference === reference);
       if (!pending)
         throw Object.assign(
           new Error("Unknown billing reference for this station/account"),
           { status: 404 },
         );
-      if (pending.status === "success") {
-        const existing = await readKv<any>(subKey(stationId, ctx.userId));
+      const saved = await readKv<any>(subKey(stationId, ownerId));
+      // Asked twice, or the second write failed: one payment, one period.
+      if (pending.status === "success" || saved?.reference === reference) {
+        const existing = saved;
+        if (pending.status !== "success")
+          await writeKv(
+            payKey(stationId, ownerId),
+            ownerId,
+            stationId,
+            payments.map((p: any) =>
+              p?.reference === reference ? { ...p, status: "success" } : p,
+            ),
+          );
         if (existing)
           return send(res, 200, {
             success: true,
@@ -326,7 +382,7 @@ export default async function handler(
           { status: 409 },
         );
       const now = new Date();
-      const existing = await readKv<any>(subKey(stationId, ctx.userId));
+      const existing = await readKv<any>(subKey(stationId, ownerId));
       const base =
         existing?.subscriptionPaidUntil &&
         new Date(existing.subscriptionPaidUntil) > now
@@ -346,10 +402,11 @@ export default async function handler(
         hasActiveSubscription: true,
         subscriptionLapsed: false,
         createdAt: existing?.createdAt || now.toISOString(),
+        reference,
       };
       await writeKv(
-        subKey(stationId, ctx.userId),
-        ctx.userId,
+        subKey(stationId, ownerId),
+        ownerId,
         stationId,
         subscription,
       );
@@ -359,8 +416,8 @@ export default async function handler(
           : p,
       );
       await writeKv(
-        payKey(stationId, ctx.userId),
-        ctx.userId,
+        payKey(stationId, ownerId),
+        ownerId,
         stationId,
         next.slice(0, 200),
       );

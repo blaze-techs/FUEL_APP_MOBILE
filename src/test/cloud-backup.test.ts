@@ -5,6 +5,7 @@ const STATION = "22222222-2222-4222-8222-222222222222";
 
 const store = new Map<string, unknown>();
 let failOn = "";
+let unread = false;
 vi.mock("@/react-app/lib/cloud-storage-service", () => ({
   default: {
     get: vi.fn(
@@ -17,15 +18,18 @@ vi.mock("@/react-app/lib/cloud-storage-service", () => ({
     delete: vi.fn(async (k: string, s?: string) => {
       store.delete(s ? `${k}__${s}` : k);
     }),
-    getAll: vi.fn(async (prefix?: string) =>
-      Object.fromEntries(
+    hasOfflineWritesPending: () => false,
+    getAll: vi.fn(async (prefix?: string) => {
+      if (unread) throw new Error("offline");
+      return Object.fromEntries(
         [...store].filter(([k]) => !prefix || k.startsWith(prefix)),
-      ),
-    ),
+      );
+    }),
   },
 }));
 
 import {
+  compareBackup,
   createCloudBackup,
   eraseCloudData,
   readCloudBackup,
@@ -40,6 +44,7 @@ import {
 beforeEach(() => {
   store.clear();
   failOn = "";
+  unread = false;
 });
 
 describe("stored keys", () => {
@@ -92,6 +97,52 @@ describe("backup and restore", () => {
       failed: [],
     });
     expect(store).toEqual(before);
+  });
+
+  it("leaves passwords out of the file and keeps the saved ones", async () => {
+    store.set(`mpesa_config__${STATION}`, {
+      shortcode: "123",
+      consumerSecret: "hidden",
+      list: [{ id: "a", apiKey: "hidden too", name: "x" }],
+    });
+    store.set(`data_lock__${STATION}`, { hash: "h" });
+    const file = await createCloudBackup();
+    expect(JSON.stringify(file)).not.toContain("hidden");
+    expect(Object.keys(file.data)).toEqual([`mpesa_config__${STATION}`]);
+    await restoreCloudBackup(file.data);
+    expect(store.get(`mpesa_config__${STATION}`)).toEqual({
+      shortcode: "123",
+      consumerSecret: "hidden",
+      list: [{ id: "a", apiKey: "hidden too", name: "x" }],
+    });
+  });
+
+  it("says what is different before anything is put back", async () => {
+    store.set(`a__${STATION}`, [1, 2]);
+    store.set(`b__${STATION}`, [1]);
+    const { data } = await createCloudBackup();
+    store.set(`a__${STATION}`, [1, 2, 3]);
+    store.delete(`b__${STATION}`);
+    const d = await compareBackup(data);
+    expect(d.map((x) => [x.key, x.state, x.inFile, x.now])).toEqual([
+      ["a", "different", 2, 3],
+      ["b", "missing", 1, 0],
+    ]);
+  });
+
+  it("never takes a failed reading for an empty account", async () => {
+    store.set("a", 1);
+    unread = true;
+    await expect(createCloudBackup()).rejects.toThrow();
+    await expect(eraseCloudData()).rejects.toThrow();
+    expect(store.size).toBe(1);
+  });
+
+  it("erases one station only", async () => {
+    store.set("account", 1);
+    store.set(`a__${STATION}`, 1);
+    expect(await eraseCloudData(STATION)).toBe(1);
+    expect([...store.keys()]).toEqual(["account"]);
   });
 
   it("restores an old backup to the right station", async () => {

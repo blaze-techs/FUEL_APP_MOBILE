@@ -1,26 +1,8 @@
 /**
- * subscription-service — FuelPro Subscription feature.
- *
- * Reverse-engineered from Reatech360's `/admin/subscription` page:
- *   - Plans with monthly/yearly pricing and per-plan user limits
- *   - Trial lifecycle (on_trial, trial_days_left, trial_ends_at)
- *   - Paid state (subscription_paid_until, current_period_started_at,
- *     has_active_subscription)
- *   - Usage (users_count vs max_users)
- *   - Payment history (gateway, amount, status, date)
- *   - Plan switching with billing-period selection
- *
- * State is persisted to app_kv via cloudStorageService (station-scoped)
- * so the same subscription reads on every device, matching the app-wide
- * cloud-first pattern. Payment is a real flow when M-PESA Daraja is
- * configured (subscription/pay/mpesa equivalent) and otherwise records a
- * payment entry in history with an honest status.
+ * The plans, and where a station stands. The server keeps the plan and the
+ * payments and asks Paystack itself whether a payment came in; nothing here can
+ * make a plan "paid".
  */
-
-import cloudStorageService from "@/react-app/lib/cloud-storage-service";
-
-export const SUBSCRIPTION_KEY = "app_subscription";
-export const PAYMENTS_KEY = "app_subscription_payments";
 
 /* ───────────────────────── Types ───────────────────────── */
 
@@ -60,11 +42,10 @@ export interface SubscriptionPayment {
   date: string;
   planId: string;
   billingPeriod: "monthly" | "yearly";
+  reference?: string;
 }
 
 /* ───────────────────────── Plan catalog ───────────────────────── */
-
-export const TRIAL_DAYS = 14;
 
 export const PLANS: SubscriptionPlan[] = [
   {
@@ -121,27 +102,6 @@ export const PLANS: SubscriptionPlan[] = [
   },
 ];
 
-export interface SubscriptionStatusInfo {
-  text: string;
-  warn: boolean;
-}
-
-export function subscriptionStatus(
-  s: SubscriptionState,
-): SubscriptionStatusInfo {
-  if (s.onTrial && s.trialEndsAt && new Date(s.trialEndsAt) > new Date()) {
-    return { text: `Trial ends ${formatDate(s.trialEndsAt)}`, warn: false };
-  }
-  if (s.subscriptionPaidUntil) {
-    const overdue = new Date(s.subscriptionPaidUntil) < new Date();
-    return {
-      text: `${overdue ? "Was due" : "Due"} ${formatDate(s.subscriptionPaidUntil)}`,
-      warn: overdue,
-    };
-  }
-  return { text: "No active plan or trial", warn: true };
-}
-
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -151,12 +111,6 @@ export function formatDate(iso: string | null | undefined): string {
     month: "short",
     day: "numeric",
   });
-}
-
-export function addDays(d: Date, days: number): Date {
-  const r = new Date(d);
-  r.setDate(r.getDate() + days);
-  return r;
 }
 
 export function planById(id: string): SubscriptionPlan | undefined {
@@ -179,79 +133,60 @@ export function currencySymbol(c: string): string {
   return c;
 }
 
-/** Mirrors Reatech's upgrade "requires_payment" check. */
-export function upgradeRequiresPayment(
-  current: SubscriptionPlan | undefined,
-  next: SubscriptionPlan,
-): boolean {
-  return (
-    !!current &&
-    current.currency === next.currency &&
-    Number(next.price) > Number(current.price)
-  );
+/** What the server knows about the plan of a station. */
+export interface BillingState {
+  subscription: SubscriptionState;
+  payments: SubscriptionPayment[];
+  /** Card payments are set up on the server. */
+  canPay: boolean;
 }
 
-export const DEFAULT_SUBSCRIPTION: SubscriptionState = (() => {
-  const now = new Date();
-  return {
-    planId: "starter",
-    billingPeriod: "monthly",
-    onTrial: true,
-    trialStartedAt: now.toISOString(),
-    trialEndsAt: addDays(now, TRIAL_DAYS).toISOString(),
-    subscriptionPaidUntil: null,
-    currentPeriodStartedAt: null,
-    hasActiveSubscription: false,
-    subscriptionLapsed: false,
-    createdAt: now.toISOString(),
+export async function askBilling<T = Record<string, unknown>>(
+  token: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  const res = await fetch("/api/subscription", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    success?: boolean;
+    error?: string;
   };
-})();
+  if (!res.ok || !data.success)
+    throw new Error(
+      /PAYSTACK/.test(data.error || "")
+        ? "Card payments are not set up yet."
+        : data.error || `The billing service did not answer (${res.status}).`,
+    );
+  return data as T;
+}
 
-/* ───────────────────────── Persistence ───────────────────────── */
-
-export async function loadSubscription(
-  stationId?: string,
-): Promise<SubscriptionState> {
-  const cloud = await cloudStorageService.get<SubscriptionState>(
-    SUBSCRIPTION_KEY,
-    stationId,
+/** References of this app carry the station: `FUELPRO-<station>-<random>`. */
+export function stationOfReference(reference: string): string | null {
+  const id = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  return (
+    new RegExp(`^FUELPRO-(${id})-${id}$`, "i").exec(reference)?.[1] || null
   );
-  if (cloud) return { ...DEFAULT_SUBSCRIPTION, ...cloud };
-  return DEFAULT_SUBSCRIPTION;
+}
+export function returnedReference(): string | null {
+  const q = new URLSearchParams(window.location.search);
+  const r = q.get("reference") || q.get("trxref") || "";
+  return stationOfReference(r) ? r : null;
 }
 
-export async function saveSubscription(
-  s: SubscriptionState,
-  stationId?: string,
-): Promise<void> {
-  await cloudStorageService.set(SUBSCRIPTION_KEY, s, stationId);
-}
-
-export async function loadPayments(
-  stationId?: string,
-): Promise<SubscriptionPayment[]> {
-  const cloud = await cloudStorageService.get<SubscriptionPayment[]>(
-    PAYMENTS_KEY,
-    stationId,
-  );
-  return Array.isArray(cloud) ? cloud : [];
-}
-
-export async function savePayments(
-  p: SubscriptionPayment[],
-  stationId?: string,
-): Promise<void> {
-  await cloudStorageService.set(PAYMENTS_KEY, p, stationId);
-}
-
-export async function addPayment(
-  p: SubscriptionPayment,
-  stationId?: string,
-): Promise<SubscriptionPayment[]> {
-  const list = await loadPayments(stationId);
-  const next = [p, ...list].filter(Boolean).slice(0, 200);
-  await savePayments(next, stationId);
-  return next;
+export type PlanState = "trial" | "paid" | "ended" | "free";
+/** Where the station stands today, from the dates and not from old flags. */
+export function planState(s: SubscriptionState, now = Date.now()): PlanState {
+  const after = (d: string | null) => !!d && new Date(d).getTime() > now;
+  if (after(s.subscriptionPaidUntil)) return "paid";
+  if (s.subscriptionPaidUntil) return "ended";
+  if (s.onTrial && after(s.trialEndsAt)) return "trial";
+  return s.onTrial ? "ended" : "free";
 }
 
 export function trialDaysLeft(s: SubscriptionState): number {

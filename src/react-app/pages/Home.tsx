@@ -1,4 +1,6 @@
 import { useStationRules } from "@/react-app/hooks/useStationRules";
+import { returnedReference } from "@/react-app/lib/subscription-service";
+import { useIdleSignOut } from "@/react-app/hooks/useIdleSignOut";
 import { LockedTab } from "@/react-app/components/DataLock";
 import {
   useState,
@@ -298,6 +300,8 @@ function HomeContent() {
   useEffect(() => {
     if (landingAppliedRef.current || prefsLoading) return;
     landingAppliedRef.current = true;
+    // Back from paying for a plan: its page checks the payment.
+    if (returnedReference()) return setActiveTab("subscription");
     const target = resolveLandingTab(userPrefs, fuelState.tabConfigurations);
     if (target && target !== "dashboard")
       setActiveTab(NAVIGATION_LEGACY_ALIASES[target] ?? target);
@@ -480,6 +484,7 @@ function HomeContent() {
   }, []);
 
   useStationRules();
+  useIdleSignOut();
 
   // Automation notification toast — listens for `automation:notify`
   // CustomEvents fired by the automation engine (e.g. auto-reorder created)

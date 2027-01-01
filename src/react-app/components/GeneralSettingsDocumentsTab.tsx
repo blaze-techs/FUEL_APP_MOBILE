@@ -6,13 +6,12 @@
  *  - Selectable PDF templates (Classic / Modern Minimal / Bold Header)
  *  - Default payment terms + pre-filled notes / terms & conditions
  *  - Bank payment details (incl. SWIFT/BIC)
- *  - Auto payment reminders + late fees for overdue invoices
  *
  * Persisted to the station-scoped "documents_config" cloud key (used by the
  * Invoice tab + the Quotations module).
  */
 import { useEffect, useMemo, useState } from "react";
-import { FileText, Banknote, BellRing, Hash } from "lucide-react";
+import { FileText, Banknote, Hash } from "lucide-react";
 import { useStations } from "@/react-app/context/StationContext";
 import { cloudStorageService } from "@/react-app/lib/cloud-storage-service";
 import {
@@ -67,48 +66,6 @@ function Field({
       {hint && (
         <p className="text-xs text-gray-400 dark:text-gray-500">{hint}</p>
       )}
-    </div>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-  description,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  description?: string;
-}) {
-  return (
-    <div className="flex items-center justify-between py-3">
-      <div className="flex-1 min-w-0 pr-4">
-        <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-          {label}
-        </p>
-        {description && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-            {description}
-          </p>
-        )}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 ${
-          checked ? "bg-blue-600" : "bg-gray-300 dark:bg-gray-600"
-        }`}
-      >
-        <span
-          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-            checked ? "translate-x-6" : "translate-x-1"
-          }`}
-        />
-      </button>
     </div>
   );
 }
@@ -168,28 +125,6 @@ export default function GeneralSettingsDocumentsTab() {
   const updateBank = (patch: Partial<DocumentsConfig["bankDetails"]>) => {
     setCfg((prev) =>
       prev ? { ...prev, bankDetails: { ...prev.bankDetails, ...patch } } : prev,
-    );
-  };
-
-  const updateReminders = (patch: Partial<DocumentsConfig["reminders"]>) => {
-    setCfg((prev) =>
-      prev ? { ...prev, reminders: { ...prev.reminders, ...patch } } : prev,
-    );
-  };
-
-  const updateLateFee = (
-    patch: Partial<DocumentsConfig["reminders"]["lateFee"]>,
-  ) => {
-    setCfg((prev) =>
-      prev
-        ? {
-            ...prev,
-            reminders: {
-              ...prev.reminders,
-              lateFee: { ...prev.reminders.lateFee, ...patch },
-            },
-          }
-        : prev,
     );
   };
 
@@ -403,69 +338,6 @@ export default function GeneralSettingsDocumentsTab() {
             />
           </Field>
         </div>
-      </SectionCard>
-
-      <SectionCard title="Late Payment & Reminders" icon={BellRing}>
-        <Toggle
-          checked={cfg.reminders.enabled}
-          onChange={(v) => updateReminders({ enabled: v })}
-          label="Auto-send payment reminders"
-          description="Notify customers when invoices become overdue. Requires Email Integration to be enabled."
-        />
-        {cfg.reminders.enabled && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
-            <Field label="Reminder grace (days after due)">
-              <input
-                type="number"
-                min={0}
-                className={inputClass}
-                value={cfg.reminders.days}
-                onChange={(e) =>
-                  updateReminders({
-                    days: parseInt(e.target.value, 10) || 0,
-                  })
-                }
-              />
-            </Field>
-          </div>
-        )}
-        <Toggle
-          checked={cfg.reminders.lateFee.enabled}
-          onChange={(v) => updateLateFee({ enabled: v })}
-          label="Apply late fee on overdue invoices"
-          description="Adds a percentage-based fee to invoices that remain unpaid past a set number of days."
-        />
-        {cfg.reminders.lateFee.enabled && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
-            <Field label="Late fee rate (%)">
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                className={inputClass}
-                value={cfg.reminders.lateFee.ratePct}
-                onChange={(e) =>
-                  updateLateFee({
-                    ratePct: parseFloat(e.target.value) || 0,
-                  })
-                }
-              />
-            </Field>
-            <Field label="Apply after (days past due)">
-              <input
-                type="number"
-                min={0}
-                className={inputClass}
-                value={cfg.reminders.lateFee.afterDays}
-                onChange={(e) =>
-                  updateLateFee({
-                    afterDays: parseInt(e.target.value, 10) || 0,
-                  })
-                }
-              />
-            </Field>
-          </div>
-        )}
       </SectionCard>
 
       <div className="flex justify-end gap-3">
