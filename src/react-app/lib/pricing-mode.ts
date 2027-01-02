@@ -3,10 +3,11 @@
  * fuel prices are populated.
  *
  * Mode is persisted ONLY in the station-scoped cloud row. A station with no
- * saved mode has the explicit product default "manual". A cloud read failure
+ * saved mode follows EPRA in Kenya and is "manual" elsewhere. A cloud read failure
  * is an error, not permission to substitute stale/global mode state.
  */
 
+import { resolveMarketCountry } from "@/react-app/lib/station-market";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 
 export type PricingMode = "manual" | "auto";
@@ -35,9 +36,12 @@ export const PRICING_MODES: PricingModeMeta[] = [
   },
 ];
 
-/** Product default for a genuinely unconfigured station. */
-export function defaultPricingMode(): PricingMode {
-  return "manual";
+/**
+ * For a station where nobody chose. In Kenya the price is EPRA's, so it
+ * follows EPRA; elsewhere there is nothing to follow.
+ */
+export function defaultPricingMode(country?: string): PricingMode {
+  return country === "KE" ? "auto" : "manual";
 }
 
 /**
@@ -45,17 +49,16 @@ export function defaultPricingMode(): PricingMode {
  * This is only a product default. Current state is loaded from the
  * station-scoped cloud row asynchronously.
  */
-export function getPricingModeSync(_stationId?: string): PricingMode {
+export function getPricingModeSync(stationId?: string): PricingMode {
   // Deliberately do not return cached/local mode as authoritative state.
   // Callers must refresh from the station-scoped cloud row before treating
-  // the mode as current. Manual is only the product default for first paint.
-  return defaultPricingMode();
+  // the mode as current.
+  return defaultPricingMode(stationId && resolveMarketCountry(stationId));
 }
 
 /**
  * Authoritative station-scoped read.
- * - Missing row => explicit product default (manual).
- * - Invalid value => explicit product default (manual).
+ * - Missing or invalid row => the default of the station's country.
  * - Network/database failure => throws. Never substitutes stale/global state.
  */
 export async function getPricingMode(stationId?: string): Promise<PricingMode> {
@@ -67,7 +70,7 @@ export async function getPricingMode(stationId?: string): Promise<PricingMode> {
   );
 
   if (data === "manual" || data === "auto") return data;
-  return defaultPricingMode();
+  return defaultPricingMode(resolveMarketCountry(stationId));
 }
 
 /**

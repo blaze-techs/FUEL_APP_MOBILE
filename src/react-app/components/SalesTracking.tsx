@@ -192,7 +192,7 @@ function projectedCashFromScan(
 }
 
 export default function SalesTracking() {
-  const { state, dispatch, syncPriceToFuelTypes } = useFuel();
+  const { state, dispatch } = useFuel();
   const { currentStation } = useStations();
   const currencySymbol = resolveCurrencySymbol(
     state.companyData?.currency,
@@ -309,6 +309,12 @@ export default function SalesTracking() {
     "idle",
   );
   const [loadedRecordKey, setLoadedRecordKey] = useState<string | null>(null);
+  /**
+   * Prices of the shift on the form, where they are not the station's: a saved
+   * shift keeps its own, and a sheet can show another one. They never become
+   * the station's price.
+   */
+  const [shiftPrices, setShiftPrices] = useState<Record<string, number>>({});
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
   const [photoRotations, setPhotoRotations] = useState<number[]>([]);
   const [photoPreviewUrls, setPhotoPreviewUrls] = useState<string[]>([]);
@@ -1131,6 +1137,7 @@ export default function SalesTracking() {
 
     dispatch({ type: "SET_SALES_HISTORY", payload: nextHistory });
     setLoadedRecordKey(null);
+    setShiftPrices({});
     toastSuccess(
       `Imported ${grouped.size} shifts (${added} new, ${updated} updated); source versions retained.`,
     );
@@ -1792,7 +1799,10 @@ export default function SalesTracking() {
     }
   };
 
-  const priceForType = (type: CanonicalFuelType): number => {
+  const priceForType = (type: CanonicalFuelType): number =>
+    shiftPrices[type] ?? stationPriceOf(type);
+
+  const stationPriceOf = (type: CanonicalFuelType): number => {
     const dynamic = fuelTypeApi.getPriceFor(type);
     if (dynamic && dynamic > 0) return dynamic;
     // Legacy scalars are only a last resort and must still be plausible for the
@@ -1810,21 +1820,8 @@ export default function SalesTracking() {
     return state.fuelPricesByType?.[type] ?? 0;
   };
 
-  const setPriceForType = (type: CanonicalFuelType, value: number) => {
-    if (type === "petrol") {
-      dispatch({ type: "SET_PRICES", payload: { pmsPrice: value } });
-    } else if (type === "diesel") {
-      dispatch({ type: "SET_PRICES", payload: { agoPrice: value } });
-    } else {
-      dispatch({
-        type: "SET_FUEL_PRICES_BY_TYPE",
-        payload: { [type]: value },
-      });
-    }
-    // Propagate to the canonical fuel-types config so the price shows up on
-    // the Dashboard / POS / Price Board instantly.
-    if (syncPriceToFuelTypes) syncPriceToFuelTypes(type, value);
-  };
+  const setPriceForType = (type: CanonicalFuelType, value: number) =>
+    setShiftPrices((p) => ({ ...p, [type]: value }));
 
   const addExpense = () => {
     const expense = { desc: "", amount: 0 };
@@ -1917,6 +1914,7 @@ export default function SalesTracking() {
         },
       });
       setLoadedRecordKey(null);
+      setShiftPrices({});
     }
   };
 
@@ -1970,7 +1968,14 @@ export default function SalesTracking() {
       pmsPumps: [...state.pmsPumps],
       agoPumps: [...state.agoPumps],
       fuelPumpsByType: { ...(state.fuelPumpsByType || {}) },
-      fuelPricesByType: { ...(state.fuelPricesByType || {}) },
+      fuelPricesByType: {
+        ...(state.fuelPricesByType || {}),
+        ...Object.fromEntries(
+          trackedFuelTypes
+            .filter((ft) => priceForType(ft) > 0)
+            .map((ft) => [ft, priceForType(ft)]),
+        ),
+      },
       // Per-fuel-type tank readings (Kerosene/LPG/V-Power/...) so cross-device
       // sync + reload preserves them (was missing → tank inventory lost on
       // reload for any non-petrol/diesel fuel).
@@ -1980,8 +1985,8 @@ export default function SalesTracking() {
       tillBreakdown: [...tillBreakdown],
       writtenTotal: counted.total,
       cashCounted: counted.cash,
-      pmsPrice: state.pmsPrice,
-      agoPrice: state.agoPrice,
+      pmsPrice: priceForType("petrol") || state.pmsPrice,
+      agoPrice: priceForType("diesel") || state.agoPrice,
       pmsTankOpening: state.pmsTankOpening,
       pmsTankClosing: state.pmsTankClosing,
       agoTankOpening: state.agoTankOpening,
@@ -2043,11 +2048,15 @@ export default function SalesTracking() {
         type: "SET_FUEL_PUMPS_BY_TYPE",
         payload: data.fuelPumpsByType,
       });
-    if (data.fuelPricesByType)
-      dispatch({
-        type: "SET_FUEL_PRICES_BY_TYPE",
-        payload: data.fuelPricesByType,
-      });
+    setShiftPrices(
+      Object.fromEntries(
+        Object.entries({
+          petrol: data.pmsPrice,
+          diesel: data.agoPrice,
+          ...(data.fuelPricesByType || {}),
+        }).filter(([, v]) => Number(v) > 0),
+      ) as Record<string, number>,
+    );
     // Restore per-fuel-type tank readings (Kerosene/LPG/V-Power/...).
     if (data.fuelTankValuesByType)
       dispatch({
@@ -2057,19 +2066,6 @@ export default function SalesTracking() {
     dispatch({ type: "SET_EXPENSES", payload: data.expenses || [] });
     dispatch({ type: "SET_TILL_PAYMENT", payload: data.tillPayment || 0 });
     showTillOf(data.date, data.shift);
-    dispatch({
-      type: "SET_PRICES",
-      payload: {
-        pmsPrice:
-          data.pmsPrice !== undefined && data.pmsPrice !== null
-            ? data.pmsPrice
-            : state.pmsPrice,
-        agoPrice:
-          data.agoPrice !== undefined && data.agoPrice !== null
-            ? data.agoPrice
-            : state.agoPrice,
-      },
-    });
     dispatch({
       type: "SET_TANK_VALUES",
       payload: {
@@ -2102,6 +2098,7 @@ export default function SalesTracking() {
       dispatch({ type: "SET_SALES_HISTORY", payload: updatedHistory });
       if (loadedRecordKey === key) {
         setLoadedRecordKey(null);
+        setShiftPrices({});
         setPhotoThumbnails([]);
         setSelectedPhotos([]);
         setPhotoRotations([]);
@@ -4195,6 +4192,25 @@ export default function SalesTracking() {
                       }
                       step="0.01"
                     />
+                    {stationPriceOf(ft) > 0 &&
+                      priceForType(ft) !== stationPriceOf(ft) && (
+                        <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                          For this shift only. The station&apos;s price is{" "}
+                          {formatNumber(stationPriceOf(ft))}.{" "}
+                          <button
+                            type="button"
+                            className="underline"
+                            onClick={() =>
+                              setShiftPrices((p) => {
+                                const { [ft]: _drop, ...rest } = p;
+                                return rest;
+                              })
+                            }
+                          >
+                            Use it
+                          </button>
+                        </p>
+                      )}
                   </div>
                 );
               })}

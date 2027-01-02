@@ -7,7 +7,7 @@
  * `liters`/`expectedDate`/`actualDate`. Every such view compiled, rendered, and
  * silently showed zeros. Read these records through here, not by key.
  */
-import { localDateISO } from "@/react-app/lib/dates";
+import { localDateISO } from "./dates.js";
 
 type Rec = object | null | undefined;
 

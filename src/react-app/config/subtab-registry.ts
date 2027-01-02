@@ -196,6 +196,11 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "sales",
     kind: "subtabbar",
     subTabs: [
+      {
+        id: "record",
+        label: "Sales Record Tracking",
+        keywords: "close shift readings",
+      },
       { id: "report", label: "Monthly Report" },
       { id: "analysis", label: "Nozzle & Attendant" },
       { id: "mix", label: "Fuel Mix" },
@@ -303,6 +308,11 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
         keywords: "invite access code password",
       },
       { id: "roles", label: "Roles and permissions" },
+      {
+        id: "requests",
+        label: "Asked changes",
+        keywords: "requests approve permission station access partner",
+      },
       { id: "activity", label: "What was done", keywords: "activity audit" },
     ],
   },

@@ -231,6 +231,7 @@ export default async function handler(
       "company-grant-data",
       // A name and password, or the pass given for them, are checked inside.
       "member-data",
+      "member-ask",
       // The owner's API key is checked inside.
       "api-read",
       // Anonymous, best-effort analytics for a public station mini site. The

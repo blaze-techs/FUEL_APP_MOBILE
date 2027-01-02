@@ -6,6 +6,7 @@
  * back deleted fuels and old prices.
  */
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
+import { withEpra } from "@/react-app/lib/epra-guard";
 import { emitFuelListChange } from "@/react-app/lib/fuel-interlink-bus";
 import { isSameFuelType } from "@/react-app/config/pricing";
 import type { CustomFuelType } from "@/react-app/components/FuelTypesManager";
@@ -58,6 +59,8 @@ export function changeFuelList(
   stationId: string,
   change: (list: CustomFuelType[]) => CustomFuelType[],
   from = "station-fuel-list",
+  /** Changes that run by themselves have looked at EPRA's price already. */
+  asks = true,
 ): Promise<CustomFuelType[]> {
   const run = async () => {
     const saved =
@@ -66,7 +69,9 @@ export function changeFuelList(
         stationId,
       )) ?? [];
     const list = Array.isArray(saved) ? saved : [];
-    const next = change(list);
+    const wanted = change(list);
+    const next = asks ? await withEpra(list, wanted, stationId) : wanted;
+    if (!next) throw new Error("The price was not changed.");
     if (next !== list)
       await cloudStorageService.set(FUEL_LIST_KEY, next, stationId, {
         throwOnFailure: true,

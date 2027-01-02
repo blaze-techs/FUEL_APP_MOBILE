@@ -4436,3 +4436,58 @@ html.fp-app-shell footer[aria-label="FuelPro support"] {
   border-radius: 10px;
   box-shadow: none;
 }
+
+/* The live guide: everything dark but the thing it talks about. */
+.fp-tour-hole {
+  box-shadow:
+    0 0 0 3px #fbbf24,
+    0 0 0 200vmax rgb(0 0 0 / 0.55);
+  transition:
+    left 0.5s ease,
+    top 0.5s ease,
+    width 0.5s ease,
+    height 0.5s ease;
+}
+.fp-tour-hand {
+  animation: fp-tour-move 0.9s ease-out both;
+}
+.fp-tour-ring {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 3px solid #fbbf24;
+  animation: fp-tour-ring 1.6s ease-out 0.9s infinite;
+  opacity: 0;
+}
+@keyframes fp-tour-move {
+  from {
+    transform: translate(40vw, 30vh);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes fp-tour-ring {
+  from {
+    transform: scale(0.3);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fp-tour-hole {
+    transition: none;
+  }
+  .fp-tour-hand,
+  .fp-tour-ring {
+    animation: none;
+  }
+}

@@ -1,5 +1,7 @@
 import cloudStorageService from "./cloud-storage-service";
 import { getMpesaConfig, getKopokopoConfig } from "./mpesa-integration-service";
+import type { ChangeKind, ChangeRequest } from "@/react-app/lib/change-kinds";
+import { parseBackupKey } from "@/react-app/lib/stored-key";
 import { isCapabilityCode, randomBase62 } from "./random-code";
 import {
   buildPaymentMethods,
@@ -49,6 +51,12 @@ export interface ExternalMiniSiteDocument {
   paymentInstructions?: string;
   paymentMethods: PortalPaymentMethod[];
   sections: ExternalMiniSiteSection[];
+  /** Worked out by the server when the page is opened. */
+  balance?: number;
+  stationLocation?: string;
+  logo?: string;
+  requests?: ChangeRequest[];
+  waitMinutes?: number;
 }
 
 export interface ExternalMiniSiteLinkRecord {
@@ -212,7 +220,14 @@ export async function listExternalMiniSiteLinks(options?: {
   stationId?: string;
 }) {
   try {
-    const all = await cloudStorageService.getAll();
+    // Each key also says its station. Taking all after the prefix for the token
+    // found none of the links, so none could be seen or withdrawn.
+    const all = Object.fromEntries(
+      Object.entries(await cloudStorageService.getAll(PREFIX)).map(([k, v]) => [
+        parseBackupKey(k).key,
+        v,
+      ]),
+    );
     const now = Date.now();
     const out: Array<ExternalMiniSiteLinkRecord & { expired: boolean }> = [];
     for (const [key, value] of Object.entries(all || {})) {
@@ -270,30 +285,64 @@ export async function revokeExternalMiniSiteLink(
   }
 }
 
-export async function fetchExternalMiniSiteDoc(
-  token: string,
-): Promise<ExternalMiniSiteDocument | null> {
-  if (!isCapabilityCode(token)) return null;
+export type PartnerLook =
+  | { state: "ok"; document: ExternalMiniSiteDocument }
+  | { state: "missing" | "expired" | "offline" };
+
+/** The page as the station's records make it now. */
+export async function lookAtPartnerPage(token: string): Promise<PartnerLook> {
+  if (!isCapabilityCode(token)) return { state: "missing" };
   try {
-    const base = typeof window !== "undefined" ? window.location.origin : "";
     const res = await fetch(
-      `${base}/api/external-mini-site?token=${encodeURIComponent(token)}`,
+      `${window.location.origin}/api/external-mini-site?token=${encodeURIComponent(token)}`,
       { headers: { accept: "application/json" }, cache: "no-store" },
     );
-    if (!res.ok) return null;
     const data = (await res.json()) as {
       success?: boolean;
+      reason?: string;
       document?: ExternalMiniSiteDocument;
     };
-    if (!data.success || !data.document || data.document.token !== token)
-      return null;
+    if (data.success && data.document?.token === token)
+      return {
+        state: "ok",
+        document: {
+          ...data.document,
+          paymentMethods: data.document.paymentMethods || [],
+          sections: data.document.sections || [],
+        },
+      };
     return {
-      ...data.document,
-      paymentMethods: data.document.paymentMethods || [],
-      sections: data.document.sections || [],
+      state:
+        data.reason === "expired"
+          ? "expired"
+          : ["not_found", "invalid_token"].includes(data.reason || "")
+            ? "missing"
+            : "offline",
     };
   } catch {
-    return null;
+    return { state: "offline" };
+  }
+}
+
+/** Asks the station for a change. Returns what was wrong, or "". */
+export async function askPartnerChange(
+  token: string,
+  kind: ChangeKind,
+  data: Record<string, string>,
+): Promise<string> {
+  try {
+    const res = await fetch(
+      `${window.location.origin}/api/external-mini-site?token=${encodeURIComponent(token)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, action: "ask", kind, data }),
+      },
+    );
+    const d = (await res.json()) as { success?: boolean; reason?: string };
+    return d.success ? "" : d.reason || "It was not sent. Try again.";
+  } catch {
+    return "It was not sent. Check your internet and try again.";
   }
 }
 
@@ -303,7 +352,7 @@ export function customerMiniSiteUrl(token: string): string {
     typeof window !== "undefined" && window.location?.origin
       ? window.location.origin
       : "";
-  return `${origin}/customer-site/${token}`;
+  return `${origin}/portal/${token}`;
 }
 
 export function customerMiniSiteShareLine(
@@ -354,15 +403,18 @@ async function customerMiniSiteRequest<
   if (!isCapabilityCode(token)) return null;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   try {
-    const res = await fetch(`${origin}/api/external-mini-site`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        accept: "application/json",
+    const res = await fetch(
+      `${origin}/api/external-mini-site?token=${encodeURIComponent(token)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({ token, ...body }),
+        cache: "no-store",
       },
-      body: JSON.stringify({ token, ...body }),
-      cache: "no-store",
-    });
+    );
     if (!res.ok) return null;
     const data = (await res.json()) as T;
     return data?.success === false ? null : data;

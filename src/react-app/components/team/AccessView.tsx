@@ -130,7 +130,7 @@ export default function AccessView({
     if (stationId && codes.length) void removeOpenCopy(stationId);
   }, [codes.length, stationId]);
 
-  const signIn = `${window.location.origin}/#/station-access?owner=${user?.authId || ""}&station=${stationId}`;
+  const signIn = `${window.location.origin}/#/station-access?owner=${user?.id || ""}&station=${stationId}`;
   const real = members.filter(
     (m) =>
       !["revoked", "rejected"].includes(m.status) && m.user_id !== user?.id,

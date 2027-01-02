@@ -401,13 +401,11 @@ describe("fuel path wires the fail-safes in", () => {
     expect(published).toBeLessThan(aiPath);
   });
 
-  it("fuel-prices never presents the embedded reference as current", async () => {
-    // A hard-coded table cannot know it has gone stale; it must be labelled
-    // unverified so the client can say so instead of showing a wrong price.
+  it("fuel-prices gives Kenya EPRA's price or none", async () => {
+    // Averages of other sites were served as EPRA's and became pump prices.
     const src = await read("../server/vercel-api/fuel-prices.ts");
-    expect(src).toContain("unverified: true");
-    expect(src).toContain("resolvePublishedKenyaPrices");
-    expect(src).not.toMatch(/source: "EPRA Published Reference \(15 Aug/);
+    expect(src).not.toMatch(/OILPRICE_API_KEY|fetchPublishedPrice|unverified/);
+    expect(src).toContain("return notKnown(corsHeaders)");
   });
 
   it("fuel-engine answers Kenya from EPRA before looking at the cache", async () => {

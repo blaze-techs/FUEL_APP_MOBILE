@@ -29,6 +29,21 @@ const SERVER_REACHABLE_FILES = [
   "src/react-app/config/pricing.ts",
   "src/react-app/config/worldPaymentConfigs.ts",
   "src/react-app/lib/world-country-utils.ts",
+  "src/server/vercel-api/_lib/change-asks.ts",
+  "src/server/vercel-api/_lib/partner-page.ts",
+  "src/react-app/lib/branch-figures.ts",
+  "src/react-app/lib/partner-sections.ts",
+  "src/react-app/lib/change-kinds.ts",
+  "src/react-app/lib/pay-ways.ts",
+  "src/react-app/lib/fuel-sales.ts",
+  "src/react-app/lib/shift-totals.ts",
+  "src/react-app/lib/record-fields.ts",
+  "src/react-app/lib/delivery-ledger.ts",
+  "src/react-app/lib/delivery-types.ts",
+  "src/react-app/lib/dates.ts",
+  "src/react-app/lib/names.ts",
+  "src/react-app/lib/access-mode.ts",
+  "src/react-app/lib/member-portal-tabs.ts",
 ];
 
 /** Relative specifiers, e.g. `./x`, `../y/z`. */
@@ -55,6 +70,14 @@ describe("serverless module resolution contract", () => {
       ).toEqual([]);
     });
   }
+
+  it("has no alias the server cannot follow", () => {
+    for (const rel of SERVER_REACHABLE_FILES)
+      expect(
+        fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"),
+        rel,
+      ).not.toMatch(/from "@\//);
+  });
 
   it("actually scans the extensionless imports it is meant to catch", () => {
     // Several of the files above are leaves, so a per-file `length > 0` would

@@ -55,6 +55,9 @@ import {
 } from "@/react-app/lib/scoped-local-storage";
 
 // All tab content lazy-loaded to reduce main bundle
+const ChangeRequests = lazy(
+  () => import("@/react-app/components/ChangeRequests"),
+);
 const CustomerPapers = lazy(
   () => import("@/react-app/components/CustomerPapers"),
 );
@@ -282,13 +285,20 @@ function HomeContent() {
   // page beneath (e.g. the Movies "Watch Now" button) — the user pressed the
   // button and nothing happened. The tour is a dashboard orientation, so
   // leaving the dashboard ends it; it can always be replayed from the Header.
+  // Once for each visit: closing it used to bring it back a second later.
+  const tutorialOffered = useRef(false);
   useEffect(() => {
     if (
       tutorial.shouldAutoStart &&
       !tutorial.active &&
-      activeTab === "dashboard"
+      activeTab === "dashboard" &&
+      !tutorial.guide &&
+      !tutorialOffered.current
     ) {
-      const t = setTimeout(() => tutorial.startTutorial("basic"), 800);
+      const t = setTimeout(() => {
+        tutorialOffered.current = true;
+        tutorial.startTutorial("basic");
+      }, 800);
       return () => clearTimeout(t);
     }
   }, [tutorial.shouldAutoStart, tutorial.active, activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -929,6 +939,7 @@ function HomeContent() {
         <PageInStep />
         <Suspense fallback={null}>
           <CustomerPapers />
+          <ChangeRequests />
           <NameCare />
           <NewCreditCustomer canAsk={canAccessTab("credit")} />
         </Suspense>

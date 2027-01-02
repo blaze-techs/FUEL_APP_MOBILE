@@ -9,6 +9,8 @@ import {
   withoutMark,
 } from "@/react-app/lib/alert-prefs";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
+import { useChangeRequests } from "@/react-app/hooks/useChangeRequests";
+import { CHANGE_RULES, statusOf } from "@/react-app/lib/change-kinds";
 import { paperLine } from "@/react-app/lib/customer-uploads";
 import {
   openCustomerPaper,
@@ -98,6 +100,7 @@ interface NotificationItem {
     | "compliance"
     | "price"
     | "papers"
+    | "requests"
     | "names";
   title: string;
   message: string;
@@ -135,6 +138,7 @@ export default function NotificationCenter() {
   const [twice, setTwice] = useState(namesWaiting);
   useEffect(() => onNames(() => setTwice(namesWaiting())), []);
   const papers = useCustomerInbox(stationId).list;
+  const asked = useChangeRequests(stationId).list;
   const currency = resolveCurrencySymbol(
     state.companyData?.currency,
     currentStation?.currency,
@@ -543,6 +547,18 @@ export default function NotificationCenter() {
           paper: u.id,
           timestamp: Date.parse(u.at),
         })),
+      ...(wantsAlert({ off: off.split(",") }, "requests") ? asked : [])
+        .filter((r) => statusOf(r) === "waiting")
+        .map<NotificationItem>((r) => ({
+          id: `request-${r.id}`,
+          type: "warning",
+          category: "requests",
+          title: `${r.name} asks for a change`,
+          message: `${CHANGE_RULES[r.kind].label}. Without your approval nothing changes.`,
+          tabId: "team",
+          subTab: "requests",
+          timestamp: Date.parse(r.at),
+        })),
       ...(twice && wantsAlert({ off: off.split(",") }, "names")
         ? [
             {
@@ -560,7 +576,7 @@ export default function NotificationCenter() {
         : []),
       ...notifications,
     ],
-    [notifications, papers, off, currency, twice],
+    [notifications, papers, asked, off, currency, twice],
   );
   const { shown, hidden, unread } = useMemo(
     () => sortAlerts(all, marks),

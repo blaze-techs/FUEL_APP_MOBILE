@@ -49,6 +49,10 @@ interface TutorialContextValue extends TutorialState {
   completeTutorial: () => void;
   /** Snooze the tutorial for SNOOZE_MS (Remind me later). */
   snoozeTutorial: () => void;
+  /** The lesson that is shown on the real screens, if one is. */
+  guide: string | null;
+  /** Show a lesson on the real screens, or stop (null). */
+  showGuide: (chapter: string | null) => void;
   /** Switch the running track between basic and advanced. */
   setAudience: (a: TutorialAudience) => void;
 }
@@ -119,6 +123,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const stopTutorial = useCallback(() => setActive(false), []);
+  // Apart from `active`: the guide changes screens, and a change of screen
+  // closes the tutorial window.
+  const [guide, setGuide] = useState<string | null>(null);
+  const showGuide = useCallback((chapter: string | null) => {
+    setActive(false);
+    setGuide(chapter);
+  }, []);
 
   const completeTutorial = useCallback(() => {
     writeFlag(SETUP_KEYS.ONBOARDING_COMPLETE, true);
@@ -173,6 +184,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     completeTutorial,
     snoozeTutorial,
     setAudience,
+    guide,
+    showGuide,
   };
 
   return (

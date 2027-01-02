@@ -1029,6 +1029,8 @@ export type GrantDataOutcome =
  */
 export async function fetchGrantStationDataOutcome(
   code: string,
+  /** Shows that this person redeemed the link already. */
+  grantId = "",
 ): Promise<GrantDataOutcome> {
   const clean = String(code || "").trim();
   if (!clean) return { state: "denied", reason: "invalid" };
@@ -1040,7 +1042,7 @@ export async function fetchGrantStationDataOutcome(
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: clean }),
+        body: JSON.stringify({ code: clean, grantId }),
       },
     );
     const json = (await res.json().catch(() => ({}))) as Record<

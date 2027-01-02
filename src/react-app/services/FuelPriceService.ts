@@ -304,6 +304,8 @@ export async function getFuelPrices(
           const local = await res.json();
           if (
             local.success &&
+            // In Kenya only EPRA's own price, with the dates it is valid for.
+            (local.country_code !== "KE" || local.valid_to) &&
             local.prices &&
             (local.prices.super_petrol != null || local.prices.diesel != null)
           ) {
