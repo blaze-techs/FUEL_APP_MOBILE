@@ -192,7 +192,7 @@ async function supabaseUserToIdentityEnriched(
   // Enrich from profiles table if available
   try {
     const sc = getSupabaseClient();
-    const { data: profile } = await sc
+    const { data: profile, error } = await sc
       .from("profiles")
       .select("name, phone, username, avatar_url, role")
       .eq("id", user.id)
@@ -203,6 +203,10 @@ async function supabaseUserToIdentityEnriched(
       if (profile.username) base.username = profile.username;
       if (profile.avatar_url) base.picture = profile.avatar_url;
       if (profile.role) base.role = profile.role;
+    } else if (error) {
+      // Not read this time: what was known before is better than nothing.
+      const known = loadUser();
+      if (known?.id === user.id) return { ...known, email: base.email };
     }
   } catch {
     // profiles table may not be accessible yet; fall back to base identity
@@ -367,6 +371,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
 
+    // Whoever was signed in here can go on while the server is asked.
+    const waited = setTimeout(() => !cancelled && setIsLoading(false), 8000);
     const initAuth = async () => {
       try {
         // Get current session
@@ -395,6 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (cachedUser) setUser(cachedUser);
         }
       } finally {
+        clearTimeout(waited);
         if (!cancelled) setIsLoading(false);
       }
     };
@@ -403,34 +410,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     initAuth();
 
     // Subscribe to auth state changes
+    let signedIn: string | null = null;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (cancelled) return;
-
-      if (event === "SIGNED_IN" && session?.user) {
-        const identity = await supabaseUserToIdentityEnriched(
-          session.user,
-          session,
-        );
-        setUser(identity);
-        setToken(session.access_token);
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(identity));
+      // Signing in waits for this function, so nothing is awaited in it. A
+      // slow profile used to hold up the whole login.
+      if (
+        (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") &&
+        session?.user
+      ) {
         localStorage.setItem(TOKEN_STORAGE_KEY, session.access_token);
+        setToken(session.access_token);
+        const { user: who } = session;
+        // Stations look here for who it is; never leave the one before.
+        if (loadUser()?.id !== who.id)
+          localStorage.setItem(
+            AUTH_STORAGE_KEY,
+            JSON.stringify(supabaseUserToIdentity(who, session)),
+          );
+        // Known at once; the name and role follow.
+        setUser((u) =>
+          u?.id === who.id ? u : supabaseUserToIdentity(who, session),
+        );
+        setTimeout(() => {
+          void supabaseUserToIdentityEnriched(who, session).then((identity) => {
+            if (cancelled || signedIn !== who.id) return;
+            setUser(identity);
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(identity));
+          });
+        }, 0);
+        signedIn = who.id;
       } else if (event === "SIGNED_OUT") {
+        signedIn = null;
         setUser(null);
         setToken(null);
         localStorage.removeItem(AUTH_STORAGE_KEY);
         localStorage.removeItem(TOKEN_STORAGE_KEY);
-      } else if (event === "TOKEN_REFRESHED" && session?.user) {
-        const identity = await supabaseUserToIdentityEnriched(
-          session.user,
-          session,
-        );
-        setUser(identity);
-        setToken(session.access_token);
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(identity));
-        localStorage.setItem(TOKEN_STORAGE_KEY, session.access_token);
       }
     });
 
@@ -486,6 +503,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      clearTimeout(waited);
       subscription.unsubscribe();
       if (syncChannel) syncChannel.onmessage = null;
       window.removeEventListener("storage", onStorage);

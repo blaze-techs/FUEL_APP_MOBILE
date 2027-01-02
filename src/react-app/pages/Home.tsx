@@ -23,6 +23,7 @@ import { useTheme } from "@/react-app/context/ThemeContext";
 import { useZoom } from "@/react-app/context/ZoomContext";
 import { useTenant } from "@/react-app/context/TenantContext";
 import AdvanceSync from "@/react-app/components/payroll/AdvanceSync";
+import StationWait from "@/react-app/components/StationWait";
 import DocumentIntake from "@/react-app/components/DocumentIntake";
 import { PriceAutomation } from "@/react-app/components/PriceAutomation";
 import { LocationProvider } from "@/react-app/context/LocationContext";
@@ -229,6 +230,7 @@ function HomeContent() {
     currentStation,
     stations,
     isStationLoading,
+    stationAnswer,
     adminSettings,
     switchStation,
     verifyStationAccess,
@@ -778,43 +780,13 @@ function HomeContent() {
     // no auth identity) or users who explicitly clicked "create station" see
     // the wizard.
     if (
+      // The server answered, and this account never had a station: set one up.
+      !(stationAnswer === "ok" && !setupAlreadyCompleted) &&
       (setupAlreadyCompleted || hasAuthIdentity) &&
       !showSetupWizard &&
       !hasActiveBindings
     ) {
-      return (
-        <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-900 to-slate-900 flex items-center justify-center">
-          <div className="text-center max-w-md px-4">
-            <div className="w-16 h-16 mx-auto mb-4 bg-gradient-to-br from-amber-400 to-amber-600 rounded-2xl flex items-center justify-center animate-pulse">
-              <span className="text-2xl font-bold text-white">F</span>
-            </div>
-            <h2 className="text-xl font-bold text-white font-serif">FuelPro</h2>
-            <p className="text-gray-300 text-sm mt-2">
-              Loading your station data…
-            </p>
-            <p className="text-gray-500 text-xs mt-1">
-              If you're offline, your data will sync automatically when you're
-              back online.
-            </p>
-            <div className="mt-4 w-48 h-1 bg-white/10 rounded-full mx-auto overflow-hidden">
-              <div
-                className="h-full bg-amber-500 rounded-full animate-pulse"
-                style={{ width: "60%" }}
-              />
-            </div>
-            <button
-              onClick={() => {
-                // Allow the user to manually retry if they've been stuck.
-                localStorage.removeItem("fuelpro_setup_complete");
-                setShowSetupWizard(true);
-              }}
-              className="mt-6 px-4 py-2 text-xs text-gray-400 hover:text-gray-200 underline"
-            >
-              Station not found? Set up a new one
-            </button>
-          </div>
-        </div>
-      );
+      return <StationWait onSetUp={() => setShowSetupWizard(true)} />;
     }
     if (showSetupWizard || !hasActiveBindings) {
       return (

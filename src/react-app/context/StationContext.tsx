@@ -196,6 +196,8 @@ interface StationContextType {
   isAdmin: boolean;
   adminSettings: AdminSettings;
   isStationLoading: boolean;
+  /** What the server said last: nothing yet, its list, or why it failed. */
+  stationAnswer: "waiting" | "ok" | "failed";
   isBackendSyncing: boolean;
   lastBackendSync: number | null;
   // Station CRUD
@@ -671,6 +673,8 @@ async function pushStationDelete(id: string) {
  */
 async function syncStationsWithSupabase(
   localStations: Station[],
+  /** Called when the stations could not be read: "none" is not known then. */
+  failed: (why: string) => void = () => {},
 ): Promise<Station[] | null> {
   let userId: string | null = null;
 
@@ -861,6 +865,8 @@ async function syncStationsWithSupabase(
       "[StationContext] Member stations fetch failed:",
       memberError.message,
     );
+    if (!ownedData?.length)
+      failed(memberError.message || "The stations could not be read.");
   } else if (memberData && memberData.length > 0) {
     console.log(
       `[StationContext] Found ${memberData.length} shared station(s) as member`,
@@ -915,6 +921,7 @@ async function syncStationsWithSupabase(
 
   if (error) {
     console.warn("[StationContext] Supabase station fetch failed:", error);
+    failed(error.message || "The stations could not be read.");
     // Still return migrated stations merged with untouched local ones so
     // we don't lose data if the fetch step alone failed transiently.
     const validLocal = localStations.filter((s) => isValidUuid(s.id));
@@ -1099,6 +1106,9 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
     useState<AdminSettings>(defaultAdminSettings);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isStationLoading, setIsStationLoading] = useState(true);
+  const [stationAnswer, setStationAnswer] = useState<
+    "waiting" | "ok" | "failed"
+  >("waiting");
 
   // Guard: once stations have genuinely loaded (first sync completes OR the
   // first LOCAL stations hydrate), later auth events (TOKEN_REFRESHED,
@@ -1213,7 +1223,13 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
       const fresh = loadFromStorage().stations;
       const sessionCreated = sessionCreatedStationIdsRef.current;
       const ownLocal = fresh.filter((s) => sessionCreated.has(s.id));
-      const merged = await syncStationsWithSupabase(ownLocal);
+      let problem = "";
+      const merged = await syncStationsWithSupabase(ownLocal, (why) => {
+        problem = why;
+      });
+      setStationAnswer(problem || merged === null ? "failed" : "ok");
+      // Unknown is not empty: keep what this device has, and ask again.
+      if (problem && !merged?.length) return;
       if (merged === null) {
         console.log(
           "[StationContext] No Supabase session, staying in local-only mode",
@@ -1281,6 +1297,7 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
       );
     } catch (error) {
       console.error("[StationContext] Supabase sync error:", error);
+      setStationAnswer("failed");
     } finally {
       setIsBackendSyncing(false);
     }
@@ -1391,7 +1408,8 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
   // page reload, and login on a device that already has the app loaded)
   useEffect(() => {
     const { data: sub } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      // Never async: signing in waits for what this returns.
+      (event, session) => {
         if (event === "SIGNED_IN" && session?.user?.id) {
           const newUserId = session.user.id;
           // CROSS-USER ISOLATION: if a DIFFERENT user just signed in, the
@@ -1423,10 +1441,17 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
           if (!hasLoadedStationsRef.current) {
             setIsStationLoading(true);
           }
-          return syncFromBackend().finally(() => {
+          const release = () => {
             hasLoadedStationsRef.current = true;
             setIsStationLoading(false);
-          });
+          };
+          const longest = setTimeout(release, 8000);
+          setTimeout(() => {
+            void syncFromBackend().finally(() => {
+              clearTimeout(longest);
+              release();
+            });
+          }, 0);
         } else if (event === "SIGNED_OUT") {
           // Clear local station state on logout so the next user starts clean.
           const uid = currentUserIdRef.current;
@@ -1442,6 +1467,28 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
     );
     return () => sub.subscription.unsubscribe();
   }, [syncFromBackend]);
+
+  // No station on this device and no answer: ask again, more and more slowly.
+  const tries = useRef(0);
+  const nothing = stations.length === 0;
+  useEffect(() => {
+    if (!nothing || stationAnswer !== "failed" || isBackendSyncing) {
+      if (stationAnswer === "ok") tries.current = 0;
+      return;
+    }
+    if (!currentUserIdRef.current) return;
+    const wait = Math.min(30_000, 2000 * 2 ** tries.current);
+    tries.current += 1;
+    const timer = setTimeout(() => void syncFromBackend(), wait);
+    return () => clearTimeout(timer);
+  }, [nothing, stationAnswer, isBackendSyncing, syncFromBackend]);
+
+  // There are stations but none is open: open one, or the app never appears.
+  useEffect(() => {
+    if (currentStation || !stations.length) return;
+    const last = localStorage.getItem(CURRENT_STATION_KEY);
+    setCurrentStation(stations.find((s) => s.id === last) ?? stations[0]);
+  }, [currentStation, stations]);
 
   // REAL-TIME cross-device station sync: subscribe to postgres_changes on the
   // `stations` table. When another device creates/updates/deletes a station,
@@ -2089,6 +2136,7 @@ export function StationProvider({ children }: { children: React.ReactNode }) {
         isAdmin,
         adminSettings,
         isStationLoading,
+        stationAnswer,
         isBackendSyncing,
         lastBackendSync,
         createStation,
