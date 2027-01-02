@@ -17727,3 +17727,22 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Expenses:** every way in asks `lib/expense-check.ts` (`unclear`,
   `findCopy`). Saved ones that fail are listed by `doubtful` for the owner;
   nothing saved is changed or deleted by itself.
+
+## Signing in, clean-up, payment companies, guarded console (2027-01-02)
+
+- **Never await inside `onAuthStateChange`.** Supabase waits for it, so a slow
+  query there holds up the whole sign-in. Start the work with `setTimeout(0)`.
+- `supabase/client.ts` ends a request after 25 s. "No stations" and "could not
+  ask" are different: `stationAnswer` in StationContext. `StationWait` is the
+  only screen for a signed-in person without a station.
+- **Clean-up:** `lib/tidy-records.ts`, run by `TidyRecords` for the owner and
+  managers. What is taken out is first kept in `records_removed` and can be put
+  back; `checked: true` keeps a record for ever.
+- **Payment companies:** `_lib/pay-ways.ts`. Keys are typed in the Founder
+  Console, tried, locked by `_lib/vault.ts` (AES-256-GCM with a key made from
+  `FUELPRO_VAULT_KEY` or the service role key) and never sent back. A payment
+  counts only when the company itself says "paid" for this reference, station,
+  sum and money.
+- **Founder Console:** actions in `GUARDED` need a second step and a code not
+  older than 30 minutes. Add every new action that moves money, rights or data
+  of others. Sign-ins are `visit:<session>` rows and can be ended.
