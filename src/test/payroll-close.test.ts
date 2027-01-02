@@ -20,7 +20,7 @@ import {
   whoIs,
   type AdvanceBook,
 } from "@/react-app/lib/sales-advances";
-import { allSpending, doubtful } from "@/react-app/lib/spending";
+import { allSpending, byKind, doubtful } from "@/react-app/lib/spending";
 import { checkChange } from "@/react-app/lib/change-kinds";
 import {
   fromAi,
@@ -488,5 +488,35 @@ describe("the clean-up", () => {
     const r = worthSaving(items);
     expect(r.left).toBe(2);
     expect(r.items[0].fields.vendor).toBe("Kasuku Shop");
+  });
+});
+
+describe("spending by kind", () => {
+  const e = (id: string, category: string, date: string, d = {}) => ({
+    id,
+    category,
+    date,
+    description: "Soap",
+    amount: 100,
+    ...d,
+  });
+  it("counts the days that are asked for, in the kinds of Expenses", () => {
+    const all = allSpending({
+      expenses: [
+        e("a", "other", "2026-11-02", { amount: 9_000_000 }),
+        e("b", "salaries", "2027-01-02"),
+        e("c", "no such kind", "2027-01-02", { amount: 5 }),
+        e("d", "taxes", "2027-01-02", { status: "rejected" }),
+      ],
+      history: {
+        "2027-01-01_Day": shift(["KCN (60 x 231.10)", 13866], ["Lunch", 50]),
+      },
+    });
+    expect(byKind(all, "2027-01-01", "2027-01-31")).toEqual([
+      { id: "fuel_purchase", label: "Fuel Purchase", total: 13866 },
+      { id: "salaries", label: "Salaries & Wages", total: 150 },
+      { id: "other", label: "Other", total: 5 },
+    ]);
+    expect(byKind(all, "2000-01-01", "2027-01-31")[0].id).toBe("other");
   });
 });

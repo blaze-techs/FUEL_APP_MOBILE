@@ -70,7 +70,7 @@ import {
   Legend,
   Filler,
 } from "chart.js";
-import { Line, Bar, Doughnut } from "react-chartjs-2";
+import { Line, Doughnut } from "react-chartjs-2";
 import { todayLocalISO, localDateISO } from "@/react-app/lib/dates";
 import {
   shiftFuelTotals,
@@ -83,6 +83,7 @@ import {
   costOfFuelSold,
   isOperatingExpense,
 } from "@/react-app/lib/fuel-cost";
+import ExpenseBreakdown from "@/react-app/components/expenses/ExpenseBreakdown";
 import { isSpentExpense } from "@/react-app/lib/record-fields";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { useCustomerDebts } from "@/react-app/hooks/useCreditBook";
@@ -780,48 +781,6 @@ export default function Dashboard() {
     };
   }, [state.salesHistory]);
 
-  // Expense breakdown
-  const expenseData = useMemo(() => {
-    const expenseMap: Record<string, number> = {};
-    Object.values(state.salesHistory).forEach((entry: any) => {
-      (entry.expenses || []).forEach((e: any) => {
-        const key = e.desc || "Other";
-        expenseMap[key] = (expenseMap[key] || 0) + (e.amount || 0);
-      });
-    });
-    for (const e of trackedExpenses || [])
-      if (isSpentExpense(e)) {
-        const key = (e.category || "Other").replace(/_/g, " ");
-        expenseMap[key] = (expenseMap[key] || 0) + (Number(e.amount) || 0);
-      }
-    const labels = Object.keys(expenseMap)
-      .sort((a, b) => expenseMap[b] - expenseMap[a])
-      .slice(0, 6);
-    const data = labels.map((l) => expenseMap[l]);
-    if (labels.length === 0) {
-      labels.push("No Data");
-      data.push(0);
-    }
-    return {
-      labels,
-      datasets: [
-        {
-          label: `Amount (${currencySymbol})`,
-          data,
-          backgroundColor: [
-            "rgba(59, 130, 246, 0.8)",
-            "rgba(239, 68, 68, 0.8)",
-            "rgba(16, 185, 129, 0.8)",
-            "rgba(245, 158, 11, 0.8)",
-            "rgba(139, 92, 246, 0.8)",
-            "rgba(236, 72, 153, 0.8)",
-          ],
-          borderRadius: 6,
-        },
-      ],
-    };
-  }, [state.salesHistory, trackedExpenses, currencySymbol]);
-
   const isRoyalTheme =
     typeof document !== "undefined" &&
     document.documentElement.dataset.colorTheme === "royal";
@@ -906,40 +865,6 @@ export default function Dashboard() {
       tooltip: royalTooltip,
     },
     cutout: "60%",
-  };
-
-  const barOptions = {
-    responsive: true,
-    animation: prefersReducedMotion ? (false as const) : { duration: 200 },
-    maintainAspectRatio: false,
-    plugins: {
-      legend: { display: false },
-      tooltip: royalTooltip,
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        border: isRoyalTheme ? { display: false } : undefined,
-        ticks: {
-          color: state.theme === "dark" ? "#cbd5e1" : "#6b7280",
-          font: isRoyalTheme ? { size: 10.5 } : undefined,
-        },
-      },
-      y: {
-        grid: {
-          color: royalGrid
-            ? (royalGrid as any)
-            : state.theme === "dark"
-              ? "rgba(255,255,255,0.05)"
-              : "rgba(0,0,0,0.05)",
-        },
-        border: isRoyalTheme ? { display: false } : undefined,
-        ticks: {
-          color: state.theme === "dark" ? "#cbd5e1" : "#6b7280",
-          font: isRoyalTheme ? { size: 10.5 } : undefined,
-        },
-      },
-    },
   };
 
   // Unified dark-surface quick-action tiles (reference: single accent system).
@@ -1518,16 +1443,7 @@ export default function Dashboard() {
 
       {/* Second Charts Row + Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        {/* Expense Breakdown */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl p-3 shadow-sm border border-gray-200 dark:border-gray-700">
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-900 dark:text-white mb-2 flex items-center gap-2">
-            <Activity size={18} className="text-rose-500" />
-            Expense Breakdown
-          </h3>
-          <div className="h-48">
-            <Bar data={expenseData} options={barOptions} />
-          </div>
-        </div>
+        <ExpenseBreakdown currency={currencySymbol} />
 
         {/* Quick Actions */}
         <div className="lg:col-span-2 bg-white dark:bg-gray-800 rounded-xl p-3 shadow-sm border border-gray-200 dark:border-gray-700">

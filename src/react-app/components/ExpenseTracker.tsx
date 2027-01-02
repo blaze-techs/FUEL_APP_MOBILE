@@ -119,6 +119,15 @@ export default function ExpenseTracker() {
 
   // Payroll, Maintenance and others send a cost here to be recorded.
   const take = useCallback((payload: SubTabPayload) => {
+    // A bar of the dashboard: the entries behind it.
+    if (typeof payload.show === "string") {
+      setView("list");
+      setCategory(payload.show);
+      setSource("all");
+      setStatus("all");
+      setSearch("");
+      return;
+    }
     const p = payload as ExpensePrefill;
     if (!p.amount && !p.description) return;
     setView("list");

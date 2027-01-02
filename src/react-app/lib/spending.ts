@@ -90,6 +90,8 @@ export function fullExpense(e: any): Expense {
 }
 
 const GUESS: Array<[RegExp, string]> = [
+  // "KCN (60 x 231.10)": litres at the price of fuel, for a vehicle.
+  [/^K[A-Z]{2}\b.*\([\d.,]+ x [1-3]\d\d(\.\d+)?\)/, "fuel_purchase"],
   [/salar|wage|advance|staff|lunch|food|tea|meal/i, "salaries"],
   [/repair|spare|service|mainten|plumb|electrician|welding/i, "maintenance"],
   [/transport|boda|fare|taxi|lorry|delivery|parcel/i, "transport"],
@@ -249,4 +251,16 @@ export function doubtful(all: Spending[]): Doubt[] {
     if (why) out.push({ spending: s, why });
   }
   return out.sort((a, b) => b.spending.date.localeCompare(a.spending.date));
+}
+
+/** What was spent in these days, by kind, the biggest first. */
+export function byKind(all: Spending[], from: string, to: string) {
+  const sums = new Map<string, number>();
+  for (const s of all)
+    if (s.counted && s.date >= from && s.date <= to)
+      sums.set(s.category, (sums.get(s.category) || 0) + s.amount);
+  return [...sums]
+    .filter(([, total]) => total > 0)
+    .map(([id, total]) => ({ id, label: categoryLabel(id), total }))
+    .sort((a, b) => b.total - a.total);
 }
