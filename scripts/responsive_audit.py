@@ -4,6 +4,7 @@ Responsive design audit across device aspect ratios.
 Logs into the Founder console, then screenshots every nav section at every
 device size. Also captures the main app login page. Writes a markdown report.
 """
+import os
 import asyncio, os, json, time
 from playwright.async_api import async_playwright
 
@@ -91,7 +92,7 @@ async def login(page):
     await page.goto(f"{BASE}/#/founder", wait_until="networkidle")
     await page.wait_for_timeout(1500)
     await page.fill('input[placeholder="Enter username"]', "FOUNDER")
-    await page.fill('input[placeholder="Enter password"]', "FuelPro@2026!")
+    await page.fill('input[placeholder="Enter password"]', os.environ["QA_PASS"])
     await page.click('button:has-text("Authenticate")')
     # wait for sidebar to appear
     try:

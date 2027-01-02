@@ -3,6 +3,7 @@ import {
   errorResponse,
   json,
   requirePermission,
+  stationRole,
 } from "../_lib/authz.js";
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
 
@@ -95,7 +96,20 @@ export async function POST(request: Request): Promise<Response> {
       throw Object.assign(new Error("Invalid station role"), { status: 400 });
     }
 
-    await authorizeRoleMutation(ctx, stationId, targetRole);
+    const actorRole = await authorizeRoleMutation(ctx, stationId, targetRole);
+    // Nor may the role somebody has now be at or above your own, or be yours.
+    if (actorRole !== "founder" && actorRole !== "admin") {
+      if (userId === ctx.userId)
+        throw Object.assign(new Error("You cannot change your own role"), {
+          status: 403,
+        });
+      const has = await stationRole(stationId, userId);
+      if (has && (roleRank[has] ?? 0) >= (roleRank[actorRole] ?? 0))
+        throw Object.assign(
+          new Error("You may only change roles below your own role"),
+          { status: 403 },
+        );
+    }
 
     const { data: targetUser, error: userError } =
       await supabaseAdmin.auth.admin.getUserById(userId);
@@ -131,6 +145,14 @@ export async function POST(request: Request): Promise<Response> {
       .single();
 
     if (error) throw Object.assign(new Error(error.message), { status: 500 });
+    await supabaseAdmin.from("immutable_audit_log").insert({
+      station_id: stationId,
+      user_id: ctx.userId,
+      action: "rbac.assign",
+      entity_type: "station_role_assignment",
+      entity_id: userId,
+      new_values: { role: targetRole, is_active: body.isActive !== false },
+    });
     return json({ success: true, data });
   } catch (e) {
     return errorResponse(e);

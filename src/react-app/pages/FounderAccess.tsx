@@ -614,7 +614,7 @@ export default function FounderAccess() {
 
   /* ─── Login Handler ───
    * SECURITY: This previously fell back to a hardcoded default credential
-   * (FOUNDER / fuelpro2026) and had a logic bug where the validity check's
+   * (FOUNDER / (removed)) and had a logic bug where the validity check's
    * right-hand operand was an async IIFE — which returns a Promise object.
    * Promise objects are truthy, so `isValid` evaluated to true almost
    * unconditionally regardless of the password entered. Both issues meant

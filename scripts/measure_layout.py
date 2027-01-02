@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Measure rendered sidebar/content widths + detect crushed layouts per device."""
+import os
 import asyncio, os, json
 from playwright.async_api import async_playwright
 
@@ -26,7 +27,7 @@ async def main():
         await page.goto(f"{BASE}/#/founder", wait_until="networkidle")
         await page.wait_for_timeout(1200)
         await page.fill('input[placeholder="Enter username"]', "FOUNDER")
-        await page.fill('input[placeholder="Enter password"]', "FuelPro@2026!")
+        await page.fill('input[placeholder="Enter password"]', os.environ["QA_PASS"])
         await page.click('button:has-text("Authenticate")')
         await page.wait_for_selector("aside", timeout=12000)
         await page.wait_for_timeout(1200)

@@ -22,7 +22,7 @@ try {
     .locator('input[type="email"], input[name="email"]')
     .first()
     .fill("founder.qa.fuelpro@gmail.com");
-  await page.locator('input[type="password"]').first().fill("FuelPro@2026!");
+  await page.locator('input[type="password"]').first().fill(process.env.QA_PASS);
   await page.locator('button[type="submit"]').first().click();
 } catch {}
 await page.waitForTimeout(20000);
