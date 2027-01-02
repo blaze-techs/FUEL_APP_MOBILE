@@ -8,6 +8,7 @@
  * Vocabulary follows the notebook: "Top" is the closing reading, "Bottom" is
  * the opening one, and a shift's Bottoms are the previous shift's Tops.
  */
+import { unclear } from "@/react-app/lib/expense-check";
 import {
   shiftFuelTotals,
   shiftPumpsByFuel,
@@ -1255,7 +1256,33 @@ export function closeShift(draft: ShiftDraft, ctx: CheckContext): ShiftResult {
     });
   }
 
-  for (const e of draft.expenses) {
+  for (const [i, e] of draft.expenses.entries()) {
+    const why = isLess(e) ? null : unclear(e.name);
+    if (why)
+      flags.push({
+        // Without a word nobody can say later what was paid.
+        level: /\p{L}{2}/u.test(e.name) ? "warn" : "error",
+        text: `Expense ${i + 1}${has(e.amount) ? ` of ${fmt(e.amount)}` : ""}: ${why}`,
+      });
+    if (has(e.amount) && e.amount < 0)
+      flags.push({
+        level: "error",
+        text: `Expense "${e.name}" is less than 0.`,
+      });
+    if (
+      has(e.amount) &&
+      draft.expenses
+        .slice(0, i)
+        .some(
+          (x) =>
+            x.amount === e.amount &&
+            x.name.trim().toLowerCase() === e.name.trim().toLowerCase(),
+        )
+    )
+      flags.push({
+        level: "warn",
+        text: `Expense "${e.name}" of ${fmt(e.amount)} is written twice. Delete one if it was paid once.`,
+      });
     if (!has(e.amount))
       flags.push({
         level: "error",

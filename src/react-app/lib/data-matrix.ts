@@ -237,7 +237,13 @@ export const DATA_MATRIX: DataMatrixGroup[] = [
   {
     group: "Payroll",
     domain: "Payroll employees & settings",
-    keys: ["payroll_employees", "payroll_settings", "payroll_column_names"],
+    keys: [
+      "payroll_employees",
+      "payroll_settings",
+      "payroll_column_names",
+      "payroll_closed",
+      "payroll_advances",
+    ],
     writers: ["PayrollSystem.tsx"],
     readers: ["PayrollSystem.tsx", "Commissions.tsx"],
     notes: "Payroll is the employee/payroll source of truth.",

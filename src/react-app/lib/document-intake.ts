@@ -20,6 +20,7 @@ import {
   parseCertificateText,
   type QualityDraft,
 } from "@/react-app/lib/fuel-quality";
+import { isName, sameExpense, unclear } from "@/react-app/lib/expense-check";
 import { parseMpesaLines } from "@/react-app/lib/mpesa-statement-parser";
 
 export type { About };
@@ -412,7 +413,17 @@ export function tidyItem(item: IntakeItem, today: string): IntakeItem {
     }
     if (f.truck) f.truck = f.truck.toUpperCase();
   }
+  // A figure that slipped into a column of words is not kept as the words.
+  for (const d of KINDS[item.kind].fields) {
+    const why = wrongWords(item.kind, d.key, f[d.key]);
+    if (!why) continue;
+    f[d.key] = "";
+    check.add(d.key);
+    note = note ? `${note} ${why}` : why;
+  }
   if (item.kind === "expense") {
+    if (!f.description && isName(f.vendor))
+      f.description = `Paid to ${f.vendor}`;
     f.category ||= categoryOf(`${f.description} ${f.vendor}`);
     f.method ||= "Cash";
   }
@@ -425,6 +436,29 @@ export function tidyItem(item: IntakeItem, today: string): IntakeItem {
   return { ...item, fields: f, check: [...check], note };
 }
 
+/** Words that must name something: a person, a firm or a thing. */
+const NAMED = new Set([
+  "name",
+  "supplier",
+  "driver",
+  "customer",
+  "contact",
+  "title",
+  "party",
+]);
+/** Why a field cannot hold this, or null. "3" is no expense and no driver. */
+function wrongWords(
+  kind: IntakeKind,
+  key: string,
+  v: string | undefined,
+): string | null {
+  if (!v?.trim()) return null;
+  if (kind === "expense" && key === "description") return unclear(v);
+  if (!NAMED.has(key) || isName(v)) return null;
+  const label = KINDS[kind].fields.find((f) => f.key === key)?.label || key;
+  return `The ${label.toLowerCase()} cannot be "${v.trim()}".`;
+}
+
 const make = (
   kind: IntakeKind,
   fields: Record<string, string>,
@@ -432,12 +466,31 @@ const make = (
   extra?: Record<string, unknown>,
 ): IntakeItem => ({ id: nextId(), kind, fields, check, extra });
 
+const ONCE: IntakeKind[] = [
+  "expense",
+  "payment",
+  "delivery",
+  "customerFuel",
+  "tank",
+  "employee",
+];
+/** The same entry a second time, as from two photos of one page. */
+export const sameItem = (a: IntakeItem, b: IntakeItem): boolean =>
+  a.kind === b.kind &&
+  ONCE.includes(a.kind) &&
+  KINDS[a.kind].fields.every(
+    (d) =>
+      clean(a.fields[d.key]).toLowerCase() ===
+      clean(b.fields[d.key]).toLowerCase(),
+  );
+
 /** Required fields that are still empty or wrong. */
 export function missingIn(item: IntakeItem): string[] {
   return KINDS[item.kind].fields
     .filter((f) => {
       const v = (item.fields[f.key] || "").trim();
       if (f.type === "number" && v && !Number.isFinite(Number(v))) return true;
+      if (wrongWords(item.kind, f.key, v)) return true;
       if (!f.required) return false;
       return f.type === "number" ? !(Number(v) > 0) : !v;
     })
@@ -1180,20 +1233,27 @@ export function findSaved(item: IntakeItem, s: SavedData): any | null {
               (f.invoiceNo && same(o.invoiceNo, f.invoiceNo))),
         ) ?? null
       );
-    case "expense":
+    case "expense": {
+      const words = (e: any) => ({
+        date: String(e.date || ""),
+        amount: Number(e.amount) || 0,
+        description: String(e.description || ""),
+        reference: String(e.reference || ""),
+      });
+      const mine = words(f);
       return (
         s.expenses.find(
           (e) =>
-            near(e.amount, f.amount) &&
-            ((f.reference && same(e.reference, f.reference)) ||
-              (e.date === f.date &&
-                (same(e.description, f.description) ||
-                  (!!f.vendor &&
-                    clean(e.description)
-                      .toLowerCase()
-                      .includes(f.vendor.toLowerCase()))))),
+            sameExpense(words(e), mine) ||
+            (near(e.amount, f.amount) &&
+              e.date === f.date &&
+              !!f.vendor &&
+              clean(e.description)
+                .toLowerCase()
+                .includes(f.vendor.toLowerCase())),
         ) ?? null
       );
+    }
     case "payment":
       return (
         s.payments.find(
