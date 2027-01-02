@@ -1,3 +1,4 @@
+import PlatformNotices from "@/react-app/components/PlatformNotices";
 import { usePortalInStep } from "@/react-app/hooks/useCustomerPortal";
 import { useNamesVersion } from "@/react-app/hooks/useNames";
 import { usePageInStep } from "@/react-app/hooks/useStationPage";
@@ -939,6 +940,7 @@ function HomeContent() {
         <PageInStep />
         <Suspense fallback={null}>
           <CustomerPapers />
+          <PlatformNotices />
           <ChangeRequests />
           <NameCare />
           <NewCreditCustomer canAsk={canAccessTab("credit")} />

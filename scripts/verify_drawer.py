@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Confirm the founder sidebar drawer slides in when hamburger is clicked."""
+import os
 import asyncio
 from playwright.async_api import async_playwright
 
@@ -12,7 +13,7 @@ async def main():
         await page.goto(f"{BASE}/#/founder", wait_until="networkidle")
         await page.wait_for_timeout(1500)
         await page.fill('input[placeholder="Enter username"]', "FOUNDER")
-        await page.fill('input[placeholder="Enter password"]', "FuelPro@2026!")
+        await page.fill('input[placeholder="Enter password"]', os.environ["QA_PASS"])
         await page.click('button:has-text("Authenticate")')
         await page.wait_for_timeout(4000)
         aside = await page.query_selector("aside")

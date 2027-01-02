@@ -941,35 +941,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Fallback: check the founder_credentials table (Supabase). A username
-      // like "FOUNDER" maps to a real auth email; sign in via Supabase Auth.
-      // This makes the founder username work on the main login page (not just
-      // the FounderAccess gate).
+      // A founder's sign-in name. Only the server knows which email it is.
       try {
-        const client = getSupabaseClient();
-        const { data: cred } = await client
-          .from("founder_credentials")
-          .select("auth_email")
-          .ilike("username", username.trim())
-          .eq("is_active", true)
-          .maybeSingle();
-        if (cred?.auth_email) {
-          const { data, error: signInError } =
-            await client.auth.signInWithPassword({
-              email: cred.auth_email,
-              password,
-            });
-          if (!signInError && data.user) {
-            console.info(
-              "[AuthContext] Founder username login successful for:",
-              username,
-            );
-            setIsPending(false);
-            return true;
-          }
+        const { signInFounder } = await import("@/react-app/lib/founder-auth");
+        if ((await signInFounder(username.trim(), password)).success) {
+          setIsPending(false);
+          return true;
         }
       } catch (err) {
-        console.info("[AuthContext] founder_credentials lookup failed:", err);
+        console.info("[AuthContext] sign-in name not checked:", err);
       }
 
       setError("Invalid username or password");

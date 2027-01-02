@@ -2,6 +2,7 @@
 """Verify the responsive fixes on the fresh Cloudflare deployment.
 Logs into the Founder Console and measures the layout at 375px (iPhone)
 to confirm the sidebar drawer works and no 405 errors occur."""
+import os
 import asyncio
 from playwright.async_api import async_playwright
 
@@ -19,7 +20,7 @@ async def main():
         await page.goto(f"{BASE}/#/founder", wait_until="networkidle")
         await page.wait_for_timeout(1500)
         await page.fill('input[placeholder="Enter username"]', "FOUNDER")
-        await page.fill('input[placeholder="Enter password"]', "FuelPro@2026!")
+        await page.fill('input[placeholder="Enter password"]', os.environ["QA_PASS"])
         await page.click('button:has-text("Authenticate")')
         await page.wait_for_timeout(4000)
         # Take screenshot of the founder console at phone size

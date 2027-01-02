@@ -5833,7 +5833,7 @@ cloud-backed via the `profiles` table so it is consistent across every device.
   Security & 2FA; the login gate shows the "Forgot password? Reset via email"
   link. Cloudflare mirror also live (fuel-app-mobile.pages.dev).
 - **Founder test user**: `founder.qa.fuelpro@gmail.com` /
-  `FuelPro@2026!`, role `founder`, unique_id `FPRQA2026`. Confirmed email
+  `(removed)`, role `founder`, unique_id `FPRQA2026`. Confirmed email
   (`email_confirm:true` via admin API) so `signInWithPassword` succeeds.
 
 ## FREE AUTO FUEL PRICE.txt spec Г”Г‡Г¶ Smart-Cache (Groq AI + PostGIS) LIVE
@@ -6584,7 +6584,7 @@ username Г”Д‡Дє email via `profiles.username` (case-SENSITIVE `text` col
 the username must match exactly Г”Г‡Г¶ `FOUNDER` Г”Г«ГЎ `founder`). Then
 `signInWithPassword` + role check in the `users` table (NOT `profiles`).
 `leonibuyanawose@gmail.com`: `users.role='founder'`,
-`profiles.username='FOUNDER'`, password `FuelPro@2026!`.
+`profiles.username='FOUNDER'`, password `(removed)`.
 
 ## Responsive design audit (DEPLOYED LIVE 2026-08-12, commit ac3bb58)
 
@@ -8649,7 +8649,7 @@ station `52c24393`):
 
 ### Founder QA test credentials (2026-08-12)
 
-- Owner/founder: `founder.qa.fuelpro@gmail.com` / `FuelPro@2026!`
+- Owner/founder: `founder.qa.fuelpro@gmail.com` / `(removed)`
   (uid `87e6502b`, unique_id `FPRQA2026`, role `founder`, US station
   "Founder Admin Station", USD).
 
@@ -9510,7 +9510,7 @@ founder-console-enhancement. The Founder Console is now fully linked to backend.
 ### Live verification (Cloudflare preview 05ef0ceb)
 
 - **Founder Console login**: logged in with username `FOUNDER` + password
-  `FuelPro@2026!` -> resolved to `founder.qa.fuelpro@gmail.com` via
+  `(removed)` -> resolved to `founder.qa.fuelpro@gmail.com` via
   `founder_credentials` table -> Supabase `signInWithPassword` -> role check
   (founder) -> success. Console loaded with real backend data.
 - **Overview**: Users 33, Stations 19, Revenue $0, Secrets 3, Feature Flags 10,
@@ -9700,7 +9700,7 @@ Navigated to Team Manager → "Team Access" sub-tab:
   Staff / Auditor) as the invite form + an Allowed Tabs picker (Dashboard,
   Sales, POS, Inventory, ... Team Manager, Documents).
 - Created a test access code: username `qa_cashier1`, password
-  `TestCode2026!`, member name `QA Test Cashier`, role Manager, tabs
+  `(removed)`, member name `QA Test Cashier`, role Manager, tabs
   [Dashboard, POS], read-only.
 - The blended Team Members list immediately showed the new entry with a
   "Code" badge + "Read-Only" badge + "Invited by Access Code on 8/18/2026".
@@ -10594,7 +10594,7 @@ Logged in as founder QA (`founder.qa.fuelpro@gmail.com`, US station, USD):
 - 4 sub-tabs (Team Access / Roles & Permissions / Shifts / Activity & Health)
   all render correctly.
 - **Functional test — created an access code**: username `qa_test_attendant`,
-  password `TestCode2026!`, name "QA Test Attendant", role Manager, tabs
+  password `(removed)`, name "QA Test Attendant", role Manager, tabs
   [Dashboard, POS], read-only.
 - Access code created successfully → persisted to cloud → appeared in
   Team Members roster (badges: Manager, Code, Read-Only, "Invited by
@@ -17684,3 +17684,30 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   `index.html` turns the address into the hash route.
 - **The tutorial** is `lib/tutorial/chapters.ts`. After changing a step or its screen, record
   that lesson again: `node scripts/tour/record.cjs <id>` (see the top of that file).
+
+
+## Payments, Founder Console and roles (2027-01-02)
+
+- **How a sale is paid:** `lib/sale-payments.ts`. A till sale has `payments[]`
+  (parts); read it with `paymentsOf/paidIn/takings`, never `paymentMethod`
+  alone ("split" exists). `components/pos/PaymentPanel.tsx` takes cash with
+  change, M-PESA by request or by code, card, bank and account. A code pays once.
+- **M-PESA requests:** `integrations.ts` writes the ledger row before sending
+  (`reservePayment`), so one key asks the customer once. `uncertain: true`
+  means nobody knows whether the customer was asked: never show it as failed.
+  Callbacks settle through `_lib/station-gateway.ts` with the station's own keys.
+  Sandbox payments never make a sale.
+- **Customer pages** pay into the station's own gateway
+  (`_lib/customer-payment.ts`) and then ask the station to write it down.
+- **Plans of the stations:** rules in `lib/plans.ts` (shared, no imports),
+  money in `_lib/billing.ts`, rows in the table `platform_records`, which only
+  the server reads and writes. `/api/subscription`: status, quote, pay, check.
+- **Founder Console:** `pages/FounderAccess.tsx` + `pages/founder/*`, server
+  `founder.ts` (every action checks `users.role` and the second step). Add a page
+  only when it reads or changes something real. Settings for everybody come out
+  of `/api/platform` (`lib/platform.ts`: notices, pages that are off).
+- **Roles:** `public.users.role` makes a founder, nothing else does, and only
+  the server writes it. Members cannot change their own membership (trigger
+  `guard_station_member`). Test: `scripts/verify-own-role.sql`.
+- **Never write a password, key or sign-in into this repository. It is public.**
+  The QA scripts take theirs from `QA_PASS`.

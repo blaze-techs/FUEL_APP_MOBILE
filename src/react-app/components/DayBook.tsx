@@ -1,3 +1,4 @@
+import { mpesaOnFuel, takings } from "@/react-app/lib/sale-payments";
 import { useMemo, useState } from "react";
 import {
   BookOpen,
@@ -101,14 +102,14 @@ export default function DayBook() {
       );
       const nonFuelAmt = Math.max(0, amt - fuelAmt);
       posNonFuel += nonFuelAmt;
-      if (t?.paymentMethod === "mpesa") {
-        posMpesa += amt;
-        posMpesaNonFuel += nonFuelAmt;
-      } else if (t?.paymentMethod === "card" || t?.paymentMethod === "bank")
-        posCardBank += amt;
+      // A sale can be paid in parts, each in its own way.
+      const by = takings([{ ...t, total: amt }]);
+      posMpesa += by.mpesa;
+      posMpesaNonFuel += by.mpesa - mpesaOnFuel({ ...t, total: amt });
+      posCardBank += by.card + by.bank;
       // Sold on account: nothing was paid yet, so no cash is expected for it.
-      else if (t?.paymentMethod === "credit") posCredit += amt;
-      else posCash += amt;
+      posCredit += by.credit;
+      posCash += by.cash;
     }
     till += posMpesaNonFuel;
     // Cash expected = everything sold (fuel, which includes POS fuel, plus shop

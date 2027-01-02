@@ -1,5 +1,8 @@
 import { json } from "../_lib/authz.js";
 import { auditServer } from "../_lib/mpesa.js";
+import { tellStation } from "../_lib/customer-payment.js";
+import { settlePayment } from "../_lib/payment-ledger.js";
+import { askPayhero } from "../_lib/station-gateway.js";
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
 
 export async function POST(request: Request): Promise<Response> {
@@ -49,12 +52,11 @@ export async function POST(request: Request): Promise<Response> {
         "PENDING",
     ).toUpperCase();
 
-    // The callback is unauthenticated. Store it for observability only; do not
-    // settle the canonical payment ledger from an unverified webhook payload.
-    // Live Transaction reconciles through the authenticated PayHero status API.
+    // The callback is unauthenticated, so it settles nothing by itself: it is
+    // kept, and PayHero is asked with the station's own keys.
     const { data: tx, error: lookupError } = await supabaseAdmin
       .from("payment_transactions")
-      .select("id, station_id, metadata")
+      .select("id, station_id, metadata, provider_reference")
       .eq("provider", "payhero")
       .or(
         [
@@ -93,6 +95,23 @@ export async function POST(request: Request): Promise<Response> {
       .eq("id", tx.id);
 
     if (updateError) throw new Error(updateError.message);
+
+    const asked = await askPayhero(
+      String(tx.station_id),
+      String(tx.provider_reference),
+    );
+    await settlePayment({
+      stationId: String(tx.station_id),
+      reference: String(tx.provider_reference),
+      outcome: asked.outcome,
+      receipt: asked.receipt,
+      resultDescription: asked.why,
+    });
+    if (
+      asked.outcome === "paid" &&
+      (tx.metadata as { source?: string } | null)?.source === "customer_page"
+    )
+      await tellStation(String(tx.id));
 
     await auditServer(
       tx.station_id,

@@ -1,9 +1,7 @@
 import { errorResponse, json } from "../_lib/authz.js";
-import {
-  auditServer,
-  callbackMetadata,
-  verifyStkPayment,
-} from "../_lib/mpesa.js";
+import { auditServer, callbackMetadata } from "../_lib/mpesa.js";
+import { tellStation } from "../_lib/customer-payment.js";
+import { askSafaricom } from "../_lib/station-gateway.js";
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
 
 export async function POST(request: Request): Promise<Response> {
@@ -75,7 +73,7 @@ export async function POST(request: Request): Promise<Response> {
 
     // Safaricom's own answer decides; the callback only supplies the receipt.
     // Anything unproven stays pending, and the status check settles it later.
-    const { outcome } = await verifyStkPayment(checkout);
+    const outcome = await askSafaricom(String(tx.station_id), checkout);
     if (paid && outcome === "not_paid") {
       await supabaseAdmin.from("anomaly_events").insert({
         station_id: tx.station_id,
@@ -139,6 +137,9 @@ export async function POST(request: Request): Promise<Response> {
       })
       .eq("id", tx.id);
     if (updateError) throw new Error(updateError.message);
+
+    if (status === "confirmed" && tx.metadata?.source === "customer_page")
+      await tellStation(String(tx.id));
 
     await auditServer(
       tx.station_id,

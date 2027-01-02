@@ -18,7 +18,7 @@ if (isLogin) {
     .locator('input[type="email"]')
     .first()
     .fill("founder.qa.fuelpro@gmail.com");
-  await page.locator('input[type="password"]').first().fill("FuelPro@2026!");
+  await page.locator('input[type="password"]').first().fill(process.env.QA_PASS);
   await page.locator('button[type="submit"]').first().click();
   await page.waitForTimeout(14000);
 }

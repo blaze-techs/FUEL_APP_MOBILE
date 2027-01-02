@@ -1,3 +1,8 @@
+import {
+  METHOD_NAMES,
+  paidBy,
+  type SalePayment,
+} from "@/react-app/lib/sale-payments";
 import { useEffect, useState, type CSSProperties, type Ref } from "react";
 import QRCode from "qrcode";
 import { useDocumentLogo } from "@/react-app/hooks/useDocumentLogo";
@@ -20,6 +25,7 @@ export interface PrintedSale {
   totalVat: number;
   vatE: number;
   paymentMethod: string;
+  payments?: SalePayment[];
   customerName?: string;
   customerPin?: string;
   timestamp: string;
@@ -159,7 +165,7 @@ export default function PosReceipt({
       <Row k="Receipt no." v={sale.invoiceNumber} />
       <Row k="Date" v={when} />
       <Row k="Served by" v={sale.cashier} />
-      <Row k="Paid by" v={sale.paymentMethod.toUpperCase()} />
+      <Row k="Paid by" v={paidBy(sale)} />
       {sale.customerName && <Row k="Customer" v={sale.customerName} />}
       {sale.customerPin && (
         <Row k={kenya ? "Buyer PIN" : "Buyer tax ID"} v={sale.customerPin} />
@@ -207,6 +213,15 @@ export default function PosReceipt({
         <span style={{ color: "#000" }}>TOTAL</span>
         <span style={{ color: "#000" }}>{money(sale.total)}</span>
       </div>
+      {sale.payments?.map((p, n) => (
+        <div key={n}>
+          <Row
+            k={`${METHOD_NAMES[p.method]}${p.last4 ? ` ****${p.last4}` : ""}${p.reference ? ` ${p.reference}` : ""}`}
+            v={money(p.given ?? p.amount)}
+          />
+          {!!p.change && <Row k="Change" v={money(p.change)} />}
+        </div>
+      ))}
       {fiscal && (
         <div style={{ textAlign: "center" }}>
           {kenya && business.cuSerialNo && (

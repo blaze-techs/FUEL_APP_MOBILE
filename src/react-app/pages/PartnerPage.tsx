@@ -30,6 +30,7 @@ import {
   EXTERNAL_PORTAL_LABELS,
   lookAtPartnerPage,
   listCustomerMiniSiteFiles,
+  customerPaymentResult,
   requestCustomerMiniSitePayment,
   uploadCustomerMiniSiteFile,
   type CustomerMiniSiteFile,
@@ -362,6 +363,13 @@ function Pay({
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
   const mpesa = doc.paymentMethods.some((m) => m.kind !== "bank");
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <section aria-label="How to pay" className={`${box} space-y-3`}>
@@ -407,13 +415,31 @@ function Pay({
               amount: n,
               phoneNumber: phone,
             })
-              .then((r) =>
+              .then(async (r) => {
+                if (!r)
+                  return setSaid(
+                    "The request could not be sent to the phone. Pay with the number shown here.",
+                  );
                 setSaid(
-                  r
-                    ? `Look at the phone ${phone} and enter your M-PESA PIN to pay ${money(n)}.`
-                    : "The request could not be sent to the phone. Pay with the number shown here.",
-                ),
-              )
+                  `Look at the phone ${phone} and enter your M-PESA PIN to pay ${money(n)}.`,
+                );
+                for (let i = 0; i < 20 && alive.current; i++) {
+                  await new Promise((next) => setTimeout(next, 5000));
+                  const now = await customerPaymentResult(
+                    token,
+                    r.transactionId,
+                  ).catch(() => null);
+                  if (now?.status === "confirmed")
+                    return setSaid(
+                      `Paid: ${money(n)}${now.receipt ? `, ${now.receipt}` : ""}. The station takes it off your account.`,
+                    );
+                  if (now?.status === "failed")
+                    return setSaid("It was not paid. Nothing was taken.");
+                }
+                setSaid(
+                  "No answer from M-PESA yet. If you entered your PIN, the station will see the payment.",
+                );
+              })
               .finally(() => setBusy(false));
           }}
         >
@@ -435,7 +461,7 @@ function Pay({
             />
           </Field>
           <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? "Sending…" : "Send the request"}
+            {busy ? "Waiting for M-PESA…" : "Send the request"}
           </button>
           {said && (
             <p role="status" className="text-sm">

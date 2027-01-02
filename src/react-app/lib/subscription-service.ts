@@ -4,19 +4,13 @@
  * make a plan "paid".
  */
 
-/* ───────────────────────── Types ───────────────────────── */
-
-export interface SubscriptionPlan {
-  id: string;
-  name: string;
-  description: string;
-  price: number; // monthly price (0 = free)
-  yearlyPrice: number | null; // yearly price (discounted) when available
-  currency: string;
-  maxUsers: number | null; // null = unlimited
-  features: string[];
-  badge?: string; // "Most Popular" etc.
-}
+import type {
+  Money,
+  PayWay,
+  Period,
+  Plan,
+  PlatformSettings,
+} from "@/react-app/lib/plans";
 
 export interface SubscriptionState {
   planId: string;
@@ -31,76 +25,21 @@ export interface SubscriptionState {
   createdAt: string | null;
 }
 
-export type PaymentStatus = "success" | "failed" | "pending";
-
 export interface SubscriptionPayment {
   id: string;
-  gateway: "mpesa" | "card" | "manual";
+  reference: string;
+  gateway: PayWay | "founder";
   amount: number;
-  currency: string;
-  status: PaymentStatus;
+  currency: Money;
+  /** waiting: sent to us, and looked up by a person. */
+  status: "success" | "failed" | "pending" | "waiting" | "refused";
   date: string;
   planId: string;
-  billingPeriod: "monthly" | "yearly";
-  reference?: string;
+  billingPeriod: Period;
+  code?: string;
+  coupon?: string;
+  note?: string;
 }
-
-/* ───────────────────────── Plan catalog ───────────────────────── */
-
-export const PLANS: SubscriptionPlan[] = [
-  {
-    id: "starter",
-    name: "Starter",
-    description: "For single-station operators getting started.",
-    price: 0,
-    yearlyPrice: null,
-    currency: "USD",
-    maxUsers: 1,
-    features: [
-      "1 station",
-      "1 user",
-      "Core sales, inventory & expenses",
-      "Invoices & receipts",
-      "Community support",
-    ],
-  },
-  {
-    id: "professional",
-    name: "Professional",
-    badge: "Most Popular",
-    description: "For growing stations running the full business.",
-    price: 19,
-    yearlyPrice: 190,
-    currency: "USD",
-    maxUsers: 5,
-    features: [
-      "Up to 5 users",
-      "Everything in Starter",
-      "Reports & analytics",
-      "Payroll, leave & team",
-      "WhatsApp & email delivery",
-      "M-Pesa / card payments",
-      "Priority support",
-    ],
-  },
-  {
-    id: "business",
-    name: "Business",
-    description: "For multi-station networks & larger teams.",
-    price: 49,
-    yearlyPrice: 490,
-    currency: "USD",
-    maxUsers: null,
-    features: [
-      "Unlimited users",
-      "Everything in Professional",
-      "Multi-station combined view",
-      "Advanced analytics & audit",
-      "API & webhooks",
-      "Dedicated support",
-    ],
-  },
-];
 
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -111,18 +50,6 @@ export function formatDate(iso: string | null | undefined): string {
     month: "short",
     day: "numeric",
   });
-}
-
-export function planById(id: string): SubscriptionPlan | undefined {
-  return PLANS.find((p) => p.id === id);
-}
-
-export function planPrice(
-  plan: SubscriptionPlan,
-  period: "monthly" | "yearly",
-): number {
-  if (period === "yearly" && plan.yearlyPrice !== null) return plan.yearlyPrice;
-  return plan.price;
 }
 
 export function currencySymbol(c: string): string {
@@ -137,8 +64,13 @@ export function currencySymbol(c: string): string {
 export interface BillingState {
   subscription: SubscriptionState;
   payments: SubscriptionPayment[];
-  /** Card payments are set up on the server. */
-  canPay: boolean;
+  plans: Plan[];
+  /** The ways to pay that are open now. */
+  ways: {
+    card: false | { currency: Money };
+    mpesa: boolean;
+    manual: false | PlatformSettings["ways"]["manual"];
+  };
 }
 
 export async function askBilling<T = Record<string, unknown>>(
@@ -159,9 +91,7 @@ export async function askBilling<T = Record<string, unknown>>(
   };
   if (!res.ok || !data.success)
     throw new Error(
-      /PAYSTACK/.test(data.error || "")
-        ? "Card payments are not set up yet."
-        : data.error || `The billing service did not answer (${res.status}).`,
+      data.error || `The billing service did not answer (${res.status}).`,
     );
   return data as T;
 }

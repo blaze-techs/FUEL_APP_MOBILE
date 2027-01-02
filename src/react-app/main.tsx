@@ -1,3 +1,4 @@
+import { tellError } from "@/react-app/lib/platform";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "@/react-app/index.css";
@@ -142,6 +143,7 @@ window.addEventListener("unhandledrejection", (event) => {
     stack: reason instanceof Error ? reason.stack : null,
     at: new Date().toISOString(),
   });
+  tellError(message, reason instanceof Error ? reason.stack : null);
   // Best-effort Sentry capture (no-op if Sentry isn't loaded/configured).
   import("@sentry/react")
     .then((Sentry) => Sentry.captureException(reason))
@@ -157,6 +159,7 @@ window.addEventListener("error", (event) => {
     stack: event.error?.stack ?? null,
     at: new Date().toISOString(),
   });
+  tellError(message, event.error?.stack);
   import("@sentry/react")
     .then((Sentry) => Sentry.captureException(event.error || message))
     .catch(() => {});

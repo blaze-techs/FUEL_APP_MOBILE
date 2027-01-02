@@ -284,8 +284,11 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     hostTab: "pos",
     kind: "subtabbar",
     subTabs: [
-      { id: "standard", label: "Standard POS" },
-      { id: "enhanced", label: "Enhanced POS", keywords: "hardware reader" },
+      {
+        id: "tax",
+        label: "KRA and tax settings",
+        keywords: "etims etr pin vat",
+      },
     ],
   },
   {

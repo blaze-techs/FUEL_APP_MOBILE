@@ -1035,6 +1035,11 @@ export function sanitizeTabConfigs(
   return [...merged, ...extraCustom];
 }
 
+/** Every page the app has, with its name. */
+export const BUILT_IN_TABS = initialState.tabConfigurations.map(
+  ({ id, label }) => ({ id, label }),
+);
+
 /** Default `order` for every built-in tab, taken from the initial state. */
 const DEFAULT_TAB_ORDER: Record<string, number> = Object.fromEntries(
   initialState.tabConfigurations.map((t) => [t.id, t.order]),

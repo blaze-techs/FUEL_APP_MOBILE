@@ -37,7 +37,7 @@ if (isLogin) {
   const passBox = page.locator('input[type="password"]').first();
   if ((await emailBox.count()) && (await passBox.count())) {
     await emailBox.fill(process.env.QA_EMAIL || "founder.qa.fuelpro@gmail.com");
-    await passBox.fill(process.env.QA_PASS || "FuelPro@2026!");
+    await passBox.fill(process.env.QA_PASS);
     await page.locator('button[type="submit"]').first().click();
     await page.waitForTimeout(12000);
   }

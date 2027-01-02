@@ -22,8 +22,8 @@ import * as route19 from "../src/server/vercel-api/operations/sync.js";
 import * as route20 from "../src/server/vercel-api/operations/tank.js";
 import * as route21 from "../src/server/vercel-api/mpesa/callback.js";
 import * as route22 from "../src/server/vercel-api/etims/invoice.js";
-import * as route23 from "../src/server/vercel-api/founder-admin.js";
-import * as route24 from "../src/server/vercel-api/founder-stats.js";
+import * as route23 from "../src/server/vercel-api/founder.js";
+import * as route24 from "../src/server/vercel-api/platform.js";
 import * as route25 from "../src/server/vercel-api/live-channels.js";
 import * as route26 from "../src/server/vercel-api/mpesa/stkpush.js";
 import * as route27 from "../src/server/vercel-api/system/health.js";
@@ -197,16 +197,16 @@ const routes: RouteDef[] = [
     name: "etims/invoice.ts",
   },
   {
-    pattern: new RegExp("^/api/founder-admin/?$"),
+    pattern: new RegExp("^/api/founder/?$"),
     params: [],
     module: route23,
-    name: "founder-admin.ts",
+    name: "founder.ts",
   },
   {
-    pattern: new RegExp("^/api/founder-stats/?$"),
+    pattern: new RegExp("^/api/platform/?$"),
     params: [],
     module: route24,
-    name: "founder-stats.ts",
+    name: "platform.ts",
   },
   {
     pattern: new RegExp("^/api/live-channels/?$"),

@@ -193,6 +193,13 @@ jobs:
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20261013034431_document_authority_registry.sql
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20261013034436_payroll_link_permissions.sql
           psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -f scripts/verify-record-relationships.sql
+      - name: Nobody raises their own role
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -c "CREATE DATABASE own_role"
+          psql -h 127.0.0.1 -U postgres -d own_role -v ON_ERROR_STOP=1 -f scripts/bootstrap-canonical-test.sql
+          psql -h 127.0.0.1 -U postgres -d own_role -v ON_ERROR_STOP=1 -f supabase/migrations/20260918071624_world_class_operations.sql
+          psql -h 127.0.0.1 -U postgres -d own_role -v ON_ERROR_STOP=1 -f supabase/migrations/20260918071652_canonical_operations.sql
+          psql -h 127.0.0.1 -U postgres -d own_role -v ON_ERROR_STOP=1 -f scripts/verify-own-role.sql
       - name: Verify access-mode single-source-of-truth migration
         shell: bash
         run: |

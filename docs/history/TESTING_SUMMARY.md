@@ -20,7 +20,7 @@ Successfully tested the FuelPro application deployed at https://fuel-app-mobile.
   - Created test user: test@example.com
   - Login with email/password works
   - Session management functional
-  - Founder/Admin login works (ADMIN / fuelpro2026)
+  - Founder/Admin login works (ADMIN / (removed))
 
 #### 2. Station Management
 
@@ -375,7 +375,7 @@ The only limitation is Firebase cloud sync not being configured, but this does n
 ### Founder/Admin Access
 
 - **Username**: ADMIN
-- **Password**: fuelpro2026
+- **Password**: (removed)
 - **URL**: https://fuel-app-mobile.vercel.app/#/founder
 
 ### Test User Account

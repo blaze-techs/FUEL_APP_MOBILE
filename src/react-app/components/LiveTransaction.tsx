@@ -686,6 +686,38 @@ export default function LiveTransaction() {
       pending: false,
     });
 
+    // Attempt the real Daraja request through the integration dispatcher.
+    // The pending UI record is reconciled with the canonical payment ledger
+    // by startTransactionPolling() below.
+    const mpesaReady = !!(
+      mpesaConfig?.enabled &&
+      mpesaConfig?.environment === "production" &&
+      mpesaConfig?.consumerKey &&
+      mpesaConfig?.consumerSecret &&
+      mpesaConfig?.passkey &&
+      mpesaConfig?.shortcode
+    );
+    const payheroReady = !!(
+      payheroConfig?.enabled &&
+      payheroConfig?.apiUsername &&
+      payheroConfig?.apiPassword &&
+      payheroConfig?.channelId
+    );
+
+    if (!mpesaReady && !payheroReady) {
+      // Nothing was sent, so nothing is written down either.
+      setStkPushStatus({
+        loading: false,
+        success: false,
+        error:
+          mpesaConfig?.enabled && mpesaConfig.environment !== "production"
+            ? "M-PESA is in test mode, so no money would move. Switch it to live in Integration Hub, Payment Setup."
+            : "No M-PESA gateway is set up. Add M-PESA Daraja or PayHero in Integration Hub, Payment Setup.",
+        pending: false,
+      });
+      return;
+    }
+
     // Persist a durable pending record before contacting Daraja. The canonical
     // payment ledger remains the source of truth for settlement; this shared
     // feed is only the UI mirror used by the monitor and Analyzer.
@@ -713,41 +745,6 @@ export default function LiveTransaction() {
 
     // Refresh both feeds so the pending transaction appears immediately.
     loadLiveTransactions();
-
-    // Attempt the real Daraja request through the integration dispatcher.
-    // The pending UI record is reconciled with the canonical payment ledger
-    // by startTransactionPolling() below.
-    const mpesaReady = !!(
-      mpesaConfig?.enabled &&
-      mpesaConfig?.consumerKey &&
-      mpesaConfig?.consumerSecret &&
-      mpesaConfig?.passkey &&
-      mpesaConfig?.shortcode
-    );
-    const payheroReady = !!(
-      payheroConfig?.enabled &&
-      payheroConfig?.apiUsername &&
-      payheroConfig?.apiPassword &&
-      payheroConfig?.channelId
-    );
-
-    if (!mpesaReady && !payheroReady) {
-      setStkPushStatus({
-        loading: false,
-        success: false,
-        error: "",
-        pending: true,
-        pendingMessage:
-          "Configure M-PESA Daraja or PayHero Kenya in the Integration Hub to send a live STK Push. The pending record has been saved safely.",
-      });
-      setStkPushData({
-        phone_number: "",
-        amount: 0,
-        account_reference: "",
-        transaction_desc: "",
-      });
-      return;
-    }
 
     try {
       const { mpesaStkPush, payheroStkPush } =
@@ -814,6 +811,15 @@ export default function LiveTransaction() {
           }).catch(() => {});
           startTransactionPolling(checkoutId, checkoutRef, provider);
         }
+      } else if (data.uncertain) {
+        setStkPushStatus({
+          loading: false,
+          success: false,
+          error: "",
+          pending: true,
+          pendingMessage: String(data.error || ""),
+        });
+        return;
       } else {
         // Refused outright: the customer was never asked, so it is not pending.
         await markRequest(checkoutRef, { status: "failed" }).catch(() => {});
@@ -840,7 +846,7 @@ export default function LiveTransaction() {
         error: "",
         pending: true,
         pendingMessage:
-          "Network error reaching the Daraja backend. The record is saved as pending and visible in the M-PESA Analyzer.",
+          "The connection broke while sending. The customer may have been asked, so check their phone before trying again.",
       });
       setStkPushData({
         phone_number: "",

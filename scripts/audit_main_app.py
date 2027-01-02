@@ -2,12 +2,13 @@
 """Multi-device responsive audit of the MAIN app (non-founder).
 Logs in as the QA user and screenshots the dashboard at multiple sizes,
 checking for horizontal overflow and content-width issues."""
+import os
 import asyncio
 from playwright.async_api import async_playwright
 
 BASE = "https://62a6ff6e.fuel-app-mobile.pages.dev"
 EMAIL = "leonibuyanawose@gmail.com"
-PASSWORD = "FuelPro@2026!"
+PASSWORD = os.environ["QA_PASS"]
 
 DEVICES = [
     ("small_phone", 320, 568),   # iPhone SE 1st gen
