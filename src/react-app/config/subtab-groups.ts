@@ -39,6 +39,7 @@ export const SUBTAB_GROUPS: Record<string, Record<string, string>> = {
   payroll: {
     employees: "Pay",
     payslip: "Pay",
+    closed: "Pay",
     commissions: "Extras & deductions",
     advances: "Extras & deductions",
     settings: "Setup",

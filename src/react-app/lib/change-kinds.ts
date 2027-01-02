@@ -3,8 +3,11 @@
  * a record: a request waits until the station approves it in the main app, and
  * when nobody does in time it has no effect.
  *
- * Without imports, because the server checks requests with it too.
+ * Imports only files that have none, because the server checks requests with
+ * it too.
  */
+import { unclear } from "./expense-check.js";
+
 export type ChangeKind =
   | "shift"
   | "expense"
@@ -240,6 +243,10 @@ export function checkChange(
     } else if (f.options && !f.options.includes(raw))
       return { error: `Choose "${f.label}" from the list.` };
     else data[f.key] = raw.slice(0, f.type === "long" ? 1000 : 200);
+  }
+  if (k === "expense") {
+    const why = unclear(data.description);
+    if (why) return { error: why };
   }
   if (k === "leave" && String(data.to) < String(data.from))
     return { error: "The last day is before the first." };

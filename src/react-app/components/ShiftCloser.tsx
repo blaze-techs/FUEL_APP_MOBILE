@@ -70,6 +70,8 @@ import {
   saveOriginalShiftPhotos,
   uploadShiftPhotos,
 } from "@/react-app/lib/shift-photos";
+import { useStaff } from "@/react-app/hooks/useStaff";
+import { advanceName, isAdvance, whoIs } from "@/react-app/lib/sales-advances";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
 type Shift = "Day" | "Night";
@@ -118,6 +120,44 @@ function Figure({
       }}
       onBlur={() => setTyping(null)}
     />
+  );
+}
+
+/** Whose pay an advance comes off. Choosing writes the name in the expense. */
+function AdvanceFor({
+  words,
+  people,
+  locked,
+  onPick,
+}: {
+  words: string;
+  people: Array<{ key: string; name: string }>;
+  locked: boolean;
+  onPick: (name: string) => void;
+}) {
+  const found = whoIs(advanceName(words), people);
+  const name = found?.sure && people.find((p) => p.key === found.key)?.name;
+  if (name)
+    return (
+      <span className="text-xs text-emerald-700 dark:text-emerald-400">
+        Comes off the pay of {name}
+      </span>
+    );
+  if (locked || !people.length) return null;
+  return (
+    <select
+      aria-label={`Whose advance is "${words}"?`}
+      className="mt-1 w-full rounded border border-amber-400 bg-white px-2 py-1 text-xs dark:bg-gray-700"
+      value=""
+      onChange={(e) => e.target.value && onPick(e.target.value)}
+    >
+      <option value="">Whose advance is it?</option>
+      {people.map((p) => (
+        <option key={p.key} value={p.name}>
+          {p.name}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -197,6 +237,14 @@ export default function ShiftCloser({
   const { user } = useAuth();
   const { isOwner, isManager } = usePermissions();
   const history = state.salesHistory;
+  const { staff } = useStaff();
+  const people = useMemo(
+    () =>
+      staff
+        .filter((m) => m.status !== "suspended")
+        .map((m) => ({ key: m.key, name: m.name })),
+    [staff],
+  );
   const [picked, setPicked] = useState<string | null>(openKey);
   const key = picked ?? likelyShift(history);
   const [date, shift] = key.split("_") as [string, Shift];
@@ -1181,6 +1229,23 @@ export default function ShiftCloser({
                             {e.quantity} x {fmt(e.unitPrice)}
                           </span>
                         ) : null}
+                        {isAdvance(e.name) && (
+                          <AdvanceFor
+                            words={e.name}
+                            people={people}
+                            locked={locked}
+                            onPick={(name) =>
+                              change({
+                                ...draft,
+                                expenses: draft.expenses.map((x, j) =>
+                                  j === i
+                                    ? { ...x, name: `Advance ${name}` }
+                                    : x,
+                                ),
+                              })
+                            }
+                          />
+                        )}
                       </div>
                       <Figure
                         label={`Expense ${i + 1} amount`}
@@ -1190,7 +1255,7 @@ export default function ShiftCloser({
                           change({
                             ...draft,
                             expenses: draft.expenses.map((x, j) =>
-                              j === i ? { name: x.name, amount: v } : x,
+                              j === i ? { ...x, amount: v } : x,
                             ),
                           })
                         }

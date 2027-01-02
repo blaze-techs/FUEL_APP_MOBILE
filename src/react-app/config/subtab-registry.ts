@@ -377,8 +377,13 @@ export const SUBTAB_REGISTRY: SubTabHost[] = [
     subTabs: [
       { id: "employees", label: "Employees" },
       { id: "payslip", label: "Payslips" },
+      {
+        id: "closed",
+        label: "Closed months",
+        keywords: "close payroll correction lock past",
+      },
       { id: "commissions", label: "Commissions" },
-      { id: "advances", label: "Advances", keywords: "loan" },
+      { id: "advances", label: "Advances", keywords: "loan sales shift" },
       { id: "settings", label: "Settings" },
     ],
   },

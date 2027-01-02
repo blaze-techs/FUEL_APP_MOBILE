@@ -6,6 +6,7 @@ import { useAuth } from "@/react-app/context/AuthContext";
 import { useFuel } from "@/react-app/context/FuelContext";
 import { useStations } from "@/react-app/context/StationContext";
 import { useStationFuelTypes } from "@/react-app/hooks/useStationFuelTypes";
+import { allSpending } from "@/react-app/lib/spending";
 import { emit } from "@/react-app/lib/automation-engine";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { COMPLIANCE_DOCS_KEY } from "@/react-app/lib/compliance-documents";
@@ -20,6 +21,7 @@ import {
   KINDS,
   findSaved,
   missingIn,
+  sameItem,
   productOf,
   renewedBy,
   summary,
@@ -405,7 +407,14 @@ export default function DocumentIntake({
     return {
       offloads: latest.current.offloadingRecords,
       clients: latest.current.clients,
-      expenses,
+      // What a shift paid is written down already.
+      expenses: [
+        ...expenses,
+        ...allSpending({
+          expenses: [],
+          history: latest.current.salesHistory,
+        }),
+      ],
       products,
       payments,
       readings,
@@ -469,13 +478,28 @@ export default function DocumentIntake({
                   .join(" "),
               };
         });
+      // The same line from two photos, or twice in one table.
+      const twice = new Set(
+        items
+          .filter((i, n) => items.slice(0, n).some((x) => sameItem(x, i)))
+          .map((i) => i.id),
+      );
+      for (const i of items)
+        if (twice.has(i.id))
+          i.note = [i.note, "This stands twice on the paper."]
+            .filter(Boolean)
+            .join(" ");
       const shifts = canOpen("sales") ? read.shifts : null;
       const notebook = canOpen("sales") && read.notebook;
       const found = items.length > 0 || !!shifts || notebook;
       patch(next.id, {
         state: found ? "found" : "empty",
         read: { ...read, items, shifts, notebook },
-        off: new Set(items.filter((i) => findSaved(i, saved)).map((i) => i.id)),
+        off: new Set(
+          items
+            .filter((i) => twice.has(i.id) || findSaved(i, saved))
+            .map((i) => i.id),
+        ),
       });
       if (found && next.asked) setOpenId(next.id);
     })();
@@ -624,8 +648,22 @@ export default function DocumentIntake({
     const today = todayLocalISO();
     const done: NonNullable<Job["saved"]> = [];
     const failed: string[] = [];
+    // Written down by somebody else, or from another photo, since this was
+    // read. What was already known then was ticked on purpose.
+    const fresh = await loadSaved();
+    const late = chosen.filter(
+      (i) => !findSaved(i, data) && findSaved(i, fresh),
+    );
+    if (late.length) {
+      setData(fresh);
+      failed.push(
+        late.length === 1
+          ? "1 entry was written down already in the meantime, so it is left out."
+          : `${late.length} entries were written down already in the meantime, so they are left out.`,
+      );
+    }
     const ready = chosen
-      .filter((i) => !missingIn(i).length)
+      .filter((i) => !missingIn(i).length && !late.includes(i))
       .map((i) => tidyItem(i, today));
     const of = (k: IntakeKind) => ready.filter((i) => i.kind === k);
     const keptIds = new Set<string>();

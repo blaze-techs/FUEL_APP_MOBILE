@@ -22,6 +22,7 @@ import { usePermissions } from "@/react-app/context/PermissionContext";
 import { useTheme } from "@/react-app/context/ThemeContext";
 import { useZoom } from "@/react-app/context/ZoomContext";
 import { useTenant } from "@/react-app/context/TenantContext";
+import AdvanceSync from "@/react-app/components/payroll/AdvanceSync";
 import DocumentIntake from "@/react-app/components/DocumentIntake";
 import { PriceAutomation } from "@/react-app/components/PriceAutomation";
 import { LocationProvider } from "@/react-app/context/LocationContext";
@@ -523,7 +524,7 @@ function HomeContent() {
   }, []);
 
   // Validate tab access - redirect if current tab is restricted by feature flag
-  const { canAccessTab } = usePermissions();
+  const { canAccessTab, hasPermission } = usePermissions();
   const names = useNamesVersion();
   useEffect(() => {
     const tabFeatureMap: Record<string, keyof typeof featureFlags> = {
@@ -1049,6 +1050,9 @@ function HomeContent() {
 
           {/* Mobile Bottom Navigation - NO duplicate AI here */}
           <DocumentIntake canOpen={canAccessTab} />
+          {canAccessTab("payroll") && hasPermission("canRunPayroll") && (
+            <AdvanceSync />
+          )}
           <PhoneBar onCallScreen={activeTab === "communication"} />
           <MobileBottomNav
             activeTab={activeTab}

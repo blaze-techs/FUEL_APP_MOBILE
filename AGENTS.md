@@ -17711,3 +17711,19 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   `guard_station_member`). Test: `scripts/verify-own-role.sql`.
 - **Never write a password, key or sign-in into this repository. It is public.**
   The QA scripts take theirs from `QA_PASS`.
+
+## Closed payrolls, advances from the sales, and expense checks (2027-01-02)
+
+- **Closing:** `lib/payroll-close.ts`, key `payroll_closed`. A closed month
+  holds the payroll rows as they were paid. Never write to it except through
+  `saveClosed` in PayrollSystem, with a reason in `audit`. A difference goes to
+  the open month as the column `fix_<YYYY-MM>`. `moved: false` means the rows
+  must still start again for the next month; one device does that.
+- **Advances:** `lib/sales-advances.ts`. They are worked out from the shifts and
+  Expenses, never typed twice. Each payroll row keeps what is in its figure in
+  `advance_sales` (advance id to amount), so `placeAdvances` can run any number
+  of times. Never write `advance_amount` from stale screen state. A name that is
+  not surely one person is asked for (`payroll_advances` keeps the answers).
+- **Expenses:** every way in asks `lib/expense-check.ts` (`unclear`,
+  `findCopy`). Saved ones that fail are listed by `doubtful` for the owner;
+  nothing saved is changed or deleted by itself.

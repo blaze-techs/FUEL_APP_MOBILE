@@ -1,9 +1,16 @@
 /* One month of pay: what it comes to, deductions worked out by law, staff who
  * are missing from Payroll, and closing the month. Nothing changes without a
  * look at it first. */
-import { CalendarCheck, Calculator, UserPlus } from "lucide-react";
+import {
+  CalendarCheck,
+  Calculator,
+  CheckCircle2,
+  TriangleAlert,
+  UserPlus,
+  XCircle,
+} from "lucide-react";
 import { useMemo, useState } from "react";
-import { Ask, Stat } from "@/react-app/components/ui/Bits";
+import { Stat } from "@/react-app/components/ui/Bits";
 import { useStaff } from "@/react-app/hooks/useStaff";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import {
@@ -15,48 +22,14 @@ import {
 import {
   calcNetPay,
   deductionAmountFor,
-  normalizeCustomDeductions,
-  normalizeCustomEarnings,
-  resolveEarningAmount,
   setDeductionAmount,
   type DeductionType,
 } from "@/react-app/lib/payroll-deductions";
+import { payOf as pay, type PayFlag } from "@/react-app/lib/payroll-close";
+import { sameName } from "@/react-app/lib/names";
 import { payrollKey, payrollName } from "@/react-app/lib/team";
 import { toastSuccess } from "@/react-app/lib/toast";
 import { formatNumber } from "@/react-app/utils/formatUtils";
-
-const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-
-/** The figures of a stored employee, whatever spelling it was saved with. */
-function pay(e: any) {
-  const basic = num(e.basic_salary ?? e.basicSalary);
-  const deductions = normalizeCustomDeductions(
-    e.custom_deductions ?? e.customDeductions,
-  );
-  const earnings = normalizeCustomEarnings(e.custom_earnings ?? e.earnings);
-  const gross =
-    basic + earnings.reduce((s, x) => s + resolveEarningAmount(x, basic), 0);
-  const sha = num(e.sha_amount ?? e.sha);
-  const nssf = num(e.nssf_amount ?? e.nssf);
-  const advance = num(e.advance_amount ?? e.advance);
-  return {
-    basic,
-    gross,
-    sha,
-    nssf,
-    advance,
-    deductions,
-    earnings,
-    net: calcNetPay({
-      basicSalary: basic,
-      advance,
-      sha,
-      nssf,
-      customDeductions: deductions,
-      earnings,
-    }),
-  };
-}
 
 export default function PayRun({
   currency,
@@ -65,6 +38,7 @@ export default function PayRun({
   year,
   deductionTypes,
   onTypes,
+  flags,
   onClose,
 }: {
   currency: string;
@@ -73,7 +47,9 @@ export default function PayRun({
   year: number;
   deductionTypes: DeductionType[];
   onTypes: (types: DeductionType[]) => void;
-  /** Keeps every payslip, then moves to the next month. */
+  /** What to put right, or look at, before the month is closed. */
+  flags: PayFlag[];
+  /** Keeps the month as it is, then moves to the next one. */
   onClose: () => Promise<boolean>;
 }) {
   const { staff, stationId } = useStaff();
@@ -163,20 +139,25 @@ export default function PayRun({
   const addMissing = () => {
     setData((l) => [
       ...(l || []),
-      ...missing.map((m, i) => ({
-        id: Date.now() + i,
-        first_name: m.name.split(/\s+/)[0],
-        last_name: m.name.split(/\s+/).slice(1).join(" "),
-        full_name: m.name,
-        employee_id: `EMP-${(Date.now() + i).toString(36).toUpperCase()}`,
-        role: m.role,
-        phone: m.phone,
-        email: m.email,
-        employment_date: m.joined,
-        basic_salary: 0,
-        net_pay: 0,
-        payment_method: "cash",
-      })),
+      ...missing
+        .filter(
+          (m) =>
+            !(l || []).some((e) => sameName("staff", payrollName(e), m.name)),
+        )
+        .map((m, i) => ({
+          id: Date.now() + i,
+          first_name: m.name.split(/\s+/)[0],
+          last_name: m.name.split(/\s+/).slice(1).join(" "),
+          full_name: m.name,
+          employee_id: `EMP-${(Date.now() + i).toString(36).toUpperCase()}`,
+          role: m.role,
+          phone: m.phone,
+          email: m.email,
+          employment_date: m.joined,
+          basic_salary: 0,
+          net_pay: 0,
+          payment_method: "cash",
+        })),
     ]);
     toastSuccess("Added. Enter their basic pay now.");
   };
@@ -234,7 +215,8 @@ export default function PayRun({
           type="button"
           className="btn btn-outline"
           disabled={!rows.length || busy}
-          onClick={() => setClosing(true)}
+          onClick={() => setClosing(!closing)}
+          aria-expanded={closing}
         >
           <CalendarCheck size={16} /> Close {label}
         </button>
@@ -351,35 +333,62 @@ export default function PayRun({
         </div>
       )}
       {closing && (
-        <Ask
-          title={`Close ${label}?`}
-          yes="Close the month"
-          onNo={() => setClosing(false)}
-          onYes={async () => {
-            setClosing(false);
-            setBusy(true);
-            const ok = await onClose();
-            if (ok) {
-              // An advance belongs to one month.
-              setData((l) =>
-                (l || []).map((e) =>
-                  e && num(e.advance_amount ?? e.advance)
-                    ? {
-                        ...e,
-                        advance_amount: 0,
-                        net_pay: pay({ ...e, advance_amount: 0 }).net,
-                      }
-                    : e,
-                ),
-              );
-              toastSuccess(`${label} is closed. Its payslips are in Payslips.`);
-            }
-            setBusy(false);
-          }}
+        <div
+          className="card space-y-3"
+          role="group"
+          aria-label={`Close ${label}`}
         >
-          The payslips of {rows.length} people are kept as they are now, Payroll
-          moves to the next month, and the advances start at 0.
-        </Ask>
+          <h3 className="font-semibold">Close {label}?</h3>
+          {flags.length > 0 ? (
+            <ul className="space-y-2 text-sm">
+              {flags.map((f) => (
+                <li key={f.text} className="flex items-start gap-2">
+                  {f.level === "error" ? (
+                    <XCircle size={18} className="shrink-0 text-red-600" />
+                  ) : (
+                    <TriangleAlert
+                      size={18}
+                      className="shrink-0 text-amber-600"
+                    />
+                  )}
+                  {f.text}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="flex items-center gap-2 text-sm">
+              <CheckCircle2 size={18} className="text-emerald-600" />
+              Nothing looks wrong.
+            </p>
+          )}
+          <p className="text-sm">
+            The pay of {rows.length} {rows.length === 1 ? "person" : "people"}{" "}
+            is kept as it is now and cannot change by mistake. Payroll moves to
+            the next month, and the advances start at 0. A later correction
+            needs a reason, under Closed months.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || flags.some((f) => f.level === "error")}
+              onClick={async () => {
+                setBusy(true);
+                if (await onClose()) setClosing(false);
+                setBusy(false);
+              }}
+            >
+              {busy ? "Closing" : "Close the month"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setClosing(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
     </section>
   );

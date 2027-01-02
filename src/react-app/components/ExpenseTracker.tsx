@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import ToCheck from "@/react-app/components/expenses/ToCheck";
 import PeriodPicker from "@/react-app/components/PeriodPicker";
 import SubTabBar from "@/react-app/components/SubTabBar";
 import {
@@ -43,10 +44,12 @@ import {
   type ExpensePrefill,
 } from "@/react-app/lib/mpesa-integration-service";
 import { openPrivateFile } from "@/react-app/lib/private-files";
+import { findCopy, unclear } from "@/react-app/lib/expense-check";
 import {
   allSpending,
   CATEGORIES,
   categoryLabel,
+  doubtful,
   fullExpense,
   SOURCE_LABELS,
   type Expense,
@@ -106,6 +109,7 @@ export default function ExpenseTracker() {
   const [source, setSource] = useState<SpendSource | "all">("all");
   const [status, setStatus] = useState("all");
   const [limit, setLimit] = useState(30);
+  const [twin, setTwin] = useState<Spending | null>(null);
   const [deleting, setDeleting] = useState<Expense | null>(null);
   const [uploading, setUploading] = useState(false);
   const [newBudget, setNewBudget] = useState("");
@@ -141,6 +145,7 @@ export default function ExpenseTracker() {
       }),
     [data, state.salesHistory, state.offloadingRecords, jobs],
   );
+  const doubts = useMemo(() => doubtful(all), [all]);
   const inPeriod = all.filter(
     (s) => s.date >= period.from && s.date <= period.to,
   );
@@ -194,7 +199,17 @@ export default function ExpenseTracker() {
       stationId: stationId || "default",
       createdAt: new Date().toISOString(),
     };
-    setData((list) => [e, ...(list || [])]);
+    // A second tap, or another device, has written the same cost down.
+    const has = (list: Expense[] | null) =>
+      !!e.reference &&
+      (list || []).some(
+        (x) =>
+          x.reference === e.reference &&
+          x.date === e.date &&
+          Math.abs(x.amount - e.amount) < 0.01,
+      );
+    if (has(data)) return;
+    setData((list) => (has(list) ? list : [e, ...(list || [])]));
     emit({
       type: "expense:created",
       stationId: e.stationId,
@@ -203,12 +218,15 @@ export default function ExpenseTracker() {
     });
   };
 
-  const save = () => {
+  const save = (again = false) => {
     if (!form) return;
     const amount = Number(form.amount);
-    if (!form.description.trim()) return toastError("Say what it was for.");
+    const why = unclear(form.description);
+    if (why) return toastError(`${why} Write it in words, like "Lunch".`);
     if (!(amount > 0)) return toastError("Enter the amount.");
     if (!form.date) return toastError("Enter the date.");
+    if (form.date > todayLocalISO())
+      return toastError("The date is after today.");
     const d = {
       ...form,
       amount,
@@ -217,19 +235,35 @@ export default function ExpenseTracker() {
       vendor: form.vendor.trim(),
       receiptUrl: form.receiptUrl || undefined,
     };
-    const twin = all.find(
-      (s) =>
-        s.id !== editing &&
-        s.date === d.date &&
-        Math.abs(s.amount - amount) < 0.01 &&
-        s.description.toLowerCase().startsWith(d.description.toLowerCase()),
-    );
-    if (twin && !editing)
-      return toastError(
-        `This is written down already, under ${SOURCE_LABELS[twin.source]}.`,
+    const was = editing ? all.find((s) => s.id === editing) : null;
+    const moved =
+      !was ||
+      was.amount !== amount ||
+      was.date !== d.date ||
+      was.words !== d.description;
+    const copy =
+      moved &&
+      findCopy(
+        d,
+        all
+          .filter((s) => s.expense?.status !== "rejected")
+          .map((s) => ({
+            ...s,
+            description: s.words || s.description,
+            reference: s.expense?.reference,
+          })),
+        editing,
       );
-    if (editing) change(editing, d);
-    else add({ ...d, status: "pending", approvedBy: "" });
+    if (copy && !again) return setTwin(copy);
+    setTwin(null);
+    if (editing) change(editing, { ...d, ...(copy && { checked: true }) });
+    else
+      add({
+        ...d,
+        status: "pending",
+        approvedBy: "",
+        ...(copy && { checked: true }),
+      });
     toastSuccess(editing ? "Expense changed." : "Expense saved.");
     setForm(null);
     setEditing(null);
@@ -496,6 +530,17 @@ export default function ExpenseTracker() {
             </button>
           </div>
         </form>
+      )}
+
+      {view === "list" && (
+        <ToCheck
+          doubts={doubts}
+          money={money}
+          onChange={change}
+          onDelete={(ids) =>
+            setData((list) => (list || []).filter((e) => !ids.includes(e.id)))
+          }
+        />
       )}
 
       {due.length > 0 && view === "list" && (
@@ -886,6 +931,18 @@ export default function ExpenseTracker() {
             </button>
           )}
         </div>
+      )}
+      {twin && form && (
+        <Ask
+          title="Is this written down already?"
+          yes="Save it as well"
+          onNo={() => setTwin(null)}
+          onYes={() => save(true)}
+        >
+          {SOURCE_LABELS[twin.source]} has &quot;{twin.description}&quot; of{" "}
+          {money(twin.amount)} on {twin.date}. Save this only if it was paid a
+          second time.
+        </Ask>
       )}
       {deleting && (
         <Ask

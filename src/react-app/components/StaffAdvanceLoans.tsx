@@ -151,6 +151,7 @@ export default function StaffAdvanceLoans({
   };
   const takeFromPay = (l: Loan) => {
     const amount = Math.min(l.monthly || leftOf(l), leftOf(l));
+    if ((l.repayments || []).some((r) => r.payMonth === payMonth)) return;
     if (!people.some((p) => p.id === l.employeeId))
       return toastError(`${l.employeeName} is not in Payroll any more.`);
     if (!repay(l, amount, true)) return;

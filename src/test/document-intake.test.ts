@@ -98,7 +98,7 @@ describe("what the AI is asked", () => {
       const filled = Object.fromEntries(
         Object.entries(row).map(([k, t]: [string, any]) => [
           k,
-          t.type === "number" ? 5 : /date/.test(k) ? "2026-06-01" : "x",
+          t.type === "number" ? 5 : /date/.test(k) ? "2026-06-01" : "words",
         ]),
       );
       const [item] = fromAi(

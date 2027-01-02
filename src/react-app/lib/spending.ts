@@ -4,6 +4,7 @@
  * Expenses showed only what was typed there, so it was empty for a station
  * that writes its expenses on the shift page or pays its fuel deliveries.
  */
+import { sameExpense, unclear } from "@/react-app/lib/expense-check";
 import { recordDay, isSpentExpense } from "@/react-app/lib/record-fields";
 
 export const CATEGORIES = [
@@ -33,6 +34,8 @@ export interface Expense {
   status: "pending" | "approved" | "rejected";
   stationId: string;
   createdAt: string;
+  /** Somebody looked at it: it is right as it is. */
+  checked?: boolean;
   /** Comes back every month. */
   monthly?: boolean;
 }
@@ -57,6 +60,8 @@ export interface Spending {
   /** Where it can be changed. */
   tab: string;
   expense?: Expense;
+  /** As it is written, without the shift. */
+  words: string;
 }
 
 const num = (v: unknown) =>
@@ -118,6 +123,7 @@ export function allSpending(src: {
     counted: isSpentExpense(e),
     tab: "expenses",
     expense: e,
+    words: e.description,
   }));
   /** Written in Expenses too: by its reference, or the same day and amount. */
   const typedToo = (date: string, amount: number, ...refs: unknown[]) =>
@@ -141,6 +147,7 @@ export function allSpending(src: {
         amount: num(e.amount),
         counted: true,
         tab: "sales",
+        words: name,
       });
     });
   }
@@ -164,6 +171,7 @@ export function allSpending(src: {
       // Fuel is a cost when it is sold, which the profit reports work out.
       counted: false,
       tab: "offloading",
+      words: "",
     });
   }
   for (const r of list(src.maintenance)) {
@@ -179,7 +187,66 @@ export function allSpending(src: {
       amount: num(r.cost),
       counted: false,
       tab: "maintenance",
+      words: "",
     });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export interface Doubt {
+  spending: Spending;
+  /** What is wrong with it. */
+  why: string;
+  /** Where the same money is written down too. */
+  copy?: Spending;
+}
+
+/** Expenses that say nothing, and money that is written down twice. */
+export function doubtful(all: Spending[]): Doubt[] {
+  const list = all.filter(
+    (s) =>
+      (s.source === "expense" || s.source === "shift") &&
+      s.expense?.status !== "rejected",
+  );
+  const asked = (s: Spending) => ({
+    date: s.date,
+    amount: s.amount,
+    description: s.words,
+    reference: s.expense?.reference,
+  });
+  const byDay = new Map<string, Spending[]>();
+  for (const s of list) {
+    const key = `${s.date}|${s.amount.toFixed(2)}`;
+    byDay.set(key, [...(byDay.get(key) || []), s]);
+  }
+  const out: Doubt[] = [];
+  const copies = new Set<string>();
+  for (const same of byDay.values())
+    for (const [n, s] of same.entries()) {
+      // A shift and another shift can both pay for lunch.
+      if (!s.expense || s.expense.checked) continue;
+      const copy =
+        same.find(
+          (x) => x.source === "shift" && sameExpense(asked(x), asked(s)),
+        ) ??
+        same
+          .slice(n + 1)
+          .find((x) => x.expense && sameExpense(asked(x), asked(s)));
+      if (!copy) continue;
+      copies.add(s.id);
+      out.push({
+        spending: s,
+        copy,
+        why:
+          copy.source === "shift"
+            ? "The same money is on the shift page."
+            : "The same money is written down twice.",
+      });
+    }
+  for (const s of list) {
+    if (s.expense?.checked || copies.has(s.id)) continue;
+    const why = unclear(s.words);
+    if (why) out.push({ spending: s, why });
+  }
+  return out.sort((a, b) => b.spending.date.localeCompare(a.spending.date));
 }

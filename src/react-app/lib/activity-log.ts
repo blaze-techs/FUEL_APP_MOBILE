@@ -69,6 +69,7 @@ export const KINDS: Record<string, Kind> = {
   maintenance_records: k("Maintenance", "maintenance", "job"),
   payroll_employees: k("Payroll", "payroll", "employee", true),
   payroll_settings: k("Payroll", "payroll", "payroll settings", true),
+  payroll_closed: k("Payroll", "payroll", "closed month", true),
   staff_loans: k("Payroll", "payroll", "staff advance", true),
   payslip_records: k("Payroll", "payroll", "payslip", true),
   bank_ledger_entries: k("Finance", "expenses", "bank entry"),

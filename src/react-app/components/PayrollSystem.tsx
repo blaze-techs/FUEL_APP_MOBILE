@@ -28,6 +28,34 @@ import {
 import { PDFDocument } from "pdf-lib";
 import { zipSync } from "fflate";
 import PayRun from "@/react-app/components/payroll/PayRun";
+import ClosedPayrolls from "@/react-app/components/payroll/ClosedPayrolls";
+import SalesAdvances from "@/react-app/components/payroll/SalesAdvances";
+import { usePayrollBook } from "@/react-app/hooks/usePayrollBook";
+import { usePermissions } from "@/react-app/context/PermissionContext";
+import { todayLocalISO as localToday } from "@/react-app/lib/dates";
+import {
+  CLOSED_KEY,
+  carry,
+  closedList,
+  closeWith,
+  columnLabel,
+  fixId,
+  fixLabel,
+  isClosed,
+  isFix,
+  money as plainMoney,
+  nextPeriod,
+  openPeriod,
+  payrollFlags,
+  periodId,
+  periodName,
+  startMonth,
+  takeBack,
+  type ClosedPayroll,
+  type Difference,
+} from "@/react-app/lib/payroll-close";
+import { payrollKey, payrollName } from "@/react-app/lib/team";
+import { sameName } from "@/react-app/lib/names";
 import Commissions from "@/react-app/components/Commissions";
 import StaffAdvanceLoans from "@/react-app/components/StaffAdvanceLoans";
 import PdfCanvasPreview from "@/react-app/components/PdfCanvasPreview";
@@ -389,6 +417,30 @@ const defaultSettings: PayrollSettings = {
   nssfAmount: isKenya ? 480 : 0,
 };
 
+/** The name of somebody else on the payroll who is surely the same person. */
+function employeeTwin(
+  e: Record<string, any>,
+  list: any[],
+  except: Employee | null,
+): string | null {
+  const id = (x: any) =>
+    String(x.id_number ?? x.idNo ?? "")
+      .replace(/\W/g, "")
+      .toUpperCase();
+  const other = list.find(
+    (x) =>
+      x &&
+      !(
+        except &&
+        (x.employee_id === except.employeeId || x.id === except.id)
+      ) &&
+      (id(x) && id(e)
+        ? id(x) === id(e)
+        : sameName("staff", payrollName(x), payrollName(e))),
+  );
+  return other ? payrollName(other) : null;
+}
+
 /** With "noopener" the browser never says whether the tab opened. */
 function openTab(url: string): Window | null {
   const w = window.open(url, "_blank");
@@ -399,6 +451,7 @@ function openTab(url: string): Window | null {
 const PAYROLL_TABS = [
   { id: "employees", label: "Employees", icon: Users },
   { id: "payslip", label: "Payslips", icon: FileText },
+  { id: "closed", label: "Closed months", icon: History },
   { id: "commissions", label: "Commissions", icon: Coins },
   { id: "advances", label: "Advances" },
   { id: "settings", label: "Settings", icon: Settings },
@@ -924,6 +977,25 @@ export default function PayrollSystem() {
           "payroll_employees",
           stationId,
         )) || [];
+      const twin = employeeTwin(empData, cloudData, editingEmployee);
+      if (twin) {
+        toastError(
+          `${twin} is on the payroll already. Two people with one name need their own ID numbers.`,
+        );
+        return;
+      }
+      // The sales can have put an advance here while the form was open.
+      const keepAdvance = (next: any, was: any) =>
+        employeeForm.advance === editingEmployee?.advance
+          ? {
+              ...next,
+              advance_amount: was.advance_amount ?? was.advance ?? 0,
+              net_pay: normalizeEmployee({
+                ...next,
+                advance_amount: was.advance_amount ?? was.advance ?? 0,
+              }).netPay,
+            }
+          : next;
       let updatedList: any[];
       if (editingEmployee) {
         // Match by employee_id (stable). Was matching by employeeId which is
@@ -938,7 +1010,7 @@ export default function PayrollSystem() {
           idx >= 0
             ? [
                 ...cloudData.slice(0, idx),
-                { ...cloudData[idx], ...empData },
+                keepAdvance({ ...cloudData[idx], ...empData }, cloudData[idx]),
                 ...cloudData.slice(idx + 1),
               ]
             : [...cloudData, { ...empData, id: Date.now() }];
@@ -1642,7 +1714,10 @@ export default function PayrollSystem() {
           phone: updatedEmployee.phone,
           email: updatedEmployee.email,
           employment_date: updatedEmployee.employmentDate,
-          advance_amount: updatedEmployee.advance,
+          // The sales can have put an advance here in the meantime.
+          ...(field === "advance" && {
+            advance_amount: updatedEmployee.advance,
+          }),
           sha_amount: updatedEmployee.sha,
           nssf_amount: updatedEmployee.nssf,
           custom_deductions: updatedEmployee.customDeductions ?? [],
@@ -1650,6 +1725,7 @@ export default function PayrollSystem() {
           net_pay: updatedEmployee.netPay,
           notes: updatedEmployee.notes,
         };
+        updated.net_pay = normalizeEmployee(updated).netPay;
         cloudData[idx] = updated;
         await cloudStorageService.set(
           "payroll_employees",
@@ -2473,10 +2549,13 @@ export default function PayrollSystem() {
     // Station-defined earnings/allowance rows (add/remove in the payroll
     // table; percent-mode entries resolve against the basic salary).
     for (const ce of employee.earnings ?? []) {
-      const type = settings.earningTypes.find((t) => t.id === ce.typeId);
+      const label = columnLabel(ce.typeId, settings.earningTypes);
       const amt = resolveEarningAmount(ce, basic);
       if (amt > 0)
-        earningsRows.push({ label: type?.label || "Other Allowance", amt });
+        earningsRows.push({
+          label: label === ce.typeId ? "Other Allowance" : label,
+          amt,
+        });
     }
     const deductionRows: { label: string; amt: number }[] = [];
     if (sha > 0)
@@ -2491,13 +2570,19 @@ export default function PayrollSystem() {
       });
     if (advance > 0)
       deductionRows.push({ label: "Salary Advance", amt: advance });
+    // An advance that was corrected after its month was closed.
+    if (advance < 0)
+      earningsRows.push({ label: "Advance given back", amt: -advance });
     // Station-defined custom deductions (percent-mode entries resolve
     // against the basic salary).
     for (const cd of employee.customDeductions ?? []) {
-      const type = settings.deductionTypes.find((t) => t.id === cd.typeId);
+      const label = columnLabel(cd.typeId, settings.deductionTypes);
       const amt = resolveDeductionAmount(cd, basic);
       if (amt > 0)
-        deductionRows.push({ label: type?.label || "Other Deduction", amt });
+        deductionRows.push({
+          label: label === cd.typeId ? "Other Deduction" : label,
+          amt,
+        });
     }
     const gross = earningsRows.reduce((s, r) => s + r.amt, 0);
     const totalDeductions = deductionRows.reduce((s, r) => s + r.amt, 0);
@@ -3001,6 +3086,12 @@ export default function PayrollSystem() {
     periodOverride?: { month: number; year: number },
   ) => {
     const record = buildRecordFor(employee, source, fileUrl, periodOverride);
+    // What was kept when the month was closed is not written over.
+    if (
+      isClosed(book.closed, record.month, record.year) &&
+      payslipRecordsRef.current.some((r) => r.id === record.id)
+    )
+      return;
     const nextRecords = upsertPayslipRecord(payslipRecordsRef.current, record);
     if (!(await persistPayslipRecords(nextRecords))) return;
     if (employee.employeeId.trim()) {
@@ -3020,25 +3111,253 @@ export default function PayrollSystem() {
     }
   };
 
-  /** Keeps every payslip of the month as it is, then goes to the next one. */
-  const closeMonth = async (): Promise<boolean> => {
-    const kept = await persistPayslipRecords(
-      employees
-        .map((employee) => buildRecordFor(employee, "batch"))
+  /* Closing a month ------------------------------------------------------- */
+  const book = usePayrollBook();
+  const { isOwner, isManager, hasPermission } = usePermissions();
+  const canClose = isOwner || isManager || hasPermission("canRunPayroll");
+  const openNow = { month: settings.payrollMonth, year: settings.payrollYear };
+  const flags = payrollFlags({
+    rows: book.rows,
+    ...openNow,
+    today: localToday(),
+    isKenya,
+    waiting: book.plan.placed.filter((a) =>
+      ["who", "typed", "loan"].includes(a.state),
+    ),
+  });
+  const saveClosed = async (
+    make: (now: ClosedPayroll[]) => ClosedPayroll[],
+  ) => {
+    if (!stationId) throw new Error("No station is open.");
+    // As it is saved now: somebody else may have closed it a moment ago.
+    const now = closedList(
+      await cloudStorageService.getStationAuthoritative(CLOSED_KEY, stationId),
+    );
+    const next = make(now);
+    if (next !== now)
+      await cloudStorageService.set(CLOSED_KEY, next, stationId, {
+        throwOnFailure: true,
+      });
+    return next;
+  };
+  const moveTo = async (p: { month: number; year: number }) => {
+    const next = {
+      payrollMonth: p.month,
+      payrollYear: p.year,
+      // The columns of corrections belong to one month.
+      ...(!isClosed(book.closed, p.month, p.year) && {
+        deductionTypes: settings.deductionTypes.filter(
+          (t) => !isFix({ typeId: t.id }),
+        ),
+        earningTypes: settings.earningTypes.filter(
+          (t) => !isFix({ typeId: t.id }),
+        ),
+      }),
+    };
+    setSettings((now) => ({ ...now, ...next }));
+    await saveSettings(next);
+  };
+  const keepPayslips = (c: { month: number; year: number; rows: any[] }) =>
+    persistPayslipRecords(
+      normalizeEmployees(c.rows)
+        .map((e) => buildRecordFor(e, "batch", undefined, c))
         .reduce(
           (list, rec) => upsertPayslipRecord(list, rec),
           payslipRecordsRef.current,
         ),
     );
-    if (!kept) return false;
-    const december = settings.payrollMonth === 12;
-    const next = {
-      payrollMonth: december ? 1 : settings.payrollMonth + 1,
-      payrollYear: settings.payrollYear + (december ? 1 : 0),
-    };
-    setSettings((now) => ({ ...now, ...next }));
-    await saveSettings(next);
-    return true;
+
+  const closeMonth = async (): Promise<boolean> => {
+    if (!canClose) {
+      toastError("The owner or a manager closes the payroll.");
+      return false;
+    }
+    if (flags.some((f) => f.level === "error")) return false;
+    try {
+      const rows = book.rows;
+      const id = periodId(openNow.month, openNow.year);
+      let first = false;
+      await saveClosed((now) => {
+        const next = closeWith(
+          now,
+          {
+            ...openNow,
+            rows,
+            by: book.by,
+            at: new Date().toISOString(),
+          },
+          [...settings.deductionTypes, ...settings.earningTypes],
+        );
+        first = next !== now;
+        return next.map((c) =>
+          c.id === id && first ? { ...c, moved: false } : c,
+        );
+      });
+      if (!first) {
+        toastError(`${periodName(openNow)} is closed already.`);
+        return true;
+      }
+      await keepPayslips({ ...openNow, rows });
+      toastSuccess(
+        `${periodName(openNow)} is closed. Payroll is now at ${periodName(nextPeriod(openNow.month, openNow.year))}.`,
+      );
+      return true;
+    } catch (e) {
+      toastError(`The month is not closed: ${(e as Error).message}`);
+      return false;
+    }
+  };
+
+  // After a month is closed the rows start again, once, on one device. It is
+  // done here and not in closeMonth, so that it also happens when the page was
+  // closed in between.
+  const moving = useRef(false);
+  const notMoved = book.closed.find((c) => !c.reopened && c.moved === false);
+  useEffect(() => {
+    if (!notMoved || !book.ready || !canClose || moving.current) return;
+    moving.current = true;
+    void (async () => {
+      try {
+        let mine = false;
+        await saveClosed((now) => {
+          const c = now.find((x) => x.id === notMoved.id);
+          if (!c || c.moved !== false) return now;
+          mine = true;
+          return now.map((x) => (x === c ? { ...x, moved: true } : x));
+        });
+        if (mine) book.setRows((l) => (l || []).map(startMonth));
+      } catch (e) {
+        console.warn("[payroll] new month:", e);
+      } finally {
+        moving.current = false;
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notMoved?.id, book.ready, canClose]);
+
+  // A closed month is never worked on again, whoever closed it.
+  const { month: toMonth, year: toYear } = openPeriod(
+    book.closed,
+    settings.payrollMonth,
+    settings.payrollYear,
+  );
+  useEffect(() => {
+    if (
+      cloudLoadCompleteRef.current &&
+      (toMonth !== settings.payrollMonth || toYear !== settings.payrollYear)
+    )
+      void moveTo({ month: toMonth, year: toYear });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toMonth, toYear, settings.payrollMonth, settings.payrollYear]);
+
+  const correctMonth = async (
+    c: ClosedPayroll,
+    rows: any[],
+    reason: string,
+    changes: string[],
+    carried: Difference[],
+  ): Promise<boolean> => {
+    try {
+      const open = periodName(openNow);
+      let done = false;
+      await saveClosed((now) => {
+        const saved = now.find((x) => x.id === c.id);
+        // Corrected by somebody else since it was shown here.
+        if (!saved || saved.audit.length !== c.audit.length || saved.reopened)
+          return now;
+        done = true;
+        return now.map((x) =>
+          x === saved
+            ? {
+                ...x,
+                rows,
+                audit: [
+                  ...x.audit,
+                  {
+                    at: new Date().toISOString(),
+                    by: book.by,
+                    reason,
+                    changes: [
+                      ...changes,
+                      ...carried.map((d) =>
+                        d.amount > 0
+                          ? `${d.name}: ${plainMoney(d.amount)} added to the pay of ${open}`
+                          : `${d.name}: ${plainMoney(-d.amount)} taken from the pay of ${open}`,
+                      ),
+                    ],
+                  },
+                ],
+              }
+            : x,
+        );
+      });
+      if (!done) {
+        toastError("Somebody else changed this month just now. Look again.");
+        return false;
+      }
+      if (carried.length) {
+        const type = { id: fixId(c.id), label: fixLabel(c) };
+        const withType = (l: DeductionType[]) =>
+          l.some((t) => t.id === type.id) ? l : [...l, type];
+        const next = {
+          ...(carried.some((d) => d.amount > 0) && {
+            earningTypes: withType(settings.earningTypes),
+          }),
+          ...(carried.some((d) => d.amount < 0) && {
+            deductionTypes: withType(settings.deductionTypes),
+          }),
+        };
+        setSettings((s) => ({ ...s, ...next }));
+        await saveSettings(next);
+        book.setRows((l) =>
+          (l || []).map((row) => {
+            const d = carried.find((x) => x.key === payrollKey(row));
+            return d ? carry(row, c, d.amount) : row;
+          }),
+        );
+      }
+      await keepPayslips({ month: c.month, year: c.year, rows });
+      toastSuccess(`${periodName(c)} is corrected.`);
+      return true;
+    } catch (e) {
+      toastError(`The correction is not saved: ${(e as Error).message}`);
+      return false;
+    }
+  };
+
+  const reopenMonth = async (
+    c: ClosedPayroll,
+    reason: string,
+  ): Promise<boolean> => {
+    try {
+      let done: ClosedPayroll | undefined;
+      await saveClosed((now) => {
+        done = now.find((x) => x.id === c.id && !x.reopened);
+        if (!done) return now;
+        return now.map((x) =>
+          x === done
+            ? {
+                ...x,
+                reopened: { at: new Date().toISOString(), by: book.by, reason },
+              }
+            : x,
+        );
+      });
+      if (!done) return false;
+      // Not moved on yet: the rows still hold that month.
+      if (done.moved !== false) book.setRows((l) => takeBack(l || [], done!));
+      setSettings((s) => ({
+        ...s,
+        payrollMonth: c.month,
+        payrollYear: c.year,
+      }));
+      await saveSettings({ payrollMonth: c.month, payrollYear: c.year });
+      toastSuccess(`${periodName(c)} is open again.`);
+      return true;
+    } catch (e) {
+      toastError(`The month is not open: ${(e as Error).message}`);
+      return false;
+    }
   };
 
   // ─── Payslip preview (before download/send) ────────────────────────────
@@ -3908,7 +4227,14 @@ export default function PayrollSystem() {
         year={settings.payrollYear}
         deductionTypes={settings.deductionTypes}
         onTypes={(types) => setTypesOf("deduction", types)}
+        flags={flags}
         onClose={closeMonth}
+      />
+      <SalesAdvances
+        onlyAsks
+        book={book}
+        currency={stationCurrencySymbol || settings.currency}
+        canChange={canClose}
       />
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-2 md:mb-6 gap-2 md:gap-4">
@@ -4752,6 +5078,16 @@ export default function PayrollSystem() {
           <select
             value={settings.payrollMonth}
             onChange={(e) => {
+              const p = {
+                month: Number(e.target.value),
+                year: settings.payrollYear,
+              };
+              if (isClosed(book.closed, p.month, p.year)) {
+                toastError(
+                  `${periodName(p)} is closed. Correct it under Closed months.`,
+                );
+                return;
+              }
               const updatedSettings = {
                 ...settings,
                 payrollMonth: Number(e.target.value),
@@ -4775,6 +5111,16 @@ export default function PayrollSystem() {
             type="number"
             value={settings.payrollYear}
             onChange={(e) => {
+              const p = {
+                month: settings.payrollMonth,
+                year: Number(e.target.value),
+              };
+              if (isClosed(book.closed, p.month, p.year)) {
+                toastError(
+                  `${periodName(p)} is closed. Correct it under Closed months.`,
+                );
+                return;
+              }
               const updatedSettings = {
                 ...settings,
                 payrollYear: Number(e.target.value),
@@ -5021,8 +5367,8 @@ export default function PayrollSystem() {
               organizationPhone: "",
               organizationEmail: "",
               organizationLogo: null,
-              payrollMonth: new Date().getMonth() + 1,
-              payrollYear: new Date().getFullYear(),
+              payrollMonth: settings.payrollMonth,
+              payrollYear: settings.payrollYear,
               paymentMethod: "bank",
               currency: "$", // overridden by station currency on mount"
               enableSha: true,
@@ -5695,6 +6041,12 @@ export default function PayrollSystem() {
                         </button>
                         <button
                           onClick={() => {
+                            if (isClosed(book.closed, rec.month, rec.year)) {
+                              toastError(
+                                `${rec.periodLabel} is closed: its payslips stay.`,
+                              );
+                              return;
+                            }
                             if (
                               window.confirm(
                                 `Delete the ${rec.periodLabel} payslip record for ${rec.employeeName}?`,
@@ -5741,9 +6093,31 @@ export default function PayrollSystem() {
         {activeTab === "payslip" && renderPayslipTab()}
         {activeTab === "commissions" && <Commissions />}
         {activeTab === "advances" && (
-          <StaffAdvanceLoans
-            month={settings.payrollMonth}
-            year={settings.payrollYear}
+          <div className="space-y-4">
+            <SalesAdvances
+              book={book}
+              currency={stationCurrencySymbol || settings.currency}
+              canChange={canClose}
+            />
+            <StaffAdvanceLoans
+              month={settings.payrollMonth}
+              year={settings.payrollYear}
+            />
+          </div>
+        )}
+        {activeTab === "closed" && (
+          <ClosedPayrolls
+            closed={book.closed}
+            open={openNow}
+            live={book.rows}
+            currency={stationCurrencySymbol || settings.currency}
+            types={{
+              deductions: settings.deductionTypes,
+              earnings: settings.earningTypes,
+            }}
+            canCorrect={isOwner || isManager}
+            onCorrect={correctMonth}
+            onReopen={reopenMonth}
           />
         )}
         {activeTab === "settings" && renderSettingsTab()}
