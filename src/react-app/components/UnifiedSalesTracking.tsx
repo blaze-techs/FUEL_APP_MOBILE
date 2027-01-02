@@ -36,6 +36,7 @@ export default function UnifiedSalesTracking({
   // The search finds the report's own views: open the report with that view.
   const [view, setView] = useState<ReportView>("report");
   useSubTabDeepLink("sales", (v: string) => {
+    if (v === "record") setActiveTab("sales-record");
     if (!REPORT_VIEWS.includes(v as ReportView)) return;
     setView(v as ReportView);
     setActiveTab("fuel-report");

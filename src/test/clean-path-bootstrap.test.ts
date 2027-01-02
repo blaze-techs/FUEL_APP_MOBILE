@@ -42,6 +42,14 @@ describe("clean-path bootstrap", () => {
     expect(bootWith("/site/publican-energy")).toBe("/#/site/publican-energy");
   });
 
+  it("rewrites partner links, old and new, into the hash route", () => {
+    expect(bootWith("/portal/abcDEF123456")).toBe("/#/portal/abcDEF123456");
+    expect(bootWith("/customer-site/abcDEF123456/")).toBe(
+      "/#/portal/abcDEF123456",
+    );
+    expect(bootWith("/portal/short")).toBeNull();
+  });
+
   it("rewrites /account/<token> into the hash route", () => {
     expect(bootWith("/account/abcDEF123456")).toBe("/#/account/abcDEF123456");
   });

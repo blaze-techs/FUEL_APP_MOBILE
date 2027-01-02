@@ -17659,3 +17659,28 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   which reads each station's own books. Do not use `station.data`: nothing fills it.
 - **Giving a station away** changes the owner, not the books: rows in `app_kv` carry the id
   of the account that wrote them.
+
+## 2027-01-02: EPRA first, asked changes, pages outside the app, the tutorial
+
+- **Prices.** In Kenya petrol, diesel and kerosene are EPRA's for the station's town.
+  Every change of the fuel list goes through `changeFuelList` or `withEpra`
+  (`lib/epra-guard.ts`), which asks when a price is not EPRA's and never saves one above it.
+  `keptUntil` says the owner agreed to sell for less until EPRA's next prices.
+- **The older price fields** (`pmsPrice`, `agoPrice`) only follow the fuel list. Never write
+  them back. Sales Tracking keeps the prices of the shift on the form in `shiftPrices`.
+- **The server** gives Kenya EPRA's price or none. Do not add another source for it.
+- **Pages outside the main app** (Station Access, partner pages) have no copy of anything:
+  `_lib/station-snapshot-for-grant.ts` and `_lib/partner-page.ts` read the books each time,
+  with `lib/branch-figures.ts` and `lib/partner-sections.ts`. These and all they import are
+  loaded by the server: relative imports ending in `.js`, no `@/`
+  (`serverless-module-resolution.test.ts` checks it).
+- **Changes from there** are rows `change_request_<id>` (`lib/change-kinds.ts`). They wait for
+  the owner (`ChangeRequests.tsx`, Team, Asked changes) until `until`; without an approval
+  nothing is written. A new kind needs a rule in `change-kinds.ts` and a case in
+  `change-requests.ts`.
+- **Links with a number of uses**: signing in uses one up. Reading goes on with the id that
+  signing in gave (`redeemedId`).
+- **Partner links** are `/portal/<token>`. Cloudflare needs `functions/portal`, and
+  `index.html` turns the address into the hash route.
+- **The tutorial** is `lib/tutorial/chapters.ts`. After changing a step or its screen, record
+  that lesson again: `node scripts/tour/record.cjs <id>` (see the top of that file).
