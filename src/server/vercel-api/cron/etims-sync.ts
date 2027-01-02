@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "../_lib/supabase-admin.js";
+import { logJob } from "../_lib/platform.js";
 import { submitEtimsDocument } from "../_lib/etims.js";
 function authorized(req: Request) {
   const secret = process.env.CRON_SECRET || "";
@@ -67,6 +68,11 @@ export async function GET(request: Request): Promise<Response> {
         .eq("id", doc.id);
     }
   }
+  await logJob(
+    "etims",
+    true,
+    `${(docs || []).length} sent, ${accepted} accepted, ${retried} to try again`,
+  );
   return Response.json({
     success: true,
     processed: (docs || []).length,

@@ -76,3 +76,14 @@ RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '', false);
 UPDATE public.station_members SET role='staff' WHERE id='e0000000-0000-0000-0000-000000000001';
 SELECT pg_temp.ok('the server still can', role='staff') FROM public.station_members WHERE id='e0000000-0000-0000-0000-000000000001';
+CREATE OR REPLACE TRIGGER stamp_founder_audit_actor BEFORE INSERT ON public.founder_audit_log FOR EACH ROW EXECUTE FUNCTION public.stamp_founder_audit_actor();
+INSERT INTO public.founder_audit_log(actor_id,action,entity_type) VALUES (:boss,'x','y');
+SELECT pg_temp.ok('the server writes who acted', actor_id=:boss) FROM public.founder_audit_log;
+SELECT set_config('request.jwt.claim.sub', :member, false);
+SELECT pg_temp.refused('nobody else writes the audit list', 'INSERT INTO public.founder_audit_log(action,entity_type) VALUES (''x'',''y'')');
+SELECT set_config('request.jwt.claim.sub', '', false);
+\i supabase/migrations/20270102093000_platform_records.sql
+\i supabase/migrations/20270102093000_platform_records.sql
+SET ROLE authenticated;
+SELECT pg_temp.refused('plans and payments are closed to the app', 'SELECT * FROM public.platform_records');
+RESET ROLE;

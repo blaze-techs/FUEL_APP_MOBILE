@@ -1,9 +1,4 @@
-/**
- * Founder Page E2E Tests
- *
- * Tests for the founder/admin authentication and dashboard.
- */
-
+/** The door of the Founder Console. What is behind it needs a real founder. */
 import { test, expect } from "@playwright/test";
 
 test.describe("Founder Page", () => {
@@ -11,46 +6,38 @@ test.describe("Founder Page", () => {
     await page.goto("/#/founder");
   });
 
-  test("should display the founder login page", async ({ page }) => {
-    // Check for main heading
+  test("asks who you are", async ({ page }) => {
     await expect(
       page.getByRole("heading", { name: /Founder Access/i }),
     ).toBeVisible();
-
-    // Check for restricted access notice
+    await expect(page.getByPlaceholder("Email or sign-in name")).toBeVisible();
+    await expect(page.getByPlaceholder("Password")).toBeVisible();
     await expect(
-      page.getByText(/Restricted\. Authorized personnel only\./i),
-    ).toBeVisible();
-
-    // Check for login form
-    await expect(page.getByPlaceholder(/Enter username/i)).toBeVisible();
-    await expect(page.getByPlaceholder(/Enter password/i)).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: /Authenticate/i }),
+      page.getByRole("button", { name: "Sign in", exact: true }),
     ).toBeVisible();
   });
 
-  test("should have back to FuelPro link", async ({ page }) => {
-    const backLink = page.getByRole("button", { name: /Back to FuelPro/i });
-    await expect(backLink).toBeVisible();
-  });
-
-  test("should navigate back to main app", async ({ page }) => {
+  test("goes back to the app", async ({ page }) => {
     await page.getByRole("button", { name: /Back to FuelPro/i }).click();
     await expect(page).toHaveURL(/\/$/);
   });
 
-  test("should show error for empty credentials", async ({ page }) => {
-    await page.getByRole("button", { name: /Authenticate/i }).click();
-
-    // Should show the required-fields error message
-    await expect(
-      page.getByText(/username and password are required/i),
-    ).toBeVisible({ timeout: 5000 });
+  test("does not take empty fields", async ({ page }) => {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(/your password/i);
   });
 
-  test("should have security notice", async ({ page }) => {
-    await expect(page.getByText(/Supabase Auth/i)).toBeVisible();
-    await expect(page.getByText(/5-attempt lockout/i)).toBeVisible();
+  test("an invented session opens nothing", async ({ page }) => {
+    await page.evaluate(() =>
+      localStorage.setItem(
+        "fuelpro_founder_session",
+        JSON.stringify({ active: true, loginTime: Date.now() }),
+      ),
+    );
+    await page.reload();
+    await expect(page.getByPlaceholder("Password")).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Founder Console" }),
+    ).toHaveCount(0);
   });
 });

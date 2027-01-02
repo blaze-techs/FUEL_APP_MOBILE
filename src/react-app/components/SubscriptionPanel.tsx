@@ -1,6 +1,7 @@
 /** The station's FuelPro plan: where it stands, paying for it, past payments. */
 import { useCallback, useEffect, useState } from "react";
 import { Check, CreditCard, FileDown, RefreshCw } from "lucide-react";
+import PlanPayment from "@/react-app/components/PlanPayment";
 import { Empty, Stat } from "@/react-app/components/ui/Bits";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
@@ -9,18 +10,14 @@ import {
   askBilling,
   currencySymbol,
   formatDate,
-  planById,
-  PLANS,
-  planPrice,
   planState,
   returnedReference,
   stationOfReference,
   trialDaysLeft,
   type BillingState,
   type SubscriptionPayment,
-  type SubscriptionPlan,
-  type SubscriptionState,
 } from "@/react-app/lib/subscription-service";
+import { priceOf, type Money, type Plan } from "@/react-app/lib/plans";
 import { getStationMembers } from "@/react-app/lib/station-share-service";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
@@ -29,6 +26,14 @@ const box =
 const text = "text-sm text-gray-700 dark:text-gray-200";
 const money = (n: number, cur: string) =>
   `${currencySymbol(cur)}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+
+const STATUS: Record<SubscriptionPayment["status"], string> = {
+  success: "paid",
+  pending: "not finished",
+  waiting: "we are looking it up",
+  failed: "did not work",
+  refused: "not found",
+};
 
 export default function SubscriptionPanel() {
   const { currentStation } = useStations();
@@ -40,6 +45,7 @@ export default function SubscriptionPanel() {
   const [people, setPeople] = useState<number | null>(null);
   const [period, setPeriod] = useState<"monthly" | "yearly">("monthly");
   const [busy, setBusy] = useState("");
+  const [buy, setBuy] = useState<Plan | null>(null);
 
   const load = useCallback(async () => {
     if (!token || !stationId) return;
@@ -57,18 +63,27 @@ export default function SubscriptionPanel() {
   }, [token, stationId]);
 
   const check = useCallback(
-    async (reference: string) => {
-      if (!token) return;
+    async (reference: string, quiet = false): Promise<string> => {
+      if (!token) return "";
       setBusy(reference);
       try {
-        await askBilling<{ subscription: SubscriptionState }>(token, {
-          action: "verify",
+        const r = await askBilling<{ status: string; why?: string }>(token, {
+          action: "check",
           stationId: stationOfReference(reference) || stationId,
           reference,
         });
-        toastSuccess("The payment came in. Thank you.");
+        if (r.status === "success")
+          toastSuccess("The payment came in. Thank you.");
+        else if (r.status === "failed")
+          toastError(r.why || "The payment did not work.");
+        else if (!quiet)
+          toastError(
+            r.why || "There is no payment yet. Try again in a minute.",
+          );
+        return r.status;
       } catch (e) {
-        toastError((e as Error).message);
+        if (!quiet) toastError((e as Error).message);
+        return "";
       } finally {
         setBusy("");
         await load();
@@ -103,24 +118,6 @@ export default function SubscriptionPanel() {
       .catch(() => setPeople(null));
   }, [stationId, user?.id]);
 
-  const pay = async (plan: SubscriptionPlan) => {
-    if (!token) return;
-    setBusy(plan.id);
-    try {
-      const r = await askBilling<{ authorizationUrl: string }>(token, {
-        action: "initialize",
-        stationId,
-        planId: plan.id,
-        billingPeriod: period,
-        returnTo: location.origin,
-      });
-      location.assign(r.authorizationUrl);
-    } catch (e) {
-      toastError((e as Error).message);
-      setBusy("");
-    }
-  };
-
   if (!token) return <Empty>Sign in to see your plan.</Empty>;
   if (!state)
     return (
@@ -142,12 +139,23 @@ export default function SubscriptionPanel() {
 
   const s = state.subscription;
   const where = planState(s);
-  const now = planById(s.planId);
+  const now = state.plans.find((p) => p.id === s.planId);
   const until =
     where === "trial"
       ? `${trialDaysLeft(s)} days left`
       : formatDate(s.subscriptionPaidUntil || s.trialEndsAt);
   const used = people ?? 1;
+  const shown = (["mpesa", "manual", "card"] as const).filter(
+    (w) => state.ways[w],
+  );
+  // In shillings wherever that is possible, so that everybody sees one price.
+  const cur: Money =
+    shown.some((w) => w !== "card") ||
+    (state.ways.card && state.ways.card.currency === "KES")
+      ? "KES"
+      : "USD";
+  const nameOf = (id: string) =>
+    state.plans.find((p) => p.id === id)?.name || id;
   const over = now?.maxUsers != null && used > now.maxUsers;
   return (
     <div className="space-y-4">
@@ -217,21 +225,21 @@ export default function SubscriptionPanel() {
             ))}
           </div>
         </div>
-        {!state.canPay && (
+        {!shown.length && (
           <p
             className={`${text} rounded-lg border border-amber-300 p-3 dark:border-amber-700`}
           >
-            Card payments are not set up on the server yet, so plans cannot be
-            paid here now.
+            No way to pay is open at the moment. Your station goes on as it is.
           </p>
         )}
         <ul className="grid gap-3 md:grid-cols-3">
-          {PLANS.map((plan) => {
-            const price = planPrice(plan, period);
+          {state.plans.map((plan) => {
+            const price =
+              priceOf(plan, period, cur) ?? priceOf(plan, "monthly", cur);
             const mine = plan.id === s.planId;
             const saving =
-              period === "yearly" && plan.yearlyPrice
-                ? plan.price * 12 - plan.yearlyPrice
+              period === "yearly" && plan.prices[cur]?.yearly
+                ? plan.prices[cur]!.monthly * 12 - plan.prices[cur]!.yearly!
                 : 0;
             return (
               <li
@@ -244,8 +252,12 @@ export default function SubscriptionPanel() {
                 </p>
                 <p className={text}>{plan.description}</p>
                 <p className="mt-2 text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
-                  {price ? money(price, plan.currency) : "Free"}
-                  {price > 0 && (
+                  {price == null
+                    ? "Ask us"
+                    : price
+                      ? money(price, cur)
+                      : "Free"}
+                  {!!price && (
                     <span className="text-sm font-normal">
                       {" "}
                       a {period === "yearly" ? "year" : "month"}
@@ -254,7 +266,7 @@ export default function SubscriptionPanel() {
                 </p>
                 {saving > 0 && (
                   <p className="text-sm text-emerald-700 dark:text-emerald-400">
-                    {money(saving, plan.currency)} less than by the month
+                    {money(saving, cur)} less than by the month
                   </p>
                 )}
                 <ul className="my-3 flex-1 space-y-1">
@@ -268,19 +280,17 @@ export default function SubscriptionPanel() {
                     </li>
                   ))}
                 </ul>
-                {price > 0 && (
+                {!!price && shown.length > 0 && (
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={!state.canPay || !!busy}
-                    onClick={() => void pay(plan)}
+                    disabled={!!busy}
+                    onClick={() => setBuy(plan)}
                   >
                     <CreditCard size={16} />
-                    {busy === plan.id
-                      ? "One moment…"
-                      : mine && where === "paid"
-                        ? `Add a ${period === "yearly" ? "year" : "month"}`
-                        : `Pay for ${plan.name}`}
+                    {mine && where === "paid"
+                      ? `Add a ${period === "yearly" ? "year" : "month"}`
+                      : `Pay for ${plan.name}`}
                   </button>
                 )}
               </li>
@@ -288,10 +298,25 @@ export default function SubscriptionPanel() {
           })}
         </ul>
         <p className="text-xs text-gray-600 dark:text-gray-300">
-          You pay on the page of Paystack. FuelPro never sees your card. Nothing
-          is taken again by itself: you pay again when you want to go on.
+          Nothing is taken again by itself: you pay again when you want to go
+          on. A card is paid on the page of Paystack, so FuelPro never sees it.
         </p>
       </section>
+
+      {buy && stationId && (
+        <PlanPayment
+          key={buy.id + period}
+          plan={buy}
+          period={period}
+          state={state}
+          ways={[...shown]}
+          token={token}
+          stationId={stationId}
+          close={() => setBuy(null)}
+          check={check}
+          reload={load}
+        />
+      )}
 
       <section className={`${box} space-y-2`}>
         <h3 className="font-semibold text-gray-900 dark:text-white">
@@ -305,15 +330,14 @@ export default function SubscriptionPanel() {
               className="flex flex-wrap items-center gap-3 py-2 text-sm"
             >
               <span className="min-w-0 flex-1 basis-48 text-gray-900 dark:text-white">
-                {planById(p.planId)?.name || p.planId},{" "}
+                {nameOf(p.planId)},{" "}
                 {p.billingPeriod === "yearly" ? "one year" : "one month"}
                 <span className="block text-gray-600 dark:text-gray-300">
-                  {formatDate(p.date)},{" "}
-                  {p.status === "success"
-                    ? "paid"
-                    : p.status === "pending"
-                      ? "not finished"
-                      : "did not work"}
+                  {formatDate(p.date)}, {STATUS[p.status]}
+                  {p.code && `, ${p.code}`}
+                  {(p.status === "refused" || p.status === "failed") &&
+                    p.note &&
+                    `. ${p.note}`}
                 </span>
               </span>
               <span className="font-medium tabular-nums text-gray-900 dark:text-white">
@@ -336,9 +360,11 @@ export default function SubscriptionPanel() {
                   className="btn btn-outline"
                   aria-label={`Receipt of ${formatDate(p.date)}`}
                   onClick={() =>
-                    void receipt(p, currentStation?.name || "").catch(() =>
-                      toastError("The receipt could not be made."),
-                    )
+                    void receipt(
+                      p,
+                      nameOf(p.planId),
+                      currentStation?.name || "",
+                    ).catch(() => toastError("The receipt could not be made."))
                   }
                 >
                   <FileDown size={16} /> Receipt
@@ -352,7 +378,7 @@ export default function SubscriptionPanel() {
   );
 }
 
-async function receipt(p: SubscriptionPayment, station: string) {
+async function receipt(p: SubscriptionPayment, plan: string, station: string) {
   const { jsPDF } = await import("jspdf");
   const d = new jsPDF({ unit: "mm", format: "a5" });
   d.setFontSize(16);
@@ -362,11 +388,19 @@ async function receipt(p: SubscriptionPayment, station: string) {
     ["For", station],
     [
       "Plan",
-      `${planById(p.planId)?.name || p.planId}, ${p.billingPeriod === "yearly" ? "one year" : "one month"}`,
+      `${plan}, ${p.billingPeriod === "yearly" ? "one year" : "one month"}`,
     ],
     ["Amount", `${p.currency} ${p.amount.toFixed(2)}`],
     ["Date", formatDate(p.date)],
-    ["Paid by", "Card, through Paystack"],
+    [
+      "Paid by",
+      p.gateway === "card"
+        ? "Card, through Paystack"
+        : p.gateway === "founder"
+          ? "Given by FuelPro"
+          : "M-PESA or bank",
+    ],
+    ...(p.code ? ([["Code", p.code]] as Array<[string, string]>) : []),
     ["Reference", p.reference || p.id],
   ];
   rows.forEach(([a, b], i) => {

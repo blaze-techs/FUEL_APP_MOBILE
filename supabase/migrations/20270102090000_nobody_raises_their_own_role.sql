@@ -41,12 +41,13 @@ BEGIN
     RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
     AS $b$
     BEGIN
-      -- The server writes with its own key and says who acted.
-      IF auth.uid() IS NULL AND auth.role() = 'service_role' THEN
+      -- The server writes with its own key and says who acted. Nobody else gets
+      -- here without a user: the policies let only signed-in people insert.
+      IF auth.uid() IS NULL THEN
         NEW.created_at := now();
         RETURN NEW;
       END IF;
-      IF auth.uid() IS NULL OR NOT public.is_founder(auth.uid()) THEN
+      IF NOT public.is_founder(auth.uid()) THEN
         RAISE EXCEPTION 'Founder privileges required';
       END IF;
       NEW.actor_id := auth.uid();

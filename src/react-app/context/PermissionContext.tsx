@@ -1,3 +1,4 @@
+import { usePlatform } from "@/react-app/lib/platform";
 import {
   createContext,
   useContext,
@@ -1534,8 +1535,11 @@ export function PermissionProvider({
   // tab-grants list (per-role) AND the granular view-permission boolean, so a
   // role with canViewSales=false but "sales" in its grants list is still
   // denied (defense-in-depth). Owner bypasses everything.
+  const { hidden } = usePlatform();
   const canAccessTab = useCallback(
     (tabId: string): boolean => {
+      // Switched off for everybody by the founder.
+      if (hidden.includes(tabId)) return false;
       if (role === "owner" && directAccessMode === "full") return true;
       const inGrants = resolveTabGrants(role).includes(tabId);
       // Also consult the granular view-permission for this tab's domain, if one
@@ -1552,6 +1556,7 @@ export function PermissionProvider({
       permissions,
       resolveTabGrants,
       directAccessMode,
+      hidden,
     ],
   );
 

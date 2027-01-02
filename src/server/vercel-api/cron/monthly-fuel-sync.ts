@@ -16,6 +16,7 @@
  */
 
 import { refreshTopLocations } from "../_lib/fuel-engine.js";
+import { logJob } from "../_lib/platform.js";
 
 export async function GET(request: Request): Promise<Response> {
   const authHeader = request.headers.get("authorization");
@@ -38,6 +39,7 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     const updated = await refreshTopLocations(limit);
+    await logJob("prices", true, `${updated} places`);
     return new Response(
       JSON.stringify({
         success: true,
@@ -52,6 +54,7 @@ export async function GET(request: Request): Promise<Response> {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    await logJob("prices", false, message);
     return new Response(JSON.stringify({ success: false, error: message }), {
       status: 500,
       headers: { "Content-Type": "application/json" },

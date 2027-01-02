@@ -89,8 +89,7 @@ import {
   type PayslipSecurityInput,
 } from "@/react-app/lib/payslip-security";
 import { toastSuccess, toastError } from "@/react-app/lib/toast";
-import { loadFounder2FA } from "@/react-app/lib/founder-auth";
-import { verifyCode } from "@/react-app/lib/totp";
+import { checkCode, secondStep } from "@/react-app/lib/second-step";
 import { getSupabaseClient } from "@/supabase/client";
 import { lawDeductions } from "@/react-app/lib/kenya-payroll";
 import { getPayrollLabels } from "@/react-app/lib/payroll-localization";
@@ -1047,8 +1046,8 @@ export default function PayrollSystem() {
     setClearAllTotp(null);
     setShowClearAllModal(true);
     if (user?.id) {
-      loadFounder2FA(user.id)
-        .then((s) => setClearAllTotp(s.enabled && !!s.secret))
+      secondStep()
+        .then((s) => setClearAllTotp(!!s))
         .catch(() => setClearAllTotp(false));
     } else {
       setClearAllTotp(false);
@@ -1077,8 +1076,7 @@ export default function PayrollSystem() {
       setClearingAll(true);
       // Second factor verification.
       if (clearAllTotp && user?.id) {
-        const { secret } = await loadFounder2FA(user.id);
-        if (!secret || !(await verifyCode(secret, code))) {
+        if (!(await checkCode(code))) {
           toastError("Invalid authenticator code.");
           return;
         }

@@ -13,6 +13,7 @@ import HomePage from "@/react-app/pages/Home";
 import AuthLogin from "@/react-app/components/AuthLogin";
 import PasswordReset from "@/react-app/pages/PasswordReset";
 import {
+  lazy,
   Suspense,
   useMemo,
   useState,
@@ -25,7 +26,6 @@ import StationAccess from "@/react-app/pages/StationAccess";
 import MiniSite from "@/react-app/pages/MiniSite";
 import CustomerAccount from "@/react-app/pages/CustomerAccount";
 import PartnerPage from "@/react-app/pages/PartnerPage";
-import FounderAccess from "@/react-app/pages/FounderAccess";
 import NotFound from "@/react-app/pages/NotFound";
 import SeoManager from "@/react-app/components/SeoManager";
 import JoinInvite from "@/react-app/components/JoinInvite";
@@ -37,6 +37,9 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { resolveCountryCode } from "@/react-app/lib/geo-utils";
 import SupportFooter from "@/react-app/components/SupportFooter";
 import { SilentVerifier } from "@/react-app/components/SilentVerifier";
+
+// Only founders open it, so nobody else has to load it.
+const FounderAccess = lazy(() => import("@/react-app/pages/FounderAccess"));
 
 // Supabase Configuration - Primary Auth & Database
 const supabaseConfigured =
@@ -309,10 +312,14 @@ export default function App() {
                               element={<MainAppLoader />}
                             />
 
-                            {/* Founder Access - public, no auth required */}
+                            {/* The server checks who may see anything there */}
                             <Route
                               path="/founder"
-                              element={<FounderAccess />}
+                              element={
+                                <Suspense fallback={<RouteFallback />}>
+                                  <FounderAccess />
+                                </Suspense>
+                              }
                             />
                             <Route
                               path="/founder-v1"
