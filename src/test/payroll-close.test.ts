@@ -22,7 +22,17 @@ import {
 } from "@/react-app/lib/sales-advances";
 import { allSpending, doubtful } from "@/react-app/lib/spending";
 import { checkChange } from "@/react-app/lib/change-kinds";
-import { fromAi, missingIn, sameItem } from "@/react-app/lib/document-intake";
+import {
+  fromAi,
+  missingIn,
+  sameItem,
+  worthSaving,
+} from "@/react-app/lib/document-intake";
+import {
+  putBack,
+  tidyDeliveries,
+  tidyExpenses,
+} from "@/react-app/lib/tidy-records";
 
 const person = (id: string, name: string, d: object = {}) => ({
   id,
@@ -322,5 +332,91 @@ describe("what can be an expense", () => {
         method: "Cash",
       }),
     ).toHaveProperty("error");
+  });
+});
+
+describe("the clean-up", () => {
+  const at = "2027-01-02T10:00:00Z";
+  const e = (id: string, description: string, amount: number, d = {}) => ({
+    id,
+    date: "2026-12-30",
+    description,
+    amount,
+    category: "other",
+    status: "pending",
+    ...d,
+  });
+  it("takes out what says nothing, and the lesser of two", () => {
+    const rows = [
+      e("a", "3", 40),
+      e("b", "5", 50, { receiptUrl: "x" }),
+      e("c", "3", 60, { vendor: "Kasuku Shop" }),
+      e("d", "Soap", 150),
+      e("e", "Soap", 150, { status: "approved", vendor: "Kasuku Shop" }),
+      e("f", "Lunch", 200),
+      e("g", "7", 70, { checked: true }),
+      e("h", "Airtime", 100, { checked: true }),
+      e("i", "Airtime", 100),
+    ];
+    const r = tidyExpenses(
+      rows,
+      { "2026-12-30_Day": shift(["Lunch", 200]) },
+      at,
+    );
+    expect(r.removed.map((x) => x.id).sort()).toEqual(["a", "d", "f"]);
+    expect(r.expenses.map((x) => x.id)).toEqual(["b", "c", "e", "g", "h", "i"]);
+    expect(r.expenses[1].description).toBe("Paid to Kasuku Shop");
+    const again = tidyExpenses(
+      r.expenses,
+      { "2026-12-30_Day": shift(["Lunch", 200]) },
+      at,
+    );
+    expect(again.expenses).toBe(r.expenses);
+    const back = [...r.expenses, putBack(r.removed[0])];
+    expect(tidyExpenses(back, {}, at).removed).toEqual([]);
+  });
+  it("keeps one of a delivery that was saved twice", () => {
+    const d = (id: string, x = {}) => ({
+      id,
+      date: "2026-12-30",
+      time: "10:00",
+      fuelType: "Diesel",
+      quantity: 9000,
+      truckReg: "KBB 001B",
+      invoiceNo: "V1",
+      ...x,
+    });
+    expect(
+      tidyDeliveries(
+        [d("a"), d("b", { supplier: "Vivo" }), d("c", { invoiceNo: "V2" })],
+        at,
+      ).deliveries.map((x) => x.id),
+    ).toEqual(["b", "c"]);
+    const two = [
+      d("a", { invoiceNo: "" }),
+      d("b", { invoiceNo: "", time: "16:00" }),
+    ];
+    expect(tidyDeliveries(two, at).deliveries).toBe(two);
+  });
+  it("offers a paper without them", () => {
+    const line = (description: string | null, amount: number, x = {}) => ({
+      date: "2026-12-30",
+      description,
+      amount,
+      ...x,
+    });
+    const { items } = fromAi(
+      {
+        expenses: [
+          line("3", 450),
+          line("Soap", 150),
+          line("Soap", 150, { paid_to: "Kasuku Shop" }),
+        ],
+      },
+      "2026-12-31",
+    );
+    const r = worthSaving(items);
+    expect(r.left).toBe(2);
+    expect(r.items[0].fields.vendor).toBe("Kasuku Shop");
   });
 });

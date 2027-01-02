@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import TakenOut from "@/react-app/components/expenses/TakenOut";
 import ToCheck from "@/react-app/components/expenses/ToCheck";
 import PeriodPicker from "@/react-app/components/PeriodPicker";
 import SubTabBar from "@/react-app/components/SubTabBar";
@@ -931,6 +932,15 @@ export default function ExpenseTracker() {
             </button>
           )}
         </div>
+      )}
+      {view === "list" && (
+        <TakenOut
+          stationId={stationId}
+          money={money}
+          onExpense={(e) =>
+            setData((l) => [e, ...(l || []).filter((x) => x.id !== e.id)])
+          }
+        />
       )}
       {twin && form && (
         <Ask

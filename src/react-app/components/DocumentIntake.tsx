@@ -21,7 +21,7 @@ import {
   KINDS,
   findSaved,
   missingIn,
-  sameItem,
+  worthSaving,
   productOf,
   renewedBy,
   summary,
@@ -456,7 +456,15 @@ export default function DocumentIntake({
       const saved = await savedNow;
       if (station.current !== stationId) return;
       setData(saved);
-      const items = read.items
+      const { items: good, left } = worthSaving(read.items);
+      if (left)
+        read.remark = [
+          read.remark,
+          `${left} ${left === 1 ? "line was" : "lines were"} left out: double, or without a word of what it was for.`,
+        ]
+          .filter(Boolean)
+          .join(" ");
+      const items = good
         .filter((i) => canOpen(KINDS[i.kind].tab))
         // A supplier the station knows is no news.
         .filter((i) => i.kind !== "supplier" || !findSaved(i, saved))
@@ -478,28 +486,13 @@ export default function DocumentIntake({
                   .join(" "),
               };
         });
-      // The same line from two photos, or twice in one table.
-      const twice = new Set(
-        items
-          .filter((i, n) => items.slice(0, n).some((x) => sameItem(x, i)))
-          .map((i) => i.id),
-      );
-      for (const i of items)
-        if (twice.has(i.id))
-          i.note = [i.note, "This stands twice on the paper."]
-            .filter(Boolean)
-            .join(" ");
       const shifts = canOpen("sales") ? read.shifts : null;
       const notebook = canOpen("sales") && read.notebook;
       const found = items.length > 0 || !!shifts || notebook;
       patch(next.id, {
         state: found ? "found" : "empty",
         read: { ...read, items, shifts, notebook },
-        off: new Set(
-          items
-            .filter((i) => twice.has(i.id) || findSaved(i, saved))
-            .map((i) => i.id),
-        ),
+        off: new Set(items.filter((i) => findSaved(i, saved)).map((i) => i.id)),
       });
       if (found && next.asked) setOpenId(next.id);
     })();

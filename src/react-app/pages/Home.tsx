@@ -23,6 +23,7 @@ import { useTheme } from "@/react-app/context/ThemeContext";
 import { useZoom } from "@/react-app/context/ZoomContext";
 import { useTenant } from "@/react-app/context/TenantContext";
 import AdvanceSync from "@/react-app/components/payroll/AdvanceSync";
+import TidyRecords from "@/react-app/components/expenses/TidyRecords";
 import StationWait from "@/react-app/components/StationWait";
 import DocumentIntake from "@/react-app/components/DocumentIntake";
 import { PriceAutomation } from "@/react-app/components/PriceAutomation";
@@ -526,7 +527,7 @@ function HomeContent() {
   }, []);
 
   // Validate tab access - redirect if current tab is restricted by feature flag
-  const { canAccessTab, hasPermission } = usePermissions();
+  const { canAccessTab, hasPermission, isOwner, isManager } = usePermissions();
   const names = useNamesVersion();
   useEffect(() => {
     const tabFeatureMap: Record<string, keyof typeof featureFlags> = {
@@ -1022,6 +1023,7 @@ function HomeContent() {
 
           {/* Mobile Bottom Navigation - NO duplicate AI here */}
           <DocumentIntake canOpen={canAccessTab} />
+          {(isOwner || isManager) && <TidyRecords />}
           {canAccessTab("payroll") && hasPermission("canRunPayroll") && (
             <AdvanceSync />
           )}

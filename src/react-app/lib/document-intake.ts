@@ -484,6 +484,38 @@ export const sameItem = (a: IntakeItem, b: IntakeItem): boolean =>
       clean(b.fields[d.key]).toLowerCase(),
   );
 
+/**
+ * What is worth showing of a paper: expenses without a word of what they were
+ * for do not belong there, and of two that are the same the fuller one stays.
+ */
+export function worthSaving(items: IntakeItem[]): {
+  items: IntakeItem[];
+  left: number;
+} {
+  const words = (i: IntakeItem) => ({
+    date: i.fields.date || "",
+    amount: Number(i.fields.amount) || 0,
+    description: i.fields.description || "",
+    reference: i.fields.reference || "",
+  });
+  const filled = (i: IntakeItem) =>
+    Object.values(i.fields).filter((v) => v?.trim()).length - i.check.length;
+  const kept: IntakeItem[] = [];
+  for (const i of items) {
+    if (i.kind === "expense" && !i.fields.description?.trim()) continue;
+    const n = kept.findIndex(
+      (k) =>
+        sameItem(k, i) ||
+        (k.kind === "expense" &&
+          i.kind === "expense" &&
+          sameExpense(words(k), words(i))),
+    );
+    if (n < 0) kept.push(i);
+    else if (filled(i) > filled(kept[n])) kept[n] = i;
+  }
+  return { items: kept, left: items.length - kept.length };
+}
+
 /** Required fields that are still empty or wrong. */
 export function missingIn(item: IntakeItem): string[] {
   return KINDS[item.kind].fields
