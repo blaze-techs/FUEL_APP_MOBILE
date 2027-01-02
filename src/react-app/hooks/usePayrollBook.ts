@@ -16,6 +16,7 @@ import {
 } from "@/react-app/lib/payroll-close";
 import {
   ADVANCES_KEY,
+  NOT_AN_ADVANCE,
   findAdvances,
   firstDay,
   placeAdvances,
@@ -68,28 +69,70 @@ export function usePayrollBook() {
         book: now,
         closed,
         loans: loans.data || [],
+        expenses: expenses.data,
         month,
         history,
       }),
-    [advances, rows.data, now, closed, loans.data, month, history],
+    [
+      advances,
+      rows.data,
+      now,
+      closed,
+      loans.data,
+      expenses.data,
+      month,
+      history,
+    ],
   );
   const by = user?.name || user?.email || "Unknown";
   const setBook = book.setData;
-  /** Whose advance it is, or that it is none. The name is known from then on. */
-  const choose = useCallback(
-    (a: SaleAdvance, to: string, learn: boolean) =>
-      setBook((b) => ({
-        since: b?.since || now.since,
-        people: {
-          ...b?.people,
-          ...(learn && a.who && { [nameKey("staff", a.who)]: to }),
-        },
-        choices: {
-          ...b?.choices,
-          [a.id]: { to, by, at: new Date().toISOString() },
-        },
-      })),
+  const setExpenses = expenses.setData;
+  const write = useCallback(
+    (
+      list: Array<{ a: SaleAdvance; to: string | null }>,
+      learn: boolean,
+    ): void =>
+      setBook((b) => {
+        const people = { ...b?.people };
+        const choices = { ...b?.choices };
+        const at = new Date().toISOString();
+        for (const { a, to } of list) {
+          if (!to) delete choices[a.id];
+          else choices[a.id] = { to, by, at };
+          if (learn && to && a.who) people[nameKey("staff", a.who)] = to;
+        }
+        return { since: b?.since || now.since, people, choices };
+      }),
     [setBook, now.since, by],
+  );
+  /** Puts them on the open payroll. The name is known from then on, and the
+   * expense is approved with it. */
+  const approve = useCallback(
+    (list: Array<{ a: SaleAdvance; to: string }>) => {
+      write(list, true);
+      const ids = new Set(
+        list.flatMap(({ a }) => /^exp:([^|]+)/.exec(a.id)?.[1] ?? []),
+      );
+      if (ids.size)
+        setExpenses((l) =>
+          (l || []).map((e) =>
+            ids.has(String(e?.id)) && (e.status || "pending") === "pending"
+              ? { ...e, status: "approved", approvedBy: by }
+              : e,
+          ),
+        );
+    },
+    [write, setExpenses, by],
+  );
+  /** Off the list, and off the pay when it was on it. */
+  const remove = useCallback(
+    (a: SaleAdvance) => write([{ a, to: NOT_AN_ADVANCE }], false),
+    [write],
+  );
+  /** Back on the list, as if nobody had decided. */
+  const undo = useCallback(
+    (a: SaleAdvance) => write([{ a, to: null }], false),
+    [write],
   );
   return {
     stationId,
@@ -103,7 +146,9 @@ export function usePayrollBook() {
     book: now,
     hasBook: !!book.data,
     setBook,
-    choose,
+    approve,
+    remove,
+    undo,
     /** Everything has arrived: only then may a pay be changed by itself. */
     ready:
       !!stationId &&

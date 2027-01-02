@@ -140,7 +140,7 @@ function AdvanceFor({
   if (name)
     return (
       <span className="text-xs text-emerald-700 dark:text-emerald-400">
-        Comes off the pay of {name}
+        For the pay of {name}, once it is approved in Payroll
       </span>
     );
   if (locked || !people.length) return null;

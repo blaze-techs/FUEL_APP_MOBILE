@@ -3117,13 +3117,11 @@ export default function PayrollSystem() {
   const canClose = isOwner || isManager || hasPermission("canRunPayroll");
   const openNow = { month: settings.payrollMonth, year: settings.payrollYear };
   const flags = payrollFlags({
-    rows: book.rows,
+    rows: book.plan.rows,
     ...openNow,
     today: localToday(),
     isKenya,
-    waiting: book.plan.placed.filter((a) =>
-      ["who", "typed", "loan"].includes(a.state),
-    ),
+    waiting: book.plan.placed.filter((a) => a.state === "wait"),
   });
   const saveClosed = async (
     make: (now: ClosedPayroll[]) => ClosedPayroll[],
@@ -3174,7 +3172,8 @@ export default function PayrollSystem() {
     }
     if (flags.some((f) => f.level === "error")) return false;
     try {
-      const rows = book.rows;
+      // With what was approved a second ago and is not written in the rows yet.
+      const rows = book.plan.rows;
       const id = periodId(openNow.month, openNow.year);
       let first = false;
       await saveClosed((now) => {
@@ -4229,12 +4228,6 @@ export default function PayrollSystem() {
         onTypes={(types) => setTypesOf("deduction", types)}
         flags={flags}
         onClose={closeMonth}
-      />
-      <SalesAdvances
-        onlyAsks
-        book={book}
-        currency={stationCurrencySymbol || settings.currency}
-        canChange={canClose}
       />
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-2 md:mb-6 gap-2 md:gap-4">
