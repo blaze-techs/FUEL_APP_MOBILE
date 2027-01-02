@@ -2,8 +2,8 @@
  * Advances that were paid out of the sales cash, and the payroll they are taken
  * back from.
  *
- * "Advance John 3,000" on a shift, or in Expenses, goes on the pay of John in
- * the payroll that is open. Every payroll row remembers which advances are in
+ * "Advance John 3,000" on a shift, or in Expenses, waits in the payroll of its
+ * month until somebody approves it for John, or takes it off the list. Every payroll row remembers which advances are in
  * its figure (`advance_sales`), so the same one never counts twice, and a
  * corrected shift corrects the pay. What is in a closed payroll stays there:
  * only the difference comes to the open one.
@@ -167,28 +167,39 @@ export function whoIs(
 }
 
 export type AdvanceState =
-  /** In the pay of the open payroll. */
+  /** Approved: in the pay of the open payroll. */
   | "on"
   /** In a payroll that is closed. */
   | "closed"
-  /** Somebody must say whose it is. */
-  | "who"
+  /** Of the month that is open, and nobody has approved it yet. */
+  | "wait"
+  /** Of a month that was closed without it. */
+  | "late"
+  /** Of another month. It is not shown. */
+  | "other"
+  /** Taken off the list: it was written down already, or is no advance. */
+  | "none";
+
+/** Why an advance that waits needs a second look. */
+export type AdvanceHint =
   /** An advance was typed for this person by hand: perhaps this one. */
   | "typed"
-  /** Given in the Advances tab too. */
-  | "loan"
-  /** From before this was kept. */
-  | "old"
-  /** Somebody said that it is no advance. */
-  | "none";
+  /** The same sum was given in the Advances tab. */
+  | "loan";
 
 export interface PlacedAdvance extends SaleAdvance {
   state: AdvanceState;
+  /** Whose it is, or probably is. */
   person?: string;
   name?: string;
+  hint?: AdvanceHint;
+  /** The name fits this one person. */
+  sure?: boolean;
 }
 
 export interface ClosedRows {
+  /** "2026-12" */
+  id: string;
   rows: any[];
   reopened?: unknown;
 }
@@ -215,6 +226,7 @@ export function placeAdvances(src: {
   book: AdvanceBook;
   closed?: ClosedRows[];
   loans?: any[];
+  expenses?: unknown;
   /** "2027-01": the payroll that is open. */
   month: string;
   history?: Record<string, any>;
@@ -230,6 +242,8 @@ export function placeAdvances(src: {
 
   /** advance -> person -> how much of it is in closed payrolls. */
   const settled = new Map<string, Record<string, number>>();
+  const closedMonths = new Set<string>();
+  for (const c of src.closed || []) if (!c.reopened) closedMonths.add(c.id);
   for (const c of src.closed || [])
     if (!c.reopened)
       for (const row of list(c.rows))
@@ -238,6 +252,8 @@ export function placeAdvances(src: {
           by[payrollKey(row)] = r2((by[payrollKey(row)] || 0) + num(amount));
           settled.set(id, by);
         }
+  // Expenses that have arrived: one that is not among them was deleted.
+  const expensesHere = list(src.expenses).length > 0;
   const nowOn = new Map<string, string>();
   for (const row of rows)
     for (const id of Object.keys(saleMap(row))) nowOn.set(id, payrollKey(row));
@@ -277,25 +293,38 @@ export function placeAdvances(src: {
       const [person] = Object.entries(before).sort((x, y) => y[1] - x[1])[0];
       return take(person);
     }
-    if (nowOn.has(a.id)) return take(nowOn.get(a.id)!);
+    // An advance belongs to the payroll of its own month.
+    const month = a.date.slice(0, 7);
+    if (month === src.month && nowOn.has(a.id)) return take(nowOn.get(a.id)!);
     const found = whoIs(a.who, people, src.book.people);
-    if (a.date < src.book.since) return say("old", found?.key);
-    if (!found?.sure) return say("who", found?.key);
-    const loan = loans.find(
+    if (month !== src.month)
+      return say(
+        closedMonths.has(month) && a.date >= src.book.since ? "late" : "other",
+        found?.key,
+      );
+    if (!found) return say("wait");
+    const loan = loans.some(
       (l) =>
         l.employeeId === found.key &&
         Math.abs(num(l.principal) - a.amount) < 0.01 &&
         Math.abs(Date.parse(l.date) - Date.parse(a.date)) <= 3 * DAY,
     );
-    if (loan) return say("loan", found.key);
     const row = rows.find((r) => payrollKey(r) === found.key);
     const fromLoans = loans
       .filter((l) => l.employeeId === found.key)
       .flatMap((l) => list(l.repayments))
       .filter((r) => r.payMonth === src.month)
       .reduce((s, r) => s + num(r.amount), 0);
-    if (typedByHand(row, fromLoans) > 0.009) return say("typed", found.key);
-    return take(found.key);
+    const hint = loan
+      ? "loan"
+      : typedByHand(row, fromLoans) > 0.009
+        ? "typed"
+        : undefined;
+    return {
+      ...say("wait", found.key),
+      sure: found.sure,
+      ...(hint && { hint }),
+    };
   });
 
   // An advance taken off its shift again comes off the pay. A shift that is not
@@ -316,7 +345,12 @@ export function placeAdvances(src: {
     for (const [id, v] of Object.entries(want.get(payrollKey(row)) || {}))
       if (Math.abs(v) > 0.009) should[id] = v;
     for (const [id, v] of Object.entries(now))
-      if (!seen.has(id) && !(id in should) && !shiftIsThere(id)) should[id] = v;
+      if (
+        !seen.has(id) &&
+        !(id in should) &&
+        !(id.startsWith("exp:") ? expensesHere : shiftIsThere(id))
+      )
+        should[id] = v;
     const sum = (m: Record<string, number>) =>
       Object.values(m).reduce((s, v) => s + num(v), 0);
     const same =

@@ -59,7 +59,16 @@ const book = (d: Partial<AdvanceBook> = {}): AdvanceBook => ({
 const shift = (...e: Array<[string, number]>) => ({
   expenses: e.map(([desc, amount]) => ({ desc, amount })),
 });
-const place = (history: Record<string, any>, more: any = {}) =>
+/** As `look`, after everything with a person was approved. */
+const place = (history: Record<string, any>, more: any = {}) => {
+  const given: AdvanceBook = more.book || book();
+  const choices = { ...given.choices };
+  for (const a of look(history, more).placed)
+    if (a.state === "wait" && a.sure && !a.hint)
+      choices[a.id] = { to: a.person!, by: "", at: "" };
+  return look(history, { ...more, book: { ...given, choices } });
+};
+const look = (history: Record<string, any>, more: any = {}) =>
   placeAdvances({
     advances: findAdvances({ history, expenses: more.expenses }),
     rows: staff,
@@ -98,7 +107,8 @@ describe("advances in the sales", () => {
     };
     const first = place(history);
     expect(advance(first.rows, "E2")).toBe(3000);
-    expect(first.placed.map((a) => a.state).sort()).toEqual(["on", "who"]);
+    expect(first.placed.map((a) => a.state).sort()).toEqual(["on", "wait"]);
+    expect(look(history).changed).toBe(false);
     const again = place(history, { rows: first.rows });
     expect(again.changed).toBe(false);
   });
@@ -149,7 +159,11 @@ describe("advances in the sales", () => {
     const history = { "2026-12-30_Day": shift(["Advance Mary", 3000]) };
     const r = place(history, { rows });
     expect(r.changed).toBe(false);
-    expect(r.placed[0]).toMatchObject({ state: "typed", person: "E2" });
+    expect(r.placed[0]).toMatchObject({
+      state: "wait",
+      hint: "typed",
+      person: "E2",
+    });
     const yes = place(history, {
       rows,
       book: book({
@@ -163,8 +177,64 @@ describe("advances in the sales", () => {
     expect(firstDay("2027-01", "2027-01-02")).toBe("2027-01-01");
     expect(firstDay("2026-08", "2027-01-02")).toBe("2027-01-01");
     const r = place({ "2026-11-30_Day": shift(["Advance Mary", 3000]) });
-    expect(r.placed[0].state).toBe("old");
+    expect(r.placed[0].state).toBe("other");
     expect(r.changed).toBe(false);
+  });
+});
+
+describe("approving", () => {
+  const day = (d: string, ...e: Array<[string, number]>) => ({
+    [`${d}_Day`]: shift(...e),
+  });
+  const none = { to: "none", by: "", at: "" };
+  it("takes an advance off the pay when it is removed", () => {
+    const h = day("2026-12-30", ["Advance Mary", 3000]);
+    const on = place(h);
+    const id = on.placed[0].id;
+    const off = look(h, {
+      rows: on.rows,
+      book: book({ choices: { [id]: none } }),
+    });
+    expect(off.placed[0].state).toBe("none");
+    expect(advance(off.rows, "E2")).toBe(0);
+    expect(look(h, { rows: off.rows }).placed[0].state).toBe("wait");
+  });
+  it("keeps each advance to its own month", () => {
+    const h = {
+      ...day("2026-12-30", ["Advance Mary", 3000]),
+      ...day("2027-01-02", ["Advance Mary", 400]),
+    };
+    expect(look(h).placed.map((a) => a.state)).toEqual(["other", "wait"]);
+    const closed = [{ id: "2026-12", rows: staff }];
+    expect(
+      look(h, { month: "2027-01", closed }).placed.map((a) => a.state),
+    ).toEqual(["wait", "late"]);
+    // One of January that an earlier version put on December goes back.
+    const rows = staff.map((s) =>
+      s.employee_id === "E2"
+        ? {
+            ...s,
+            advance_amount: 400,
+            advance_sales: { [look(h).placed[0].id]: 400 },
+          }
+        : s,
+    );
+    expect(advance(look(h, { rows }).rows, "E2")).toBe(0);
+  });
+  it("comes off when its expense was deleted, but not before they arrive", () => {
+    const e = {
+      id: "e1",
+      date: "2026-12-30",
+      amount: 900,
+      description: "Advance to Mary",
+    };
+    const on = place({}, { expenses: [e] });
+    expect(advance(on.rows, "E2")).toBe(900);
+    expect(look({}, { rows: on.rows, expenses: [] }).changed).toBe(false);
+    const other = { ...e, id: "e2", description: "Soap" };
+    expect(
+      advance(look({}, { rows: on.rows, expenses: [other] }).rows, "E2"),
+    ).toBe(0);
   });
 });
 
@@ -249,7 +319,7 @@ describe("a closed payroll", () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatch(/twice/);
     expect(errors[1]).toMatch(/Peter Lomuria would get/);
-    expect(flags.some((f) => /nobody's pay/.test(f.text))).toBe(true);
+    expect(flags.some((f) => /anybody's pay/.test(f.text))).toBe(true);
     expect(flags.some((f) => /not over yet/.test(f.text))).toBe(true);
   });
 });

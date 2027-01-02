@@ -17746,3 +17746,10 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
 - **Founder Console:** actions in `GUARDED` need a second step and a code not
   older than 30 minutes. Add every new action that moves money, rights or data
   of others. Sign-ins are `visit:<session>` rows and can be ended.
+
+## Advances are approved (2027-01-02)
+
+An advance from the sales waits (`wait`) in the payroll of its own month until
+somebody approves it in Payroll, Advances. Nothing goes on a pay by itself.
+`AdvanceSync` only keeps approved ones in step with corrected shifts. Use
+`plan.rows`, not the saved rows, when a figure must hold what was just approved.

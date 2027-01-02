@@ -169,7 +169,7 @@ export function payrollFlags(src: {
       );
   if (src.waiting.length)
     warn(
-      `${src.waiting.length} ${src.waiting.length === 1 ? "advance" : "advances"} in the sales, ${money(src.waiting.reduce((s, w) => s + w.amount, 0))}, ${src.waiting.length === 1 ? "is" : "are"} on nobody's pay. See "Advances from the sales".`,
+      `${src.waiting.length} ${src.waiting.length === 1 ? "advance" : "advances"} from the sales, ${money(src.waiting.reduce((s, w) => s + w.amount, 0))}, ${src.waiting.length === 1 ? "is" : "are"} not approved, so not on anybody's pay. See the Advances page.`,
     );
   const none = pays.filter((x) => !x.p.gross).map((x) => x.name);
   if (none.length) warn(`No pay is written for ${some(none)}.`);
