@@ -1,3 +1,4 @@
+import type { PayWay } from "@/react-app/lib/plans";
 import { useMemo, useState } from "react";
 import { Check, Download, RefreshCw, X } from "lucide-react";
 import { Ask, Empty, inputClass, Stat } from "@/react-app/components/ui/Bits";
@@ -9,7 +10,7 @@ export interface PaymentRow {
   station: string;
   stationId: string;
   status: string;
-  gateway: "card" | "mpesa" | "manual" | "founder";
+  gateway: PayWay | "founder";
   amount: number;
   currency: string;
   planId: string;
@@ -22,7 +23,10 @@ export interface PaymentRow {
   note?: string;
 }
 const WAY: Record<string, string> = {
-  card: "card",
+  card: "Paystack",
+  flutterwave: "Flutterwave",
+  stripe: "Stripe",
+  paypal: "PayPal",
   mpesa: "M-PESA request",
   manual: "paid to your number",
   founder: "given by you",

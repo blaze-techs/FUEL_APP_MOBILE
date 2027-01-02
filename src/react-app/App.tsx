@@ -164,11 +164,7 @@ function useDetectedCountry(): string {
 
 /** Loading screen shown only for main app, not for founder/public routes */
 function MainAppLoader() {
-  const { user, isPending: isLoading } = useAuth();
-  const detectedCountry = useDetectedCountry();
-  // Supabase is configured - primary auth and database
-  const isSupabaseConfigured = supabaseConfigured;
-
+  const { user, isLoading } = useAuth();
   // ── Automation engine: initialize once the user is logged in ──────────
   useEffect(() => {
     if (!user) return;
@@ -187,75 +183,9 @@ function MainAppLoader() {
     };
   }, [user]);
 
-  // Add loading timeout - show error after 15 seconds of VISIBLE loading.
-  // Timers are throttled while the tab is hidden, so counting only visible
-  // time prevents a false "Connection Timeout" that fires because the user
-  // left and came back mid-load (which would look like the app reloading).
-  const [loadTimeout, setLoadTimeout] = useState(false);
-  useEffect(() => {
-    let visibleMs = 0;
-    const timer = setInterval(() => {
-      if (document.visibilityState === "hidden") return; // pause while hidden
-      visibleMs += 1000;
-      if (visibleMs >= 15000 && isLoading) {
-        setLoadTimeout(true);
-        clearInterval(timer);
-      }
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [isLoading]);
-
-  // Loading timeout exceeded
-  if (loadTimeout && isLoading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-red-900/20 to-slate-900 flex items-center justify-center p-4">
-        <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-8 shadow-2xl border border-red-500/30 text-center max-w-md">
-          <div className="w-16 h-16 bg-amber-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
-            <AlertTriangle className="w-8 h-8 text-amber-400" />
-          </div>
-          <h2 className="text-xl font-semibold text-white mb-2">
-            Connection Timeout
-          </h2>
-          <p className="text-gray-400 text-sm mb-4">
-            The server is taking too long to respond. Please check your
-            connection and try again.
-          </p>
-          <button
-            onClick={() => {
-              setLoadTimeout(false);
-              window.location.reload();
-            }}
-            className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white font-semibold py-2 px-4 rounded-xl transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" /> Try Again
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Loading state
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-900 flex items-center justify-center">
-        <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-8 shadow-2xl border border-white/20 text-center">
-          <div className="animate-spin rounded-full h-14 w-14 border-b-2 border-amber-400 mx-auto mb-4"></div>
-          <h2 className="text-xl font-semibold text-white font-serif">
-            FuelPro
-          </h2>
-          <p className="text-gray-300 mt-2 text-sm">
-            Initializing Supabase authentication...
-          </p>
-          <div className="mt-4 flex items-center gap-2 justify-center">
-            <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse" />
-            <span className="text-xs text-gray-400">
-              Region: {detectedCountry}
-            </span>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // Only while it is not known whether somebody is signed in, which ends by
+  // itself after a few seconds.
+  if (isLoading && !user) return <RouteFallback />;
 
   // Supabase auth - show dashboard if user is logged in, otherwise show login
   return user ? (

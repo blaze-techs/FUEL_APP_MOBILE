@@ -5,7 +5,16 @@
  */
 export type Money = "USD" | "KES";
 export type Period = "monthly" | "yearly";
-export type PayWay = "card" | "mpesa" | "manual";
+export type PayWay =
+  "mpesa" | "manual" | "card" | "flutterwave" | "stripe" | "paypal";
+export const PAY_WAYS: PayWay[] = [
+  "mpesa",
+  "manual",
+  "card",
+  "flutterwave",
+  "stripe",
+  "paypal",
+];
 
 export interface Plan {
   id: string;
@@ -42,6 +51,10 @@ export interface PlatformSettings {
   trialDays: number;
   ways: {
     card: { on: boolean; currency: Money };
+    flutterwave: { on: boolean; currency: Money };
+    stripe: { on: boolean; currency: Money };
+    /** PayPal has no shillings. */
+    paypal: { on: boolean };
     mpesa: { on: boolean };
     manual: {
       on: boolean;
@@ -117,6 +130,9 @@ export const DEFAULT_PLATFORM: PlatformSettings = {
   trialDays: 14,
   ways: {
     card: { on: true, currency: "USD" },
+    flutterwave: { on: false, currency: "KES" },
+    stripe: { on: false, currency: "USD" },
+    paypal: { on: false },
     mpesa: { on: false },
     manual: {
       on: false,
@@ -202,6 +218,15 @@ export function cleanPlatform(raw: unknown): PlatformSettings {
         on: w.card ? w.card.on !== false : d.ways.card.on,
         currency: w.card?.currency === "KES" ? "KES" : "USD",
       },
+      flutterwave: {
+        on: w.flutterwave?.on === true,
+        currency: w.flutterwave?.currency === "USD" ? "USD" : "KES",
+      },
+      stripe: {
+        on: w.stripe?.on === true,
+        currency: w.stripe?.currency === "KES" ? "KES" : "USD",
+      },
+      paypal: { on: w.paypal?.on === true },
       mpesa: { on: w.mpesa?.on === true },
       manual: {
         on: w.manual?.on === true,
@@ -252,7 +277,11 @@ export function cleanPlatform(raw: unknown): PlatformSettings {
 }
 
 export const moneyOf = (way: PayWay, s: PlatformSettings): Money =>
-  way === "card" ? s.ways.card.currency : "KES";
+  way === "paypal"
+    ? "USD"
+    : way === "card" || way === "flutterwave" || way === "stripe"
+      ? s.ways[way].currency
+      : "KES";
 
 /** What a plan costs, or null when it has no price in this money. */
 export function priceOf(

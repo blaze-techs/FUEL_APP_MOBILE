@@ -16,7 +16,8 @@
  */
 
 import { refreshTopLocations } from "../_lib/fuel-engine.js";
-import { logJob } from "../_lib/platform.js";
+import { settleOpen } from "../_lib/billing.js";
+import { logJob, settings } from "../_lib/platform.js";
 
 export async function GET(request: Request): Promise<Response> {
   const authHeader = request.headers.get("authorization");
@@ -36,6 +37,14 @@ export async function GET(request: Request): Promise<Response> {
     Math.max(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 1),
     200,
   );
+
+  // Paid, and the page was closed before it came back: found here every day.
+  await settings()
+    .then(settleOpen)
+    .then((r) =>
+      logJob("payments", true, `${r.looked} looked at, ${r.paid} paid`),
+    )
+    .catch((e) => logJob("payments", false, (e as Error).message));
 
   try {
     const updated = await refreshTopLocations(limit);

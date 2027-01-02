@@ -32,6 +32,11 @@ interface HealthData {
   waiting: { sync: number; etims: number };
 }
 const JOBS = [
+  {
+    name: "payments",
+    label: "Payments that were not finished",
+    when: "every night at 5:00",
+  },
   { name: "prices", label: "Fuel prices", when: "every night at 5:00" },
   {
     name: "etims",

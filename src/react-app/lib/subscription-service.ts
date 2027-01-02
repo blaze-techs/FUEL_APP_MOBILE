@@ -68,6 +68,9 @@ export interface BillingState {
   /** The ways to pay that are open now. */
   ways: {
     card: false | { currency: Money };
+    flutterwave?: false | { currency: Money };
+    stripe?: false | { currency: Money };
+    paypal?: false | { currency: Money };
     mpesa: boolean;
     manual: false | PlatformSettings["ways"]["manual"];
   };

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { Empty, Field, inputClass } from "@/react-app/components/ui/Bits";
 import type { Coupon, Money, Plan } from "@/react-app/lib/plans";
+import { Connect, type Provider } from "./Connect";
 import { useFounder } from "./api";
 import type { PaymentRow } from "./Money";
 import { BOX, HEAD, Loaded, Page, Switch, Tag, TEXT } from "./parts";
@@ -290,63 +291,25 @@ export function Ways() {
                     </p>
                   )}
               </section>
-              <section className={`${BOX} space-y-3`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className={HEAD}>M-PESA request to their phone</h3>
-                  {said(open?.mpesa)}
-                </div>
-                <p className={TEXT}>
-                  They enter their PIN and the plan starts by itself.
-                </p>
-                <Switch
-                  on={d.mpesa.on}
-                  disabled={!a.daraja}
-                  onChange={(on) => s.setDraft({ ...d, mpesa: { on } })}
-                  label="Offer it"
-                  note={
-                    a.daraja
-                      ? undefined
-                      : "Your Safaricom Daraja keys are not on the server yet. Health shows which ones are missing."
-                  }
-                />
-              </section>
-              <section className={`${BOX} space-y-3`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className={HEAD}>Card, through Paystack</h3>
-                  {said(open?.card)}
-                </div>
-                <Switch
-                  on={d.card.on}
-                  onChange={(on) =>
-                    s.setDraft({ ...d, card: { ...d.card, on } })
-                  }
-                  label="Offer it"
-                  note={
-                    d.card.on && !open?.card
-                      ? "The key of Paystack is not on the server yet, so it stays closed."
-                      : undefined
-                  }
-                />
-                <Field
-                  label="Money"
-                  className="w-56"
-                  hint="Paystack in Kenya takes KES. USD needs their permission."
-                >
-                  <select
-                    className={inputClass}
-                    value={d.card.currency}
-                    onChange={(e) =>
-                      s.setDraft({
-                        ...d,
-                        card: { ...d.card, currency: e.target.value as Money },
-                      })
-                    }
-                  >
-                    <option value="KES">Kenya shillings (KES)</option>
-                    <option value="USD">US dollars (USD)</option>
-                  </select>
-                </Field>
-              </section>
+              {a.providers &&
+                a.keys &&
+                (Object.keys(a.providers) as Provider[]).map((id) => (
+                  <Connect
+                    key={id}
+                    id={id}
+                    what={a.providers![id]}
+                    info={a.keys![id]}
+                    works={!!open?.[id]}
+                    ways={d}
+                    setWays={s.setDraft}
+                    reload={s.from.load}
+                    locked={s.changed}
+                  />
+                ))}
+              <p className={TEXT}>
+                Set the prices in the same money under Plans and prices. A plan
+                without a price in that money cannot be paid that way.
+              </p>
               <SaveBar
                 changed={s.changed}
                 saving={s.saving}

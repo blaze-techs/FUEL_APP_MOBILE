@@ -17,7 +17,12 @@ import {
   type BillingState,
   type SubscriptionPayment,
 } from "@/react-app/lib/subscription-service";
-import { priceOf, type Money, type Plan } from "@/react-app/lib/plans";
+import {
+  PAY_WAYS,
+  priceOf,
+  type Money,
+  type Plan,
+} from "@/react-app/lib/plans";
 import { getStationMembers } from "@/react-app/lib/station-share-service";
 import { toastError, toastSuccess } from "@/react-app/lib/toast";
 
@@ -145,15 +150,16 @@ export default function SubscriptionPanel() {
       ? `${trialDaysLeft(s)} days left`
       : formatDate(s.subscriptionPaidUntil || s.trialEndsAt);
   const used = people ?? 1;
-  const shown = (["mpesa", "manual", "card"] as const).filter(
-    (w) => state.ways[w],
-  );
+  const shown = PAY_WAYS.filter((w) => state.ways[w]);
   // In shillings wherever that is possible, so that everybody sees one price.
-  const cur: Money =
-    shown.some((w) => w !== "card") ||
-    (state.ways.card && state.ways.card.currency === "KES")
-      ? "KES"
-      : "USD";
+  const cur: Money = shown.some((w) => {
+    const x = state.ways[w];
+    return (
+      !(x && typeof x === "object" && "currency" in x) || x.currency === "KES"
+    );
+  })
+    ? "KES"
+    : "USD";
   const nameOf = (id: string) =>
     state.plans.find((p) => p.id === id)?.name || id;
   const over = now?.maxUsers != null && used > now.maxUsers;
@@ -398,7 +404,13 @@ async function receipt(p: SubscriptionPayment, plan: string, station: string) {
         ? "Card, through Paystack"
         : p.gateway === "founder"
           ? "Given by FuelPro"
-          : "M-PESA or bank",
+          : p.gateway === "mpesa" || p.gateway === "manual"
+            ? "M-PESA or bank"
+            : p.gateway === "paypal"
+              ? "PayPal"
+              : p.gateway === "stripe"
+                ? "Card, through Stripe"
+                : "Flutterwave",
     ],
     ...(p.code ? ([["Code", p.code]] as Array<[string, string]>) : []),
     ["Reference", p.reference || p.id],

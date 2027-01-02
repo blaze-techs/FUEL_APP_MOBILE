@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import type { PayWay, PlatformSettings } from "@/react-app/lib/plans";
+import type { KeyInfo, Provider, ProviderInfo } from "./Connect";
 import { founder, useDo, useFounder } from "./api";
 
 interface Answer {
   settings: PlatformSettings;
   open: Record<PayWay, boolean>;
-  daraja?: boolean;
+  keys?: Record<Provider, KeyInfo>;
+  providers?: Record<Provider, ProviderInfo>;
 }
 
 /** One part of what you set for the whole app, edited and then saved. */

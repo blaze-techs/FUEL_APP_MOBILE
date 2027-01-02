@@ -13,7 +13,8 @@ import {
   start,
 } from "./_lib/billing.js";
 import { getRecord, settings } from "./_lib/platform.js";
-import type { PayWay } from "../../react-app/lib/plans.js";
+import { moneyOf, PAY_WAYS } from "../../react-app/lib/plans.js";
+import { payKeys } from "./_lib/pay-ways.js";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
 
 const ORIGINS = new Set([
@@ -115,9 +116,7 @@ export default async function handler(
     // a record of the manager's own.
     const ownerId = await authorizeStation(stationId, ctx.userId);
     const s = await settings();
-    const way = (["card", "mpesa", "manual"] as const).find(
-      (w) => w === body.way,
-    ) as PayWay | undefined;
+    const way = PAY_WAYS.find((w) => w === body.way);
     const planId = String(body.planId || "");
     const period = body.billingPeriod === "yearly" ? "yearly" : "monthly";
 
@@ -135,7 +134,9 @@ export default async function handler(
           await settle(p, s, ownerId).catch(() => undefined);
         rows = await paymentsOf(stationId);
       }
-      const open_ = openWays(s);
+      const open_ = openWays(s, (await payKeys()).keys);
+      const page = (w: "card" | "flutterwave" | "stripe" | "paypal") =>
+        open_[w] && !!ctx.email && { currency: moneyOf(w, s) };
       return send(res, 200, {
         success: true,
         subscription: await planOf(stationId, ownerId, s),
@@ -155,7 +156,10 @@ export default async function handler(
         })),
         plans: s.plans.filter((p) => p.on),
         ways: {
-          card: open_.card && !!ctx.email && { currency: s.ways.card.currency },
+          card: page("card"),
+          flutterwave: page("flutterwave"),
+          stripe: page("stripe"),
+          paypal: page("paypal"),
           mpesa: open_.mpesa,
           manual: open_.manual && s.ways.manual,
         },
