@@ -129,7 +129,7 @@ export default function PaymentPanel(p: Props) {
   return (
     <div className="space-y-3">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-sm font-medium">Payment Method</span>
+        <h4 className="text-sm font-medium">Payment Method</h4>
         {taken.length > 0 && (
           <span className="text-sm font-semibold" aria-live="polite">
             {money(left)} left to pay

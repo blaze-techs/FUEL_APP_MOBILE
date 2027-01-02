@@ -17684,3 +17684,30 @@ PRs: #98 (feature) merged, #99 (dependency remediation) merged, #102
   `index.html` turns the address into the hash route.
 - **The tutorial** is `lib/tutorial/chapters.ts`. After changing a step or its screen, record
   that lesson again: `node scripts/tour/record.cjs <id>` (see the top of that file).
+
+
+## Payments, Founder Console and roles (2027-01-02)
+
+- **How a sale is paid:** `lib/sale-payments.ts`. A till sale has `payments[]`
+  (parts); read it with `paymentsOf/paidIn/takings`, never `paymentMethod`
+  alone ("split" exists). `components/pos/PaymentPanel.tsx` takes cash with
+  change, M-PESA by request or by code, card, bank and account. A code pays once.
+- **M-PESA requests:** `integrations.ts` writes the ledger row before sending
+  (`reservePayment`), so one key asks the customer once. `uncertain: true`
+  means nobody knows whether the customer was asked: never show it as failed.
+  Callbacks settle through `_lib/station-gateway.ts` with the station's own keys.
+  Sandbox payments never make a sale.
+- **Customer pages** pay into the station's own gateway
+  (`_lib/customer-payment.ts`) and then ask the station to write it down.
+- **Plans of the stations:** rules in `lib/plans.ts` (shared, no imports),
+  money in `_lib/billing.ts`, rows in the table `platform_records`, which only
+  the server reads and writes. `/api/subscription`: status, quote, pay, check.
+- **Founder Console:** `pages/FounderAccess.tsx` + `pages/founder/*`, server
+  `founder.ts` (every action checks `users.role` and the second step). Add a page
+  only when it reads or changes something real. Settings for everybody come out
+  of `/api/platform` (`lib/platform.ts`: notices, pages that are off).
+- **Roles:** `public.users.role` makes a founder, nothing else does, and only
+  the server writes it. Members cannot change their own membership (trigger
+  `guard_station_member`). Test: `scripts/verify-own-role.sql`.
+- **Never write a password, key or sign-in into this repository. It is public.**
+  The QA scripts take theirs from `QA_PASS`.

@@ -178,7 +178,7 @@ const ENV: Array<[string, string, string[]]> = [
       "MPESA_SHORTCODE",
     ],
   ],
-  ["photo", "Photo reader (Gemini)", ["GEMINI_API_KEY"]],
+  ["photo", "Photo reader (Gemini), on Vercel", ["GEMINI_API_KEY"]],
   ["jobs", "Jobs that run by themselves", ["CRON_SECRET"]],
   ["etims", "KRA eTIMS", ["ETIMS_BASE_URL", "ETIMS_AUTH_TOKEN"]],
 ];
@@ -756,7 +756,9 @@ const ACTIONS: Record<string, (me: Me, b: Body) => Promise<unknown>> = {
         id,
         label,
         // Only whether they are there. A value never leaves the server.
-        missing: names.filter((n) => !process.env[n]),
+        missing: names.filter(
+          (n) => !process.env[n] && !process.env[`VITE_${n}`],
+        ),
       })),
       jobs: jobs.map((j) => ({
         name: j.id.slice(4),

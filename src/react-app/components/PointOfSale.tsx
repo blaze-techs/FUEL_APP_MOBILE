@@ -1479,6 +1479,11 @@ export default function PointOfSale() {
     }
   };
 
+  const given = currentTransaction?.payments?.find((p) => p.change)?.change;
+  const saleSaid = currentTransaction
+    ? `${currencySymbol} ${formatNumber(currentTransaction.total, 2)}${given ? `. Change: ${currencySymbol} ${formatNumber(given, 2)}` : ""}`
+    : "";
+
   const formatDate = (isoString: string) => {
     const date = new Date(isoString);
     return date.toLocaleDateString(stationLocale, {
@@ -2430,6 +2435,7 @@ export default function PointOfSale() {
                     <Printer size={14} /> Print
                   </button>
                   <button
+                    aria-label="Close the receipt"
                     onClick={() => setShowReceipt(false)}
                     className="p-2 hover:bg-gray-100 dark:hover:bg-white dark:bg-gray-800 rounded"
                   >
@@ -2463,7 +2469,7 @@ export default function PointOfSale() {
       <SuccessCelebration
         show={showCelebration}
         title="Sale Complete!"
-        message={`${currencySymbol} ${formatNumber(total)} • ${currentTransaction?.invoiceNumber || "Receipt ready"}`}
+        message={saleSaid}
         onDismiss={() => setShowCelebration(false)}
       />
     </div>

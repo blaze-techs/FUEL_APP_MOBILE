@@ -137,8 +137,8 @@ export const CHAPTERS: Chapter[] = [
       {
         tab: "pos",
         find: "Payment Method",
-        say: "Choose how it is paid: cash, M-PESA, card, or on account to pay later.",
-        act: [{ press: "M-Pesa" }],
+        say: "Choose how it is paid. For cash it works out the change. For M-PESA, ask the customer's phone or paste their code. One sale can be paid in parts.",
+        act: [{ press: "M-PESA" }],
       },
       {
         tab: "pos",

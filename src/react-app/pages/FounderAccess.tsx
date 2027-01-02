@@ -196,7 +196,7 @@ export default function FounderAccess() {
               onClick={() => open(to)}
               className={`flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 text-left text-sm ${
                 page === to
-                  ? "bg-blue-700 font-medium text-white"
+                  ? "bg-blue-100 font-semibold text-blue-900 dark:bg-blue-900/60 dark:text-blue-100"
                   : "text-gray-800 hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-700"
               }`}
             >
@@ -232,10 +232,14 @@ export default function FounderAccess() {
           type="button"
           aria-label="Menu"
           aria-expanded={menu}
-          className="p-2 lg:hidden"
+          className="flex h-11 w-11 shrink-0 items-center justify-center lg:hidden"
           onClick={() => setMenu(!menu)}
         >
-          {menu ? <X size={20} /> : <Menu size={20} />}
+          {menu ? (
+            <X size={22} className="shrink-0" />
+          ) : (
+            <Menu size={22} className="shrink-0" />
+          )}
         </button>
         <h1 className="min-w-0 flex-1 truncate text-base font-bold">
           Founder Console
@@ -245,7 +249,7 @@ export default function FounderAccess() {
         </span>
         <button
           type="button"
-          className="btn btn-outline"
+          className="btn btn-outline !w-auto shrink-0"
           onClick={() => go("/")}
         >
           <ArrowLeft size={16} />{" "}
@@ -253,7 +257,7 @@ export default function FounderAccess() {
         </button>
         <button
           type="button"
-          className="btn btn-outline"
+          className="btn btn-outline !w-auto shrink-0"
           aria-label="Sign out"
           onClick={() =>
             void getSupabaseClient().auth.signOut({ scope: "local" })

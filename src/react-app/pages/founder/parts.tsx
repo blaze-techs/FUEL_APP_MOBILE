@@ -27,7 +27,9 @@ export function Page({
           </h2>
           {about && <p className={TEXT}>{about}</p>}
         </div>
-        {tools && <div className="flex flex-wrap gap-2">{tools}</div>}
+        {tools && (
+          <div className="flex flex-wrap gap-2 [&_.btn]:!w-auto">{tools}</div>
+        )}
       </div>
       {children}
     </div>
