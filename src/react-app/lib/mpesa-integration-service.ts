@@ -46,6 +46,8 @@ export interface UnifiedTransaction {
   /** The provider's id for this request, to check its result later. */
   checkout_request_id?: string;
   provider?: "mpesa" | "payhero";
+  /** The invoice number of the till sale this payment belongs to. */
+  used_for?: string;
 }
 
 export interface MpesaIntegrationConfig {
@@ -175,6 +177,43 @@ export async function addTransaction(
   const updated = [record, ...existing];
   await saveTransactions(updated, stationId);
   return record;
+}
+
+/**
+ * Put a payment of the till in the shared list. When a statement already
+ * brought it, that row only learns which sale it paid for.
+ */
+export async function claimPayment(
+  txn: UnifiedTransaction,
+  stationId?: string,
+): Promise<void> {
+  const existing = await getTransactions(stationId);
+  const i = existing.findIndex(
+    (t) => !!txn.transaction_ref && t.transaction_ref === txn.transaction_ref,
+  );
+  await saveTransactions(
+    i < 0
+      ? [txn, ...existing]
+      : existing.map((t, n) =>
+          n === i ? { ...t, used_for: txn.used_for } : t,
+        ),
+    stationId,
+  );
+}
+
+/** The sale was deleted: its payments can be used for another one. */
+export async function releasePayments(
+  invoice: string,
+  stationId?: string,
+): Promise<void> {
+  const existing = await getTransactions(stationId);
+  if (!existing.some((t) => t.used_for === invoice)) return;
+  await saveTransactions(
+    existing.map((t) =>
+      t.used_for === invoice ? { ...t, used_for: undefined } : t,
+    ),
+    stationId,
+  );
 }
 
 export async function addBatchTransactions(

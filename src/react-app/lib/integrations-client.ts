@@ -104,6 +104,8 @@ export async function mpesaStkPush(
     transactionDesc?: string;
     stationId?: string;
     idempotencyKey?: string;
+    /** What asked for it: "till" lists a payment that got on no sale. */
+    source?: string;
   },
 ): Promise<IntegrationResponse> {
   return callIntegration("mpesa-stk-push", { creds, ...req });
@@ -162,6 +164,8 @@ export async function payheroStkPush(
     transactionDesc?: string;
     stationId?: string;
     idempotencyKey?: string;
+    /** What asked for it: "till" lists a payment that got on no sale. */
+    source?: string;
     saleId?: string;
     shiftId?: string;
   },

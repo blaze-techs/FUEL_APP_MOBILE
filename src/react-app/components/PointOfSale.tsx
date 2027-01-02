@@ -22,6 +22,7 @@ import { useFuel } from "@/react-app/context/FuelContext";
 import {
   deleteTransaction,
   getTransactions,
+  releasePayments,
   navigateToTab,
   type FuelPricePrefill,
 } from "@/react-app/lib/mpesa-integration-service";
@@ -49,7 +50,7 @@ import { TIER_COLORS } from "@/react-app/lib/loyaltyProgram";
 import cloudStorageService from "@/react-app/lib/cloud-storage-service";
 import { emit } from "@/react-app/lib/automation-engine";
 import {
-  addTransaction,
+  claimPayment,
   getMpesaConfig,
   getPayheroConfig,
   type UnifiedTransaction,
@@ -63,14 +64,29 @@ import {
   payheroQueryStatus,
   payheroConfigured,
 } from "@/react-app/lib/integrations-client";
-import SubTabBar from "@/react-app/components/SubTabBar";
+import PaymentPanel from "@/react-app/components/pos/PaymentPanel";
+import { useTillGateway } from "@/react-app/hooks/useTillGateway";
+import { useUnclaimedPayments } from "@/react-app/hooks/useUnclaimedPayments";
+import {
+  cents,
+  kraPaymentCode,
+  leftToPay,
+  METHOD_NAMES,
+  methodOf,
+  mpesaOnFuel,
+  paidBy,
+  paymentsOf,
+  takings,
+  usedBy,
+  type PayMethod,
+  type SalePayment,
+} from "@/react-app/lib/sale-payments";
 import SuccessCelebration from "@/react-app/components/ui/SuccessCelebration";
 import { useCloudKV } from "@/react-app/hooks/useCloudKV";
 import { useCreditBook } from "@/react-app/hooks/useCreditBook";
 import { posItemLitres } from "@/react-app/lib/record-fields";
 import { resolveContractPrice } from "@/react-app/lib/contract-pricing";
 import { printElement } from "@/react-app/lib/unified-print";
-import { lazy, Suspense } from "react";
 import { useSubTabDeepLink } from "@/react-app/hooks/useSubTabDeepLink";
 import {
   readScopedLocal,
@@ -87,12 +103,6 @@ import {
   toastInfo,
   toastWarning,
 } from "@/react-app/lib/toast";
-
-const EnhancedPOSView = lazy(() =>
-  import("@/react-app/features/pos-enhanced/EnhancedPOS").then((m) => ({
-    default: m.default,
-  })),
-);
 
 interface CartItem {
   id: string;
@@ -118,7 +128,9 @@ interface POSTransaction {
   vatE: number; // Exempt
   totalVat: number;
   total: number;
+  /** One method, or "split"; `payments` has the parts. */
   paymentMethod: string;
+  payments?: SalePayment[];
   customerPhone?: string;
   customerName?: string;
   customerPin?: string;
@@ -140,7 +152,10 @@ interface PendingPosPayment {
   reference: string;
   items: CartItem[];
   phone: string;
+  /** What was asked, which can be a part of the sale. */
   total: number;
+  /** What was already paid of this sale in another way. */
+  taken?: SalePayment[];
 }
 
 /** The highest invoice number ever used, kept when its sale is deleted. */
@@ -176,11 +191,10 @@ export default function PointOfSale() {
   const { state, dispatch } = useFuel();
   const { user } = useAuth();
   const { currentStation } = useStations();
-  const [posView, setPosView] = useState<"standard" | "enhanced">("standard");
   // Deep-link: QuickSearch/AIChatbot can jump straight into a sub-tab.
-  useSubTabDeepLink("pos", (v: string) =>
-    v === "tax" ? setShowSettings(true) : setPosView(v as typeof posView),
-  );
+  useSubTabDeepLink("pos", (v: string) => {
+    if (v === "tax") setShowSettings(true);
+  });
   const stationId = currentStation?.id;
   // Resolve currency symbol from companyData first, then the station record,
   // then the detected currency. This ensures a US station shows "$" even if
@@ -230,9 +244,11 @@ export default function PointOfSale() {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as {
         items?: CartItem[];
-        paymentMethod?: "cash" | "mpesa" | "card" | "bank" | "credit";
+        paymentMethod?: PayMethod;
         customerName?: string;
         customerPhone?: string;
+        /** What was already paid of this cart. */
+        taken?: SalePayment[];
       };
       return parsed && typeof parsed === "object" ? parsed : null;
     } catch {
@@ -241,9 +257,17 @@ export default function PointOfSale() {
   };
   const draft = readDraft();
   const [cart, setCart] = useState<CartItem[]>(() => draft?.items ?? []);
-  const [paymentMethod, setPaymentMethod] = useState<
-    "cash" | "mpesa" | "card" | "bank" | "credit"
-  >(draft?.paymentMethod ?? "cash");
+  const [paymentMethod, setPaymentMethod] = useState<PayMethod>(
+    draft?.paymentMethod ?? "cash",
+  );
+  const [taken, setTakenState] = useState<SalePayment[]>(() =>
+    draft?.items?.length ? (draft.taken ?? []) : [],
+  );
+  const takenRef = useRef(taken);
+  const setTaken = (next: SalePayment[]) => {
+    takenRef.current = next;
+    setTakenState(next);
+  };
   const [customerPhone, setCustomerPhone] = useState(
     draft?.customerPhone ?? "",
   );
@@ -257,12 +281,13 @@ export default function PointOfSale() {
           paymentMethod,
           customerName,
           customerPhone,
+          taken,
         }),
       );
     } catch {
       /* ignore quota / privacy-mode errors */
     }
-  }, [cart, paymentMethod, customerName, customerPhone]);
+  }, [cart, paymentMethod, customerName, customerPhone, taken]);
   // Customer Price Lists (Credit tab → Price Lists) — a contract-priced
   // customer gets their agreed price instead of the station's standard
   // price. Subscribing here keeps POS in sync without prop drilling.
@@ -326,9 +351,11 @@ export default function PointOfSale() {
   const mountedRef = useRef(true);
   const sendingRef = useRef(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const resumeSaleRef = useRef<{ receipt?: string } | null>(null);
-  const processPaymentRef = useRef<
-    (items?: CartItem[], receipt?: string) => Promise<void>
+  const resumeSaleRef = useRef<SalePayment | null>(null);
+  const requestKeyRef = useRef<{ for: string; key: string } | null>(null);
+  const savingRef = useRef(false);
+  const takePaymentRef = useRef<
+    (p: SalePayment, items?: CartItem[]) => Promise<void>
   >(async () => {});
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -461,12 +488,11 @@ export default function PointOfSale() {
     if (deletingId) return;
     const { toastError, toastSuccess } = await import("@/react-app/lib/toast");
     // Confirmed by M-PESA: the customer's money did arrive.
-    const payment =
-      txn.paymentMethod === "mpesa"
-        ? (await getTransactions(stationId).catch(() => [])).find(
-            (t) => t.id === txn.id,
-          )
-        : undefined;
+    const payment = paymentsOf(txn).some((p) => p.method === "mpesa")
+      ? (await getTransactions(stationId).catch(() => [])).find(
+          (t) => t.id === txn.id,
+        )
+      : undefined;
     const keepPayment =
       !!payment && payment.transaction_ref !== txn.receiptNumber;
     const notes = [
@@ -508,10 +534,12 @@ export default function PointOfSale() {
         payload: historyWithoutSale(historyRef.current, txn),
       });
       reverseSalePoints(txn.id);
-      const onAccount = credit.entries.find((t) => t.sourceId === txn.id);
-      if (onAccount) credit.remove(onAccount);
+      for (const t of credit.entries.filter((t) => t.sourceId === txn.id))
+        credit.remove(t);
       await removeShopSale(txn, stationId);
       if (payment && !keepPayment) await deleteTransaction(txn.id, stationId);
+      // The code may pay for the sale that replaces this one.
+      await releasePayments(txn.invoiceNumber, stationId).catch(() => {});
       if (currentTransaction?.id === txn.id) {
         setShowReceipt(false);
         setCurrentTransaction(null);
@@ -765,11 +793,19 @@ export default function PointOfSale() {
 
   /** The cart must stay exactly what the customer was asked to pay for. */
   const cartLocked = () => {
-    if (!awaitingPayment) return false;
-    toastWarning(
-      "This cart is waiting for an M-PESA payment. Finish or cancel the request first.",
-    );
-    return true;
+    if (awaitingPayment) {
+      toastWarning(
+        "This cart is waiting for an M-PESA payment. Finish or cancel the request first.",
+      );
+      return true;
+    }
+    if (taken.length) {
+      toastWarning(
+        "Part of this sale is already paid. Take the payment back before changing the cart.",
+      );
+      return true;
+    }
+    return false;
   };
 
   const finishWaiting = (status: "idle" | "failed") => {
@@ -808,11 +844,25 @@ export default function PointOfSale() {
         const outcome = paymentOutcome(q);
         if (outcome === "paid") {
           finishWaiting("idle");
+          if (q.live === false) {
+            toastWarning(
+              "The test payment worked, but no money moved, so no sale was recorded. Switch M-PESA to live in Payment Setup.",
+            );
+            return;
+          }
           // The latest render's version: this wait can last minutes, and an
           // older one would save sales figures from before it began.
-          await processPaymentRef.current(
+          await takePaymentRef.current(
+            {
+              method: "mpesa",
+              amount: pending.total,
+              charged: Math.round(pending.total),
+              reference: q.receipt ? String(q.receipt) : undefined,
+              request: pending.reference,
+              phone: pending.phone,
+              checked: true,
+            },
             pending.items,
-            q.receipt ? String(q.receipt) : undefined,
           );
           return;
         }
@@ -846,7 +896,7 @@ export default function PointOfSale() {
       finishWaiting("idle");
   };
 
-  const initiateSTKPush = async () => {
+  const initiateSTKPush = async (amount: number) => {
     if (sendingRef.current || awaitingPayment || cart.length === 0) return;
     if (!customerPhone) {
       toastWarning("Please enter customer phone number for M-Pesa payment");
@@ -859,18 +909,27 @@ export default function PointOfSale() {
     try {
       const cfg = await getMpesaConfig(stationId);
       const phCfg = await getPayheroConfig(stationId);
-      const useDaraja = !!cfg?.enabled && darajaConfigured(cfg);
+      const useDaraja =
+        !!cfg?.enabled &&
+        darajaConfigured(cfg) &&
+        cfg.environment === "production";
       const usePayhero = !!phCfg?.enabled && payheroConfigured(phCfg);
       if (!useDaraja && !usePayhero)
         throw new Error(
-          "No M-PESA gateway configured. Set up M-PESA Daraja or PayHero Kenya in Integration Hub → Payment Setup.",
+          "No live M-PESA gateway. Set up M-PESA Daraja or PayHero Kenya in Integration Hub → Payment Setup.",
         );
 
+      // The same request keeps its key until there is an answer, so pressing
+      // again after a lost connection cannot ask the customer twice.
+      const what = `${customerPhone}|${amount}|${cart.map((i) => i.id).join()}|${takenRef.current.length}`;
+      if (requestKeyRef.current?.for !== what)
+        requestKeyRef.current = { for: what, key: crypto.randomUUID() };
       const request = {
         phoneNumber: customerPhone,
-        amount: total,
+        amount,
         stationId,
-        idempotencyKey: crypto.randomUUID(),
+        source: "till",
+        idempotencyKey: requestKeyRef.current.key,
       };
       const res = useDaraja
         ? await mpesaStkPush(cfg, {
@@ -888,15 +947,19 @@ export default function PointOfSale() {
           res.checkout_request_id ||
           "",
       );
-      if (!res.success || !reference)
+      if (!res.success || !reference) {
+        if (!res.uncertain) requestKeyRef.current = null;
         throw new Error(res.error || "The payment request was not accepted");
+      }
+      requestKeyRef.current = null;
 
       const pending: PendingPosPayment = {
         provider: useDaraja ? "mpesa" : "payhero",
         reference,
         items: [...cart],
         phone: customerPhone,
-        total,
+        total: amount,
+        taken: takenRef.current,
       };
       writePending(stationId, pending);
       toastInfo(
@@ -911,24 +974,66 @@ export default function PointOfSale() {
     }
   };
 
-  const processPayment = async (
-    paidItems?: CartItem[],
-    mpesaReceipt?: string,
-  ) => {
+  /** Codes and requests that are already on a sale. */
+  const claimed = useMemo(() => {
+    const out = new Set<string>();
+    for (const t of transactions)
+      for (const p of t.payments || []) {
+        if (p.request) out.add(p.request);
+        if (p.reference) out.add(p.reference);
+      }
+    for (const p of taken) {
+      if (p.request) out.add(p.request);
+      if (p.reference) out.add(p.reference);
+    }
+    return out;
+  }, [transactions, taken]);
+  const { unclaimed, reload: reloadUnclaimed } = useUnclaimedPayments(
+    stationId,
+    claimed,
+  );
+  const { ways, gateway } = useTillGateway(stationId, state.companyData);
+  const { data: mpesaRecords } = useCloudKV<UnifiedTransaction[]>(
+    "mpesa_transactions",
+    stationId,
+    [],
+  );
+  const checkCode = (code: string) => {
+    const onSale = usedBy(code, transactions);
+    const row = (Array.isArray(mpesaRecords) ? mpesaRecords : []).find(
+      (t) =>
+        t.status === "completed" &&
+        [t.transaction_ref, t.receipt].some(
+          (x) => String(x || "").toUpperCase() === code,
+        ),
+    );
+    return {
+      usedOn:
+        onSale?.invoiceNumber ||
+        row?.used_for ||
+        (taken.some((p) => p.reference === code) ? "this sale" : undefined),
+      found: row
+        ? { amount: Number(row.amount) || 0, from: row.sender_info || "" }
+        : undefined,
+    };
+  };
+
+  /** One payment for the cart; the sale is saved when nothing is left. */
+  const takePayment = async (payment: SalePayment, paidItems?: CartItem[]) => {
     // The cart shown is the paid one (it is locked while waiting), except
     // straight after a reload, when it may not have been restored yet.
     if (cart.length === 0 && paidItems?.length) {
+      resumeSaleRef.current = payment;
       setCart(paidItems);
-      resumeSaleRef.current = { receipt: mpesaReceipt };
       return;
     }
-    if (cart.length === 0) return;
-    if (paymentMethod === "credit") {
+    if (cart.length === 0 || savingRef.current) return;
+    if (payment.method === "credit") {
       if (!creditAccount || creditAccount.status !== "active") {
         toastWarning("Choose the customer whose account this goes on.");
         return;
       }
-      const after = creditAccount.balanceUsed + total;
+      const after = creditAccount.balanceUsed + payment.amount;
       if (
         creditAccount.creditLimit > 0 &&
         after > creditAccount.creditLimit &&
@@ -938,7 +1043,43 @@ export default function PointOfSale() {
       )
         return;
     }
+    const all = [...takenRef.current, payment];
+    setTaken(all);
+    if (leftToPay(total, all) > 0) {
+      setPaymentMethod("cash");
+      toastSuccess(
+        `${METHOD_NAMES[payment.method]} ${currencySymbol} ${formatNumber(payment.amount, 2)} taken. ${currencySymbol} ${formatNumber(leftToPay(total, all), 2)} left.`,
+      );
+      return;
+    }
+    savingRef.current = true;
+    try {
+      await saveSale(all);
+      setTaken([]);
+      void reloadUnclaimed();
+    } catch (e) {
+      // The parts stay on screen, so nothing paid is forgotten.
+      toastError(`The sale was not saved: ${(e as Error).message}`);
+    } finally {
+      savingRef.current = false;
+    }
+  };
+  takePaymentRef.current = takePayment;
 
+  const undoPayment = (index: number) => {
+    const p = takenRef.current[index];
+    if (
+      p?.method === "mpesa" &&
+      !window.confirm(
+        "The customer has really paid this by M-PESA. Take it off this sale? You give the money back yourself.",
+      )
+    )
+      return;
+    setTaken(takenRef.current.filter((_, i) => i !== index));
+  };
+
+  const saveSale = async (payments: SalePayment[]) => {
+    const onAccount = payments.filter((p) => p.method === "credit");
     const invoiceNumber = generateInvoiceNumber();
     const receiptNumber = generateReceiptNumber();
     const timestamp = new Date().toISOString();
@@ -960,8 +1101,11 @@ export default function PointOfSale() {
       vatE: exemptE,
       totalVat,
       total,
-      paymentMethod,
-      customerPhone: paymentMethod === "mpesa" ? customerPhone : undefined,
+      paymentMethod: methodOf(payments),
+      payments,
+      customerPhone:
+        payments.find((p) => p.method === "mpesa" && p.phone)?.phone ||
+        undefined,
       customerName: customerName || undefined,
       customerPin: customerPin || undefined,
       timestamp,
@@ -1004,14 +1148,7 @@ export default function PointOfSale() {
               prc: i.unitPrice,
               taxTyCd: "A",
             })),
-            paymentType:
-              paymentMethod === "cash"
-                ? "01"
-                : paymentMethod === "mpesa"
-                  ? "06"
-                  : paymentMethod === "card"
-                    ? "05"
-                    : "02",
+            paymentType: kraPaymentCode(payments),
           },
         );
         if (etimsResult.success && etimsResult.receipt_signature) {
@@ -1053,7 +1190,17 @@ export default function PointOfSale() {
     // the cross-device data-loss bug where a new device with empty localStorage
     // would overwrite the cloud with just the single new transaction,
     // destroying every prior sale from other devices.
-    const merged = [transaction, ...transactionsRef.current];
+    // Another till may have sold something since this one last looked.
+    const newest = await Promise.race([
+      savedSales(),
+      new Promise<POSTransaction[]>((done) =>
+        setTimeout(() => done(transactionsRef.current), 4000),
+      ),
+    ]);
+    const merged = [
+      transaction,
+      ...newest.filter((t) => t.id !== transaction.id),
+    ];
     const trimmed = merged.slice(0, 200); // keep the most recent 200
     localModifiedRef.current = true;
     setTransactions(trimmed);
@@ -1083,7 +1230,11 @@ export default function PointOfSale() {
     });
 
     // Sync fuel sales to salesHistory for reporting
-    syncFuelSalesToHistory(cart, timestamp, paymentMethod);
+    syncFuelSalesToHistory(
+      cart,
+      timestamp,
+      mpesaOnFuel({ total, paymentMethod: "", payments, items: cart }),
+    );
 
     // ─── Award Loyalty Points ───
     const transactionForLoyalty: POSTransaction = {
@@ -1094,13 +1245,17 @@ export default function PointOfSale() {
 
     // Cash, M-PESA, card and bank settle the sale on the spot. A sale on
     // account goes to the customer's account in Credit Management.
-    if (paymentMethod === "credit" && creditAccount)
-      credit.record(creditAccount.id, {
+    for (const p of onAccount)
+      credit.record(p.account!, {
         type: "purchase",
-        amount: total,
+        amount: p.amount,
         description: `${cart.map((i) => i.name).join(", ")} (${invoiceNumber})`,
         recordedBy: cashier,
-        litres: cart.reduce((n, i) => n + posItemLitres(i), 0) || undefined,
+        // Litres only when the whole sale is on the account.
+        litres:
+          payments.length === 1
+            ? cart.reduce((n, i) => n + posItemLitres(i), 0) || undefined
+            : undefined,
         sourceId: transaction.id,
       });
 
@@ -1109,31 +1264,35 @@ export default function PointOfSale() {
     // it into the shared `mpesa_transactions` cloud store. It then appears in
     // the Live Transaction feed + M-PESA Analyzer (cross-device) just like an
     // STK Push / statement inflow, keeping all payment records in one place.
-    if (paymentMethod === "mpesa") {
+    for (const [n, p] of payments
+      .filter((x) => x.method === "mpesa")
+      .entries()) {
       const unified: UnifiedTransaction = {
-        id: transaction.id,
+        id: n ? `${transaction.id}-${n}` : transaction.id,
         // Safaricom's code, so importing the statement later does not add the
         // same payment again.
-        transaction_ref: mpesaReceipt || receiptNumber,
-        origin: "stk_push",
+        transaction_ref: p.reference || receiptNumber,
+        origin: p.request ? "stk_push" : "manual",
         transaction_type: "POS M-Pesa Sale",
-        amount: total,
+        amount: p.charged ?? p.amount,
         currency:
           state.companyData?.currency || getCurrencyByCountry(countryCode),
-        sender_info: customerPhone || "",
+        sender_info: p.phone || customerName || "",
         description: `POS sale ${invoiceNumber} (${cart
           .map((i) => i.name)
           .join(", ")})`,
         status: "completed",
         payment_method: "M-PESA",
         transaction_time: timestamp,
-        receipt: mpesaReceipt || receiptNumber,
+        receipt: p.reference || receiptNumber,
+        used_for: invoiceNumber,
         is_online: true,
         date: localDateISO(new Date(timestamp)),
         time: new Date(timestamp).toLocaleTimeString(),
         account_reference: currentStation?.code || undefined,
       };
-      addTransaction(unified, currentStation?.id).catch(() => {});
+      // One after the other: each writes the whole list.
+      await claimPayment(unified, currentStation?.id).catch(() => {});
     }
 
     setCurrentTransaction(transaction);
@@ -1147,14 +1306,13 @@ export default function PointOfSale() {
     setStkPushStatus("idle");
     setFiscalCounter(fiscalCounter + 1);
   };
-  processPaymentRef.current = processPayment;
 
   // Finish a paid sale whose cart had to be restored first.
   useEffect(() => {
     const resume = resumeSaleRef.current;
     if (!resume || cart.length === 0) return;
     resumeSaleRef.current = null;
-    void processPaymentRef.current(undefined, resume.receipt);
+    void takePaymentRef.current(resume);
   }, [cart]);
 
   // Pick up a payment that was still being waited for.
@@ -1163,6 +1321,7 @@ export default function PointOfSale() {
     const pending = readPending(stationId);
     if (pending) {
       setCart(pending.items);
+      if (pending.taken?.length) setTaken(pending.taken);
       setPaymentMethod("mpesa");
       setCustomerPhone(pending.phone);
       waitForPayment(pending);
@@ -1180,7 +1339,7 @@ export default function PointOfSale() {
   const syncFuelSalesToHistory = (
     items: CartItem[],
     timestamp: string,
-    payment: string,
+    mpesaAmount: number,
   ) => {
     const { date, shift } = shiftForTime(new Date(timestamp));
     const key = `${date}_${shift}`;
@@ -1226,7 +1385,7 @@ export default function PointOfSale() {
     const pumpsFor = <T extends object>(pumps: T[]): T[] =>
       sameShift ? pumps : carryPumpsForward(pumps);
     // Get existing sales data or create new
-    const existingSales = state.salesHistory[key] || {
+    const existingSales = historyRef.current[key] || {
       date,
       shift,
       pmsPumps: pumpsFor(state.pmsPumps),
@@ -1283,17 +1442,15 @@ export default function PointOfSale() {
         (posSales.byTypeAmount[ft] || 0) + byTypeAmount[ft];
     }
 
-    // Update till payment for M-Pesa transactions
-    // (every fuel: petrol + diesel alone dropped kerosene, LPG and the rest).
-    const fuelAmount = Object.values(byTypeAmount).reduce((s, a) => s + a, 0);
-    const tillPayment =
-      (Number(existingSales.tillPayment) || 0) +
-      (payment === "mpesa" ? fuelAmount : 0);
+    // What M-PESA paid of the fuel, every kind of it.
+    const tillPayment = cents(
+      (Number(existingSales.tillPayment) || 0) + mpesaAmount,
+    );
 
     dispatch({
       type: "SET_SALES_HISTORY",
       payload: {
-        ...state.salesHistory,
+        ...historyRef.current,
         [key]: { ...existingSales, posSales, tillPayment },
       },
     });
@@ -1343,1107 +1500,964 @@ export default function PointOfSale() {
 
   return (
     <div className="p-4 md:p-6 space-y-3">
-      <SubTabBar
-        tabs={[
-          { id: "standard", label: "Standard POS" },
-          { id: "enhanced", label: "Enhanced POS" },
-        ]}
-        active={posView}
-        onChange={(id) => setPosView(id as "standard" | "enhanced")}
-      />
-      {posView === "enhanced" ? (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center h-64">
-              <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
-              <span className="ml-2 text-gray-500">
-                Loading Enhanced POS...
-              </span>
-            </div>
-          }
-        >
-          <EnhancedPOSView />
-        </Suspense>
-      ) : (
-        <>
-          {/* Header */}
-          <div className="flex items-center justify-between">
-            <h2 className="text-2xl font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
-              <ShoppingCart size={24} />
-              Point of Sale
-            </h2>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowSettings(true)}
-                className="btn btn-outline btn-sm flex items-center gap-1"
-              >
-                <Settings size={16} />
-                {kenyaStation ? "KRA Settings" : "Tax Settings"}
-              </button>
-              <div className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
-                Fiscal #{fiscalCounter} | Today:{" "}
-                {
-                  transactions.filter(
-                    (t) => recordDay(t.timestamp) === localDateISO(),
-                  ).length
-                }
-              </div>
+      <>
+        {/* Header */}
+        <div className="flex items-center justify-between">
+          <h2 className="text-2xl font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
+            <ShoppingCart size={24} />
+            Point of Sale
+          </h2>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setShowSettings(true)}
+              className="btn btn-outline btn-sm flex items-center gap-1"
+            >
+              <Settings size={16} />
+              {kenyaStation ? "KRA Settings" : "Tax Settings"}
+            </button>
+            <div className="text-sm text-gray-500 dark:text-gray-500 dark:text-gray-400">
+              Fiscal #{fiscalCounter} | Today:{" "}
+              {
+                transactions.filter(
+                  (t) => recordDay(t.timestamp) === localDateISO(),
+                ).length
+              }
             </div>
           </div>
+        </div>
 
-          {/* Today's Sales Summary — quick stats bar */}
-          {(() => {
-            const today = new Date().toDateString();
-            const todayTxns = transactions.filter(
-              (t) =>
-                t.timestamp && new Date(t.timestamp).toDateString() === today,
-            );
-            const todayTotal = todayTxns.reduce(
-              (sum, t) => sum + (Number(t.total) || 0),
-              0,
-            );
-            const avgSale =
-              todayTxns.length > 0 ? todayTotal / todayTxns.length : 0;
-            if (todayTxns.length === 0) return null;
-            return (
-              <div className="grid grid-cols-3 gap-2 mb-3">
-                <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-2 border border-green-200 dark:border-green-800">
-                  <div className="text-[10px] uppercase text-green-600 dark:text-green-400 font-semibold">
-                    Today's Revenue
-                  </div>
-                  <div className="text-lg font-bold text-green-700 dark:text-green-300">
-                    {currencySymbol}
-                    {formatNumber(todayTotal)}
-                  </div>
+        {/* Today's Sales Summary — quick stats bar */}
+        {(() => {
+          const today = new Date().toDateString();
+          const todayTxns = transactions.filter(
+            (t) =>
+              t.timestamp && new Date(t.timestamp).toDateString() === today,
+          );
+          const todayTotal = todayTxns.reduce(
+            (sum, t) => sum + (Number(t.total) || 0),
+            0,
+          );
+          const avgSale =
+            todayTxns.length > 0 ? todayTotal / todayTxns.length : 0;
+          if (todayTxns.length === 0) return null;
+          return (
+            <div className="grid grid-cols-3 gap-2 mb-3">
+              <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-2 border border-green-200 dark:border-green-800">
+                <div className="text-[10px] uppercase text-green-600 dark:text-green-400 font-semibold">
+                  Today's Revenue
                 </div>
-                <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg p-2 border border-blue-200 dark:border-blue-800">
-                  <div className="text-[10px] uppercase text-blue-600 dark:text-blue-400 font-semibold">
-                    Transactions
-                  </div>
-                  <div className="text-lg font-bold text-blue-700 dark:text-blue-300">
-                    {todayTxns.length}
-                  </div>
-                </div>
-                <div className="bg-purple-50 dark:bg-purple-900/20 rounded-lg p-2 border border-purple-200 dark:border-purple-800">
-                  <div className="text-[10px] uppercase text-purple-600 dark:text-purple-400 font-semibold">
-                    Avg Sale
-                  </div>
-                  <div className="text-lg font-bold text-purple-700 dark:text-purple-300">
-                    {currencySymbol}
-                    {formatNumber(avgSale)}
-                  </div>
+                <div className="text-lg font-bold text-green-700 dark:text-green-300">
+                  {currencySymbol}
+                  {formatNumber(todayTotal)}
                 </div>
               </div>
-            );
-          })()}
+              <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg p-2 border border-blue-200 dark:border-blue-800">
+                <div className="text-[10px] uppercase text-blue-600 dark:text-blue-400 font-semibold">
+                  Transactions
+                </div>
+                <div className="text-lg font-bold text-blue-700 dark:text-blue-300">
+                  {todayTxns.length}
+                </div>
+              </div>
+              <div className="bg-purple-50 dark:bg-purple-900/20 rounded-lg p-2 border border-purple-200 dark:border-purple-800">
+                <div className="text-[10px] uppercase text-purple-600 dark:text-purple-400 font-semibold">
+                  Avg Sale
+                </div>
+                <div className="text-lg font-bold text-purple-700 dark:text-purple-300">
+                  {currencySymbol}
+                  {formatNumber(avgSale)}
+                </div>
+              </div>
+              <dl className="col-span-3 flex flex-wrap gap-x-5 gap-y-1 rounded-lg border border-gray-200 dark:border-gray-700 p-2 text-sm">
+                {Object.entries(takings(todayTxns))
+                  .filter(([, n]) => n > 0)
+                  .map(([m, n]) => (
+                    <div key={m} className="flex gap-1.5">
+                      <dt className="text-gray-600 dark:text-gray-300">
+                        {METHOD_NAMES[m as PayMethod]}
+                      </dt>
+                      <dd className="font-semibold">
+                        {currencySymbol} {formatNumber(n, 2)}
+                      </dd>
+                    </div>
+                  ))}
+              </dl>
+            </div>
+          );
+        })()}
 
-          {/* KRA / Tax Compliance Banner */}
-          {kenyaStation ? (
-            !etrConfig.kraPin ? (
-              <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-300 dark:border-yellow-700 rounded-lg p-3">
-                <p className="text-sm text-yellow-800 dark:text-yellow-200 flex items-center gap-2">
-                  <QrCode size={16} />
-                  <span>
-                    <strong>KRA eTIMS Setup Required:</strong> Configure your
-                    KRA PIN and ETR details in Settings for tax-compliant
-                    receipts.
-                  </span>
-                </p>
-              </div>
-            ) : !state.companyData.etimsBhfId ||
-              !state.companyData.etimsCmcKey ? (
-              <p className="text-sm text-gray-600 dark:text-gray-300">
-                Receipts print as sales receipts with PIN {etrConfig.kraPin}.
-                Connect eTIMS in Tax Settings to issue KRA tax invoices.
-              </p>
-            ) : (
-              <div className="bg-green-50 dark:bg-green-900/20 border border-green-300 dark:border-green-700 rounded-lg p-2">
-                <p className="text-sm text-green-800 dark:text-green-200 flex items-center gap-2">
-                  <Check size={16} />
-                  <span>
-                    <strong>KRA eTIMS Ready:</strong> PIN: {etrConfig.kraPin}
-                    {etrConfig.etrSerialNo &&
-                      ` | ETR: ${etrConfig.etrSerialNo}`}
-                  </span>
-                </p>
-              </div>
-            )
-          ) : (
-            <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded-lg p-3">
-              <p className="text-sm text-blue-800 dark:text-blue-200 flex items-center gap-2">
-                <Settings size={16} />
+        {/* KRA / Tax Compliance Banner */}
+        {kenyaStation ? (
+          !etrConfig.kraPin ? (
+            <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-300 dark:border-yellow-700 rounded-lg p-3">
+              <p className="text-sm text-yellow-800 dark:text-yellow-200 flex items-center gap-2">
+                <QrCode size={16} />
                 <span>
-                  <strong>Tax Settings:</strong> Configure your VAT/tax
-                  registration in Settings for compliant receipts.
+                  <strong>KRA eTIMS Setup Required:</strong> Configure your KRA
+                  PIN and ETR details in Settings for tax-compliant receipts.
                 </span>
               </p>
             </div>
-          )}
+          ) : !state.companyData.etimsBhfId ||
+            !state.companyData.etimsCmcKey ? (
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              Receipts print as sales receipts with PIN {etrConfig.kraPin}.
+              Connect eTIMS in Tax Settings to issue KRA tax invoices.
+            </p>
+          ) : (
+            <div className="bg-green-50 dark:bg-green-900/20 border border-green-300 dark:border-green-700 rounded-lg p-2">
+              <p className="text-sm text-green-800 dark:text-green-200 flex items-center gap-2">
+                <Check size={16} />
+                <span>
+                  <strong>KRA eTIMS Ready:</strong> PIN: {etrConfig.kraPin}
+                  {etrConfig.etrSerialNo && ` | ETR: ${etrConfig.etrSerialNo}`}
+                </span>
+              </p>
+            </div>
+          )
+        ) : (
+          <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded-lg p-3">
+            <p className="text-sm text-blue-800 dark:text-blue-200 flex items-center gap-2">
+              <Settings size={16} />
+              <span>
+                <strong>Tax Settings:</strong> Configure your VAT/tax
+                registration in Settings for compliant receipts.
+              </span>
+            </p>
+          </div>
+        )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {/* Quick Sale Panel */}
-            <div className="lg:col-span-2 space-y-2">
-              {/* Fuel Quick Sale */}
-              <div className="card">
-                <h3 className="text-lg font-semibold mb-4">Quick Fuel Sale</h3>
-                <div className="flex flex-wrap gap-4 items-end">
-                  <div className="flex flex-wrap gap-2">
-                    {/* Render one button per ACTIVE fuel type configured for this
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Quick Sale Panel */}
+          <div className="lg:col-span-2 space-y-2">
+            {/* Fuel Quick Sale */}
+            <div className="card">
+              <h3 className="text-lg font-semibold mb-4">Quick Fuel Sale</h3>
+              <div className="flex flex-wrap gap-4 items-end">
+                <div className="flex flex-wrap gap-2">
+                  {/* Render one button per ACTIVE fuel type configured for this
                     station (from fuel_types_config, via useStationFuelTypes).
                     Falls back to the canonical Petrol + Diesel buttons when
                     the station has no configured fuel types yet (first run /
                     before cloud hydration) so POS is never empty. */}
-                    {(() => {
-                      const active = fuelTypeApi.activeFuelTypes;
-                      if (active.length > 0) {
-                        return active.map((ft) => {
-                          const selected =
-                            fuelTypeApi.labelOf(ft.name) === quickSaleFuel;
-                          return (
-                            <button
-                              key={ft.id || ft.name}
-                              onClick={() =>
-                                setQuickSaleFuel(fuelTypeApi.labelOf(ft.name))
-                              }
-                              className={`px-4 py-2 rounded-lg font-medium transition-all ${
-                                selected
-                                  ? "bg-green-500 text-gray-900 dark:text-white"
-                                  : "bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
-                              }`}
-                            >
-                              {fuelTypeApi.labelOf(ft.name)}{" "}
-                              {(() => {
-                                const p = fuelTypeApi.getPriceFor(ft.name);
-                                return p && p > 0
-                                  ? `(${currencySymbol} ${p.toFixed(2)}/L)`
-                                  : "(set price)";
-                              })()}
-                            </button>
-                          );
-                        });
-                      }
-                      // Fallback: no configured fuel types — show canonical
-                      // Petrol + Diesel so the cashier can still make a sale.
-                      return (
-                        <>
+                  {(() => {
+                    const active = fuelTypeApi.activeFuelTypes;
+                    if (active.length > 0) {
+                      return active.map((ft) => {
+                        const selected =
+                          fuelTypeApi.labelOf(ft.name) === quickSaleFuel;
+                        return (
                           <button
+                            key={ft.id || ft.name}
                             onClick={() =>
-                              setQuickSaleFuel(
-                                CANONICAL_FUEL_TYPES.petrol.label,
-                              )
+                              setQuickSaleFuel(fuelTypeApi.labelOf(ft.name))
                             }
                             className={`px-4 py-2 rounded-lg font-medium transition-all ${
-                              quickSaleFuel ===
-                              CANONICAL_FUEL_TYPES.petrol.label
+                              selected
                                 ? "bg-green-500 text-gray-900 dark:text-white"
                                 : "bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
                             }`}
                           >
-                            {CANONICAL_FUEL_TYPES.petrol.label}{" "}
+                            {fuelTypeApi.labelOf(ft.name)}{" "}
                             {(() => {
-                              const p =
-                                fuelTypeApi.getPriceFor(
-                                  CANONICAL_FUEL_TYPES.petrol.label,
-                                ) ?? state.petrolPrice;
+                              const p = fuelTypeApi.getPriceFor(ft.name);
                               return p && p > 0
                                 ? `(${currencySymbol} ${p.toFixed(2)}/L)`
                                 : "(set price)";
                             })()}
                           </button>
-                          <button
-                            onClick={() =>
-                              setQuickSaleFuel(
-                                CANONICAL_FUEL_TYPES.diesel.label,
-                              )
-                            }
-                            className={`px-4 py-2 rounded-lg font-medium transition-all ${
-                              quickSaleFuel ===
-                              CANONICAL_FUEL_TYPES.diesel.label
-                                ? "bg-yellow-500 text-gray-900 dark:text-white"
-                                : "bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
-                            }`}
-                          >
-                            {CANONICAL_FUEL_TYPES.diesel.label}{" "}
-                            {(() => {
-                              const p =
-                                fuelTypeApi.getPriceFor(
-                                  CANONICAL_FUEL_TYPES.diesel.label,
-                                ) ?? state.dieselPrice;
-                              return p && p > 0
-                                ? `(${currencySymbol} ${p.toFixed(2)}/L)`
-                                : "(set price)";
-                            })()}
-                          </button>
-                        </>
-                      );
-                    })()}
-                    <button
-                      onClick={() =>
-                        navigateToTab("fueltypes", {
-                          view: "fueltypes",
-                        } as FuelPricePrefill)
-                      }
-                      className="px-3 py-2 rounded-lg font-medium bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 text-sm"
-                      title="Edit fuel types & prices in Fuel Type Manager"
-                    >
-                      Edit Fuels
-                    </button>
-                  </div>
-                  <div className="flex gap-2 items-center">
-                    <input
-                      type="number"
-                      value={quickSaleLitres}
-                      onChange={(e) => setQuickSaleLitres(e.target.value)}
-                      placeholder="Litres"
-                      className="w-32 px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                      step="0.1"
-                    />
-                    {(() => {
-                      const unit =
-                        fuelTypeApi.getPriceFor(quickSaleFuel) ??
-                        (fuelTypeApi.canonicalOf(quickSaleFuel) === "diesel"
-                          ? state.dieselPrice
-                          : state.petrolPrice) ??
-                        0;
-                      if (!unit || unit <= 0) {
-                        return (
-                          <span className="text-amber-600 dark:text-amber-400 text-sm">
-                            Set a price first
-                          </span>
                         );
-                      }
-                      return (
-                        <span className="text-gray-500">
-                          = {currencySymbol}{" "}
-                          {formatNumber(
-                            (parseFloat(quickSaleLitres) || 0) * unit,
-                          )}
-                        </span>
-                      );
-                    })()}
-                    <button onClick={addFuelToCart} className="btn btn-primary">
-                      <Plus size={16} /> Add
-                    </button>
-                  </div>
+                      });
+                    }
+                    // Fallback: no configured fuel types — show canonical
+                    // Petrol + Diesel so the cashier can still make a sale.
+                    return (
+                      <>
+                        <button
+                          onClick={() =>
+                            setQuickSaleFuel(CANONICAL_FUEL_TYPES.petrol.label)
+                          }
+                          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+                            quickSaleFuel === CANONICAL_FUEL_TYPES.petrol.label
+                              ? "bg-green-500 text-gray-900 dark:text-white"
+                              : "bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
+                          }`}
+                        >
+                          {CANONICAL_FUEL_TYPES.petrol.label}{" "}
+                          {(() => {
+                            const p =
+                              fuelTypeApi.getPriceFor(
+                                CANONICAL_FUEL_TYPES.petrol.label,
+                              ) ?? state.petrolPrice;
+                            return p && p > 0
+                              ? `(${currencySymbol} ${p.toFixed(2)}/L)`
+                              : "(set price)";
+                          })()}
+                        </button>
+                        <button
+                          onClick={() =>
+                            setQuickSaleFuel(CANONICAL_FUEL_TYPES.diesel.label)
+                          }
+                          className={`px-4 py-2 rounded-lg font-medium transition-all ${
+                            quickSaleFuel === CANONICAL_FUEL_TYPES.diesel.label
+                              ? "bg-yellow-500 text-gray-900 dark:text-white"
+                              : "bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300"
+                          }`}
+                        >
+                          {CANONICAL_FUEL_TYPES.diesel.label}{" "}
+                          {(() => {
+                            const p =
+                              fuelTypeApi.getPriceFor(
+                                CANONICAL_FUEL_TYPES.diesel.label,
+                              ) ?? state.dieselPrice;
+                            return p && p > 0
+                              ? `(${currencySymbol} ${p.toFixed(2)}/L)`
+                              : "(set price)";
+                          })()}
+                        </button>
+                      </>
+                    );
+                  })()}
+                  <button
+                    onClick={() =>
+                      navigateToTab("fueltypes", {
+                        view: "fueltypes",
+                      } as FuelPricePrefill)
+                    }
+                    className="px-3 py-2 rounded-lg font-medium bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 text-sm"
+                    title="Edit fuel types & prices in Fuel Type Manager"
+                  >
+                    Edit Fuels
+                  </button>
                 </div>
-              </div>
-
-              {/* Custom Item */}
-              <div className="card">
-                <h3 className="text-lg font-semibold mb-4">Add Custom Item</h3>
-                <div className="flex flex-wrap gap-4 items-end">
-                  <input
-                    type="text"
-                    value={customItemName}
-                    onChange={(e) => setCustomItemName(e.target.value)}
-                    placeholder="Item name"
-                    className="flex-1 min-w-[150px] px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                  />
+                <div className="flex gap-2 items-center">
                   <input
                     type="number"
-                    value={customItemPrice}
-                    onChange={(e) => setCustomItemPrice(e.target.value)}
-                    placeholder={`Price (${currencySymbol})`}
+                    value={quickSaleLitres}
+                    onChange={(e) => setQuickSaleLitres(e.target.value)}
+                    placeholder="Litres"
                     className="w-32 px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                    step="0.1"
                   />
-                  <button onClick={addCustomItem} className="btn btn-outline">
-                    <Plus size={16} /> Add Item
+                  {(() => {
+                    const unit =
+                      fuelTypeApi.getPriceFor(quickSaleFuel) ??
+                      (fuelTypeApi.canonicalOf(quickSaleFuel) === "diesel"
+                        ? state.dieselPrice
+                        : state.petrolPrice) ??
+                      0;
+                    if (!unit || unit <= 0) {
+                      return (
+                        <span className="text-amber-600 dark:text-amber-400 text-sm">
+                          Set a price first
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="text-gray-500">
+                        = {currencySymbol}{" "}
+                        {formatNumber(
+                          (parseFloat(quickSaleLitres) || 0) * unit,
+                        )}
+                      </span>
+                    );
+                  })()}
+                  <button onClick={addFuelToCart} className="btn btn-primary">
+                    <Plus size={16} /> Add
                   </button>
                 </div>
               </div>
+            </div>
 
-              {/* Cart */}
-              <div className="card">
-                <div className="flex justify-between items-center mb-4">
-                  <h3 className="text-lg font-semibold">Current Sale</h3>
-                  {cart.length > 0 && (
-                    <button
-                      onClick={clearCart}
-                      className="text-red-500 hover:text-red-700 text-sm"
-                    >
-                      Clear All
-                    </button>
-                  )}
-                </div>
-
-                {cart.length === 0 ? (
-                  <div className="text-center py-8 text-gray-500">
-                    <ShoppingCart
-                      size={48}
-                      className="mx-auto mb-2 opacity-30"
-                    />
-                    <p>No items in cart</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {cart.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg"
-                      >
-                        <div className="flex-1">
-                          <p className="font-medium">{item.name}</p>
-                          <div className="flex items-center gap-2 text-sm text-gray-500">
-                            {item.litres && <span>{item.litres} Litres</span>}
-                            <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300 rounded text-xs">
-                              VAT-{item.vatCategory}
-                            </span>
-                            {item.hsCode && (
-                              <span className="text-xs">HS: {item.hsCode}</span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-4">
-                          {!item.litres && (
-                            <div className="flex items-center gap-2">
-                              <button
-                                onClick={() => updateQuantity(item.id, -1)}
-                                className="p-1 rounded bg-gray-200 dark:bg-gray-700"
-                              >
-                                <Minus size={14} />
-                              </button>
-                              <span className="w-8 text-center">
-                                {item.quantity}
-                              </span>
-                              <button
-                                onClick={() => updateQuantity(item.id, 1)}
-                                className="p-1 rounded bg-gray-200 dark:bg-gray-700"
-                              >
-                                <Plus size={14} />
-                              </button>
-                            </div>
-                          )}
-                          <span className="font-semibold w-24 text-right">
-                            {currencySymbol} {formatNumber(item.total)}
-                          </span>
-                          <button
-                            onClick={() => removeItem(item.id)}
-                            className="p-1 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/30 rounded"
-                          >
-                            <Trash2 size={16} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+            {/* Custom Item */}
+            <div className="card">
+              <h3 className="text-lg font-semibold mb-4">Add Custom Item</h3>
+              <div className="flex flex-wrap gap-4 items-end">
+                <input
+                  type="text"
+                  value={customItemName}
+                  onChange={(e) => setCustomItemName(e.target.value)}
+                  placeholder="Item name"
+                  className="flex-1 min-w-[150px] px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                />
+                <input
+                  type="number"
+                  value={customItemPrice}
+                  onChange={(e) => setCustomItemPrice(e.target.value)}
+                  placeholder={`Price (${currencySymbol})`}
+                  className="w-32 px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                />
+                <button onClick={addCustomItem} className="btn btn-outline">
+                  <Plus size={16} /> Add Item
+                </button>
               </div>
             </div>
 
-            {/* Payment Panel */}
-            <div className="space-y-2">
-              {/* Customer Info (Optional) */}
-              <div className="card">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                    Customer Info (Optional)
-                  </h3>
-                  {loyaltyConfig?.isEnabled && (
-                    <button
-                      onClick={() => setShowLoyaltyScanner(!showLoyaltyScanner)}
-                      className="flex items-center gap-1 text-xs px-2 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 rounded-lg"
-                    >
-                      <Award size={12} />
-                      {loyaltyCustomer ? "Loyalty Active" : "Add Loyalty"}
-                    </button>
-                  )}
-                </div>
-
-                {/* Loyalty Customer Status */}
-                {loyaltyCustomer && (
-                  <div
-                    className={`mb-3 p-3 rounded-lg ${TIER_COLORS[loyaltyCustomer.tier].bg}`}
+            {/* Cart */}
+            <div className="card">
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-lg font-semibold">Current Sale</h3>
+                {cart.length > 0 && (
+                  <button
+                    onClick={clearCart}
+                    className="text-red-500 hover:text-red-700 text-sm"
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <Star
-                          size={16}
-                          className={TIER_COLORS[loyaltyCustomer.tier].text}
-                        />
-                        <div>
-                          <p
-                            className={`text-sm font-semibold ${TIER_COLORS[loyaltyCustomer.tier].text}`}
-                          >
-                            {loyaltyCustomer.name}
-                          </p>
-                          <p
-                            className={`text-xs ${TIER_COLORS[loyaltyCustomer.tier].text}`}
-                          >
-                            {loyaltyCustomer.tier} Member •{" "}
-                            {loyaltyCustomer.points.toLocaleString()} pts
-                          </p>
+                    Clear All
+                  </button>
+                )}
+              </div>
+
+              {cart.length === 0 ? (
+                <div className="text-center py-8 text-gray-500">
+                  <ShoppingCart size={48} className="mx-auto mb-2 opacity-30" />
+                  <p>No items in cart</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {cart.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg"
+                    >
+                      <div className="flex-1">
+                        <p className="font-medium">{item.name}</p>
+                        <div className="flex items-center gap-2 text-sm text-gray-500">
+                          {item.litres && <span>{item.litres} Litres</span>}
+                          <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300 rounded text-xs">
+                            VAT-{item.vatCategory}
+                          </span>
+                          {item.hsCode && (
+                            <span className="text-xs">HS: {item.hsCode}</span>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={() => {
-                          setLoyaltyCustomer(null);
-                          setCustomerPhone("");
-                        }}
-                        className="text-gray-500 hover:text-gray-700"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Loyalty Scanner Modal */}
-                {showLoyaltyScanner && (
-                  <div className="mb-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                    <p className="text-xs text-gray-500 mb-2">
-                      Enter phone number or card number
-                    </p>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={customerPhone}
-                        onChange={(e) => {
-                          setCustomerPhone(e.target.value);
-                          if (e.target.value.length >= 7) {
-                            lookupLoyaltyCustomer(e.target.value);
-                          }
-                        }}
-                        placeholder="Phone or Card Number"
-                        className="flex-1 px-3 py-2 text-sm rounded-lg border dark:bg-gray-700 dark:border-gray-600"
-                      />
-                      <button
-                        onClick={() => setShowLoyaltyScanner(false)}
-                        className="px-3 py-2 text-sm text-gray-500"
-                      >
-                        Done
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Customer Name"
-                    className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                  />
-                  <input
-                    type="text"
-                    value={customerPin}
-                    onChange={(e) =>
-                      setCustomerPin(e.target.value.toUpperCase())
-                    }
-                    placeholder={
-                      kenyaStation
-                        ? "Customer KRA PIN (for B2B)"
-                        : "Customer Tax ID (for B2B)"
-                    }
-                    className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                  />
-                </div>
-              </div>
-
-              <div className="card">
-                <h3 className="text-lg font-semibold mb-4">Payment Summary</h3>
-
-                {/* VAT Breakdown */}
-                <div className="space-y-1 mb-4 text-sm">
-                  <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                    <span>Taxable (A-{vatPercent}%):</span>
-                    <span>
-                      {currencySymbol} {formatNumber(taxableA)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                    <span>VAT ({vatPercent}%):</span>
-                    <span>
-                      {currencySymbol} {formatNumber(vatA)}
-                    </span>
-                  </div>
-                  {taxableB > 0 && (
-                    <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                      <span>Zero-rated (B-0%):</span>
-                      <span>
-                        {currencySymbol} {formatNumber(taxableB)}
-                      </span>
-                    </div>
-                  )}
-                  {exemptE > 0 && (
-                    <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
-                      <span>Exempt (E):</span>
-                      <span>
-                        {currencySymbol} {formatNumber(exemptE)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between text-xl font-bold border-t pt-2">
-                    <span>Total:</span>
-                    <span>
-                      {currencySymbol} {formatNumber(total)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block text-sm font-medium">
-                    Payment Method
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => !cartLocked() && setPaymentMethod("cash")}
-                      className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
-                        paymentMethod === "cash"
-                          ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30"
-                          : "border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <Banknote size={20} />
-                      <span className="text-sm">Cash</span>
-                    </button>
-                    <button
-                      onClick={() => !cartLocked() && setPaymentMethod("mpesa")}
-                      className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
-                        paymentMethod === "mpesa"
-                          ? "border-green-500 bg-green-50 dark:bg-green-900/30"
-                          : "border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <Smartphone size={20} />
-                      <span className="text-sm">M-Pesa</span>
-                    </button>
-                    <button
-                      onClick={() => !cartLocked() && setPaymentMethod("card")}
-                      className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
-                        paymentMethod === "card"
-                          ? "border-purple-500 bg-purple-50 dark:bg-purple-900/30"
-                          : "border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <CreditCard size={20} />
-                      <span className="text-sm">Card</span>
-                    </button>
-                    <button
-                      onClick={() => !cartLocked() && setPaymentMethod("bank")}
-                      className={`p-3 rounded-lg border flex flex-col items-center gap-1 transition-all ${
-                        paymentMethod === "bank"
-                          ? "border-orange-500 bg-orange-50 dark:bg-orange-900/30"
-                          : "border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <Receipt size={20} />
-                      <span className="text-sm">Bank</span>
-                    </button>
-                    <button
-                      onClick={() =>
-                        !cartLocked() && setPaymentMethod("credit")
-                      }
-                      className={`col-span-2 p-3 rounded-lg border flex items-center justify-center gap-2 transition-all ${
-                        paymentMethod === "credit"
-                          ? "border-pink-500 bg-pink-50 dark:bg-pink-900/30"
-                          : "border-gray-200 dark:border-gray-700"
-                      }`}
-                    >
-                      <UserRound size={20} />
-                      <span className="text-sm">On account (pays later)</span>
-                    </button>
-                  </div>
-
-                  {paymentMethod === "credit" && (
-                    <div className="space-y-1">
-                      <select
-                        aria-label="Credit account"
-                        value={creditId}
-                        onChange={(e) => {
-                          const a = credit.accounts.find(
-                            (x) => x.id === e.target.value,
-                          );
-                          setCreditId(e.target.value);
-                          if (a) {
-                            setCustomerName(a.customerName);
-                            if (a.phone) setCustomerPhone(a.phone);
-                          }
-                        }}
-                        className="w-full px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                      >
-                        <option value="">Choose the customer</option>
-                        {credit.accounts
-                          .filter((a) => a.status === "active")
-                          .map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.customerName}
-                            </option>
-                          ))}
-                      </select>
-                      <p className="text-xs text-gray-600 dark:text-gray-300">
-                        {creditAccount
-                          ? `Owes ${currencySymbol} ${formatNumber(creditAccount.balanceUsed, 2)} now, ${currencySymbol} ${formatNumber(creditAccount.balanceUsed + total, 2)} after this sale.`
-                          : credit.accounts.length
-                            ? "The sale is added to this customer's account."
-                            : "No credit accounts yet. Make one in Credit Management."}
-                      </p>
-                    </div>
-                  )}
-
-                  {paymentMethod === "mpesa" && (
-                    <div className="space-y-2">
-                      <input
-                        type="tel"
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="Customer phone number"
-                        className="w-full px-3 py-2 rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                      />
-                      <button
-                        onClick={initiateSTKPush}
-                        disabled={
-                          stkPushStatus === "pending" ||
-                          !!awaitingPayment ||
-                          !customerPhone ||
-                          cart.length === 0
-                        }
-                        className="w-full btn bg-green-600 hover:bg-green-700 text-gray-900 dark:text-white disabled:opacity-50"
-                        title="Confirm"
-                        aria-label="Confirm"
-                      >
-                        {stkPushStatus === "pending"
-                          ? "Waiting for the customer..."
-                          : "Send M-PESA request"}
-                      </button>
-                      {stkPushStatus === "unknown" && (
-                        <p
-                          role="alert"
-                          className="text-sm text-amber-700 dark:text-amber-300"
-                        >
-                          No answer yet. The customer may still have paid, so
-                          check before taking another payment.
-                        </p>
-                      )}
-                      {awaitingPayment && (
-                        <div className="flex gap-2">
-                          {stkPushStatus === "unknown" && (
+                      <div className="flex items-center gap-4">
+                        {!item.litres && (
+                          <div className="flex items-center gap-2">
                             <button
-                              type="button"
-                              onClick={() => waitForPayment(awaitingPayment)}
-                              className="flex-1 btn btn-primary"
+                              onClick={() => updateQuantity(item.id, -1)}
+                              className="p-1 rounded bg-gray-200 dark:bg-gray-700"
                             >
-                              Check payment again
+                              <Minus size={14} />
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={cancelPaymentRequest}
-                            className="flex-1 btn btn-outline"
-                          >
-                            Stop waiting
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {paymentMethod !== "mpesa" && (
-                    <button
-                      onClick={() => processPayment()}
-                      disabled={cart.length === 0}
-                      className="w-full btn btn-primary text-lg py-3 disabled:opacity-50"
-                    >
-                      Complete Sale
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Recent Transactions */}
-              <div className="card">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-lg font-semibold">Recent Transactions</h3>
-                  {transactions.length > 0 && (
-                    <button
-                      onClick={() => setShowAllTxns(!showAllTxns)}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                    >
-                      {showAllTxns ? "Show Recent" : "Show All"}
-                    </button>
-                  )}
-                </div>
-                {transactions.length > 5 && (
-                  <input
-                    type="text"
-                    value={txnSearch}
-                    onChange={(e) => setTxnSearch(e.target.value)}
-                    placeholder="Search by invoice # or payment method..."
-                    className="w-full px-3 py-2 mb-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
-                  />
-                )}
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {transactions.length === 0 ? (
-                    <p className="text-sm text-gray-500 text-center py-4">
-                      No transactions yet
-                    </p>
-                  ) : (
-                    (showAllTxns ? transactions : transactions.slice(0, 5))
-                      .filter((t) => {
-                        if (!txnSearch.trim()) return true;
-                        const q = txnSearch.toLowerCase();
-                        return (
-                          t.invoiceNumber.toLowerCase().includes(q) ||
-                          t.paymentMethod.toLowerCase().includes(q) ||
-                          (t.customerName || "").toLowerCase().includes(q)
-                        );
-                      })
-                      .map((txn) => (
-                        <div
-                          key={txn.id}
-                          className="p-2 bg-gray-50 dark:bg-gray-800 rounded cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700"
-                          onClick={() => {
-                            setCurrentTransaction(txn);
-                            setShowReceipt(true);
-                          }}
-                        >
-                          <div className="flex justify-between text-sm">
-                            <span className="font-mono text-xs">
-                              {txn.invoiceNumber}
-                            </span>
-                            <span className="font-semibold">
-                              {currencySymbol} {formatNumber(txn.total)}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
-                            <span>{txn.paymentMethod.toUpperCase()}</span>
-                            <span className="ml-auto">
-                              {formatDate(txn.timestamp)}
+                            <span className="w-8 text-center">
+                              {item.quantity}
                             </span>
                             <button
-                              type="button"
-                              disabled={deletingId !== null}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void deleteSale(txn);
-                              }}
-                              aria-label={`Delete sale ${txn.invoiceNumber}`}
-                              title="Delete this sale"
-                              className="p-2 -m-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-50"
+                              onClick={() => updateQuantity(item.id, 1)}
+                              className="p-1 rounded bg-gray-200 dark:bg-gray-700"
                             >
-                              {deletingId === txn.id ? (
-                                <Loader2 size={15} className="animate-spin" />
-                              ) : (
-                                <Trash2 size={15} />
-                              )}
+                              <Plus size={14} />
                             </button>
                           </div>
-                        </div>
-                      ))
-                  )}
+                        )}
+                        <span className="font-semibold w-24 text-right">
+                          {currencySymbol} {formatNumber(item.total)}
+                        </span>
+                        <button
+                          onClick={() => removeItem(item.id)}
+                          className="p-1 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/30 rounded"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              )}
             </div>
           </div>
 
-          {/* Tax/KRA Settings Modal */}
-          {showSettings && (
-            <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-              <div className="bg-white dark:bg-gray-900 rounded-lg max-w-lg w-full max-h-[90vh] overflow-y-auto">
-                <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center">
-                  <h3 className="font-semibold">
-                    {kenyaStation
-                      ? "KRA eTIMS / ETR Configuration"
-                      : "Tax / VAT Configuration"}
-                  </h3>
+          {/* Payment Panel */}
+          <div className="space-y-2">
+            {/* Customer Info (Optional) */}
+            <div className="card">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-sm font-semibold text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                  Customer Info (Optional)
+                </h3>
+                {loyaltyConfig?.isEnabled && (
                   <button
-                    onClick={() => setShowSettings(false)}
+                    onClick={() => setShowLoyaltyScanner(!showLoyaltyScanner)}
+                    className="flex items-center gap-1 text-xs px-2 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 rounded-lg"
+                  >
+                    <Award size={12} />
+                    {loyaltyCustomer ? "Loyalty Active" : "Add Loyalty"}
+                  </button>
+                )}
+              </div>
+
+              {/* Loyalty Customer Status */}
+              {loyaltyCustomer && (
+                <div
+                  className={`mb-3 p-3 rounded-lg ${TIER_COLORS[loyaltyCustomer.tier].bg}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Star
+                        size={16}
+                        className={TIER_COLORS[loyaltyCustomer.tier].text}
+                      />
+                      <div>
+                        <p
+                          className={`text-sm font-semibold ${TIER_COLORS[loyaltyCustomer.tier].text}`}
+                        >
+                          {loyaltyCustomer.name}
+                        </p>
+                        <p
+                          className={`text-xs ${TIER_COLORS[loyaltyCustomer.tier].text}`}
+                        >
+                          {loyaltyCustomer.tier} Member •{" "}
+                          {loyaltyCustomer.points.toLocaleString()} pts
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setLoyaltyCustomer(null);
+                        setCustomerPhone("");
+                      }}
+                      className="text-gray-500 hover:text-gray-700"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Loyalty Scanner Modal */}
+              {showLoyaltyScanner && (
+                <div className="mb-3 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                  <p className="text-xs text-gray-500 mb-2">
+                    Enter phone number or card number
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={customerPhone}
+                      onChange={(e) => {
+                        setCustomerPhone(e.target.value);
+                        if (e.target.value.length >= 7) {
+                          lookupLoyaltyCustomer(e.target.value);
+                        }
+                      }}
+                      placeholder="Phone or Card Number"
+                      className="flex-1 px-3 py-2 text-sm rounded-lg border dark:bg-gray-700 dark:border-gray-600"
+                    />
+                    <button
+                      onClick={() => setShowLoyaltyScanner(false)}
+                      className="px-3 py-2 text-sm text-gray-500"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Customer Name"
+                  className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                />
+                <input
+                  type="text"
+                  value={customerPin}
+                  onChange={(e) => setCustomerPin(e.target.value.toUpperCase())}
+                  placeholder={
+                    kenyaStation
+                      ? "Customer KRA PIN (for B2B)"
+                      : "Customer Tax ID (for B2B)"
+                  }
+                  className="w-full px-3 py-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                />
+              </div>
+            </div>
+
+            <div className="card">
+              <h3 className="text-lg font-semibold mb-4">Payment Summary</h3>
+
+              {/* VAT Breakdown */}
+              <div className="space-y-1 mb-4 text-sm">
+                <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                  <span>Taxable (A-{vatPercent}%):</span>
+                  <span>
+                    {currencySymbol} {formatNumber(taxableA)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                  <span>VAT ({vatPercent}%):</span>
+                  <span>
+                    {currencySymbol} {formatNumber(vatA)}
+                  </span>
+                </div>
+                {taxableB > 0 && (
+                  <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                    <span>Zero-rated (B-0%):</span>
+                    <span>
+                      {currencySymbol} {formatNumber(taxableB)}
+                    </span>
+                  </div>
+                )}
+                {exemptE > 0 && (
+                  <div className="flex justify-between text-gray-600 dark:text-gray-500 dark:text-gray-400">
+                    <span>Exempt (E):</span>
+                    <span>
+                      {currencySymbol} {formatNumber(exemptE)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between text-xl font-bold border-t pt-2">
+                  <span>Total:</span>
+                  <span>
+                    {currencySymbol} {formatNumber(total)}
+                  </span>
+                </div>
+              </div>
+
+              <PaymentPanel
+                total={total}
+                symbol={currencySymbol}
+                taken={taken}
+                method={paymentMethod}
+                onMethod={setPaymentMethod}
+                onTake={(p) => void takePayment(p)}
+                onUndo={undoPayment}
+                busy={savingRef.current}
+                ways={ways}
+                gateway={gateway}
+                onSetUp={() =>
+                  navigateToTab("integration", { subTab: "payment-setup" })
+                }
+                phone={customerPhone}
+                onPhone={setCustomerPhone}
+                request={{
+                  state: stkPushStatus,
+                  waiting: awaitingPayment && {
+                    amount: awaitingPayment.total,
+                    phone: awaitingPayment.phone,
+                  },
+                  send: (n) => void initiateSTKPush(n),
+                  checkAgain: () =>
+                    awaitingPayment && waitForPayment(awaitingPayment),
+                  stop: cancelPaymentRequest,
+                }}
+                checkCode={checkCode}
+                unclaimed={unclaimed}
+                credit={{
+                  id: creditId,
+                  accounts: credit.accounts.filter(
+                    (a) => a.status === "active",
+                  ),
+                  onChoose: (id) => {
+                    const a = credit.accounts.find((x) => x.id === id);
+                    setCreditId(id);
+                    if (a) {
+                      setCustomerName(a.customerName);
+                      if (a.phone) setCustomerPhone(a.phone);
+                    }
+                  },
+                }}
+              />
+            </div>
+
+            {/* Recent Transactions */}
+            <div className="card">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-lg font-semibold">Recent Transactions</h3>
+                {transactions.length > 0 && (
+                  <button
+                    onClick={() => setShowAllTxns(!showAllTxns)}
+                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    {showAllTxns ? "Show Recent" : "Show All"}
+                  </button>
+                )}
+              </div>
+              {transactions.length > 5 && (
+                <input
+                  type="text"
+                  value={txnSearch}
+                  onChange={(e) => setTxnSearch(e.target.value)}
+                  placeholder="Search by invoice number, code or payment..."
+                  className="w-full px-3 py-2 mb-2 text-sm rounded-lg border dark:bg-gray-800 dark:border-gray-600"
+                />
+              )}
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {transactions.length === 0 ? (
+                  <p className="text-sm text-gray-500 text-center py-4">
+                    No transactions yet
+                  </p>
+                ) : (
+                  (showAllTxns ? transactions : transactions.slice(0, 5))
+                    .filter((t) => {
+                      if (!txnSearch.trim()) return true;
+                      const q = txnSearch.toLowerCase();
+                      return (
+                        t.invoiceNumber.toLowerCase().includes(q) ||
+                        paidBy(t).toLowerCase().includes(q) ||
+                        (t.payments || []).some((p) =>
+                          (p.reference || "").toLowerCase().includes(q),
+                        ) ||
+                        (t.customerName || "").toLowerCase().includes(q)
+                      );
+                    })
+                    .map((txn) => (
+                      <div
+                        key={txn.id}
+                        className="p-2 bg-gray-50 dark:bg-gray-800 rounded cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700"
+                        onClick={() => {
+                          setCurrentTransaction(txn);
+                          setShowReceipt(true);
+                        }}
+                      >
+                        <div className="flex justify-between text-sm">
+                          <span className="font-mono text-xs">
+                            {txn.invoiceNumber}
+                          </span>
+                          <span className="font-semibold">
+                            {currencySymbol} {formatNumber(txn.total)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
+                          <span>{paidBy(txn)}</span>
+                          <span className="ml-auto">
+                            {formatDate(txn.timestamp)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={deletingId !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void deleteSale(txn);
+                            }}
+                            aria-label={`Delete sale ${txn.invoiceNumber}`}
+                            title="Delete this sale"
+                            className="p-2 -m-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 disabled:opacity-50"
+                          >
+                            {deletingId === txn.id ? (
+                              <Loader2 size={15} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={15} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Tax/KRA Settings Modal */}
+        {showSettings && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white dark:bg-gray-900 rounded-lg max-w-lg w-full max-h-[90vh] overflow-y-auto">
+              <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center">
+                <h3 className="font-semibold">
+                  {kenyaStation
+                    ? "KRA eTIMS / ETR Configuration"
+                    : "Tax / VAT Configuration"}
+                </h3>
+                <button
+                  onClick={() => setShowSettings(false)}
+                  className="p-2 hover:bg-gray-100 dark:hover:bg-white dark:bg-gray-800 rounded"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 space-y-2">
+                {kenyaStation && (
+                  <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-lg text-sm text-blue-800 dark:text-blue-200">
+                    <p>
+                      <strong>Note:</strong> To enable full KRA eTIMS
+                      compliance, you must register with KRA at{" "}
+                      <a
+                        href="https://itax.kra.go.ke"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline"
+                      >
+                        itax.kra.go.ke
+                      </a>{" "}
+                      and obtain your ETR device credentials.
+                    </p>
+                  </div>
+                )}
+                {!kenyaStation && (
+                  <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-lg text-sm text-blue-800 dark:text-blue-200">
+                    <p>
+                      <strong>Note:</strong> Configure your tax registration
+                      details for compliant receipts. The VAT rate is
+                      auto-detected from your station's country.
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-sm font-medium mb-1">
+                      Business Name
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.name}
+                      onChange={(e) =>
+                        updateCompanyData("name", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      {kenyaStation ? "KRA PIN" : "Tax ID / VAT No"} *
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.kraPin}
+                      onChange={(e) =>
+                        updateCompanyData(
+                          "kraPin",
+                          e.target.value.toUpperCase(),
+                        )
+                      }
+                      placeholder={
+                        kenyaStation ? "P000000000X" : "EIN / VAT No"
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      VAT Reg. No.
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.vatRegNo}
+                      onChange={(e) =>
+                        updateCompanyData("vatRegNo", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-sm font-medium mb-1">
+                      Physical Address
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.physicalAddress}
+                      onChange={(e) =>
+                        updateCompanyData("physicalAddress", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      Town
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.town}
+                      onChange={(e) =>
+                        updateCompanyData("town", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      {kenyaStation ? "County" : "State / Province"}
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.county}
+                      onChange={(e) =>
+                        updateCompanyData("county", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  {kenyaStation && (
+                    <>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          ETR Serial No.
+                        </label>
+                        <input
+                          type="text"
+                          value={state.companyData.etrSerialNo}
+                          onChange={(e) =>
+                            updateCompanyData("etrSerialNo", e.target.value)
+                          }
+                          placeholder="ETR-00000000"
+                          className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          CU Serial No.
+                        </label>
+                        <input
+                          type="text"
+                          value={state.companyData.cuSerialNo}
+                          onChange={(e) =>
+                            updateCompanyData("cuSerialNo", e.target.value)
+                          }
+                          placeholder="CU-00000000"
+                          className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          eTIMS Branch ID (bhfId)
+                        </label>
+                        <input
+                          type="text"
+                          value={state.companyData.etimsBhfId || ""}
+                          onChange={(e) =>
+                            updateCompanyData("etimsBhfId", e.target.value)
+                          }
+                          placeholder="00"
+                          className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          eTIMS CMC Key
+                        </label>
+                        <input
+                          type="password"
+                          value={state.companyData.etimsCmcKey || ""}
+                          onChange={(e) =>
+                            updateCompanyData("etimsCmcKey", e.target.value)
+                          }
+                          placeholder="From the KRA eTIMS portal"
+                          className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium mb-1">
+                          eTIMS Environment
+                        </label>
+                        <select
+                          value={
+                            state.companyData.etimsEnvironment || "sandbox"
+                          }
+                          onChange={(e) =>
+                            updateCompanyData(
+                              "etimsEnvironment",
+                              e.target.value as "sandbox" | "production",
+                            )
+                          }
+                          className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                        >
+                          <option value="sandbox">Sandbox (KRA test)</option>
+                          <option value="production">
+                            Production (live KRA)
+                          </option>
+                        </select>
+                      </div>
+                      <div className="md:col-span-2 text-xs text-gray-500 dark:text-gray-400">
+                        With a Branch ID + CMC Key configured, every POS sale is
+                        ACTUALLY submitted to KRA eTIMS and the receipt carries
+                        the real KRA control-unit signature. Get the CMC key
+                        from the KRA eTIMS portal (device registration).
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      Invoice Prefix
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.etrInvoicePrefix}
+                      onChange={(e) =>
+                        updateCompanyData(
+                          "etrInvoicePrefix",
+                          e.target.value.toUpperCase(),
+                        )
+                      }
+                      placeholder="INV"
+                      maxLength={5}
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1">
+                      Phone
+                    </label>
+                    <input
+                      type="text"
+                      value={state.companyData.contacts}
+                      onChange={(e) =>
+                        updateCompanyData("contacts", e.target.value)
+                      }
+                      className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setShowSettings(false)}
+                  className="w-full btn btn-primary"
+                >
+                  Save Settings
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Receipt Modal - KRA Compliant */}
+        {showReceipt && currentTransaction && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full max-h-[90vh] overflow-y-auto">
+              <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center">
+                <h3 className="font-semibold">
+                  {isFiscal(currentTransaction) ? "Tax invoice" : "Receipt"}
+                </h3>
+                <div className="flex gap-2">
+                  <button
+                    onClick={printReceipt}
+                    className="btn btn-primary btn-sm"
+                  >
+                    <Printer size={14} /> Print
+                  </button>
+                  <button
+                    onClick={() => setShowReceipt(false)}
                     className="p-2 hover:bg-gray-100 dark:hover:bg-white dark:bg-gray-800 rounded"
                   >
                     <X size={20} />
                   </button>
                 </div>
-                <div className="p-4 space-y-2">
-                  {kenyaStation && (
-                    <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-lg text-sm text-blue-800 dark:text-blue-200">
-                      <p>
-                        <strong>Note:</strong> To enable full KRA eTIMS
-                        compliance, you must register with KRA at{" "}
-                        <a
-                          href="https://itax.kra.go.ke"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="underline"
-                        >
-                          itax.kra.go.ke
-                        </a>{" "}
-                        and obtain your ETR device credentials.
-                      </p>
-                    </div>
-                  )}
-                  {!kenyaStation && (
-                    <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-lg text-sm text-blue-800 dark:text-blue-200">
-                      <p>
-                        <strong>Note:</strong> Configure your tax registration
-                        details for compliant receipts. The VAT rate is
-                        auto-detected from your station's country.
-                      </p>
-                    </div>
-                  )}
+              </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="col-span-2">
-                      <label className="block text-sm font-medium mb-1">
-                        Business Name
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.name}
-                        onChange={(e) =>
-                          updateCompanyData("name", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        {kenyaStation ? "KRA PIN" : "Tax ID / VAT No"} *
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.kraPin}
-                        onChange={(e) =>
-                          updateCompanyData(
-                            "kraPin",
-                            e.target.value.toUpperCase(),
-                          )
-                        }
-                        placeholder={
-                          kenyaStation ? "P000000000X" : "EIN / VAT No"
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        VAT Reg. No.
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.vatRegNo}
-                        onChange={(e) =>
-                          updateCompanyData("vatRegNo", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block text-sm font-medium mb-1">
-                        Physical Address
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.physicalAddress}
-                        onChange={(e) =>
-                          updateCompanyData("physicalAddress", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        Town
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.town}
-                        onChange={(e) =>
-                          updateCompanyData("town", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        {kenyaStation ? "County" : "State / Province"}
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.county}
-                        onChange={(e) =>
-                          updateCompanyData("county", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    {kenyaStation && (
-                      <>
-                        <div>
-                          <label className="block text-sm font-medium mb-1">
-                            ETR Serial No.
-                          </label>
-                          <input
-                            type="text"
-                            value={state.companyData.etrSerialNo}
-                            onChange={(e) =>
-                              updateCompanyData("etrSerialNo", e.target.value)
-                            }
-                            placeholder="ETR-00000000"
-                            className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium mb-1">
-                            CU Serial No.
-                          </label>
-                          <input
-                            type="text"
-                            value={state.companyData.cuSerialNo}
-                            onChange={(e) =>
-                              updateCompanyData("cuSerialNo", e.target.value)
-                            }
-                            placeholder="CU-00000000"
-                            className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium mb-1">
-                            eTIMS Branch ID (bhfId)
-                          </label>
-                          <input
-                            type="text"
-                            value={state.companyData.etimsBhfId || ""}
-                            onChange={(e) =>
-                              updateCompanyData("etimsBhfId", e.target.value)
-                            }
-                            placeholder="00"
-                            className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium mb-1">
-                            eTIMS CMC Key
-                          </label>
-                          <input
-                            type="password"
-                            value={state.companyData.etimsCmcKey || ""}
-                            onChange={(e) =>
-                              updateCompanyData("etimsCmcKey", e.target.value)
-                            }
-                            placeholder="From the KRA eTIMS portal"
-                            className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium mb-1">
-                            eTIMS Environment
-                          </label>
-                          <select
-                            value={
-                              state.companyData.etimsEnvironment || "sandbox"
-                            }
-                            onChange={(e) =>
-                              updateCompanyData(
-                                "etimsEnvironment",
-                                e.target.value as "sandbox" | "production",
-                              )
-                            }
-                            className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                          >
-                            <option value="sandbox">Sandbox (KRA test)</option>
-                            <option value="production">
-                              Production (live KRA)
-                            </option>
-                          </select>
-                        </div>
-                        <div className="md:col-span-2 text-xs text-gray-500 dark:text-gray-400">
-                          With a Branch ID + CMC Key configured, every POS sale
-                          is ACTUALLY submitted to KRA eTIMS and the receipt
-                          carries the real KRA control-unit signature. Get the
-                          CMC key from the KRA eTIMS portal (device
-                          registration).
-                        </div>
-                      </>
-                    )}
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        Invoice Prefix
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.etrInvoicePrefix}
-                        onChange={(e) =>
-                          updateCompanyData(
-                            "etrInvoicePrefix",
-                            e.target.value.toUpperCase(),
-                          )
-                        }
-                        placeholder="INV"
-                        maxLength={5}
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        Phone
-                      </label>
-                      <input
-                        type="text"
-                        value={state.companyData.contacts}
-                        onChange={(e) =>
-                          updateCompanyData("contacts", e.target.value)
-                        }
-                        className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-600"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => setShowSettings(false)}
-                    className="w-full btn btn-primary"
-                  >
-                    Save Settings
-                  </button>
-                </div>
+              <div className="p-5 bg-white">
+                <PosReceipt
+                  paper={receiptRef}
+                  sale={currentTransaction}
+                  business={{
+                    ...etrConfig,
+                    name: etrConfig.businessName,
+                    pin: etrConfig.kraPin,
+                    logo: state.companyData?.logo,
+                  }}
+                  kenya={kenyaStation}
+                  vatPercent={vatPercent}
+                  symbol={currencySymbol}
+                  when={formatDate(currentTransaction.timestamp)}
+                />
               </div>
             </div>
-          )}
-
-          {/* Receipt Modal - KRA Compliant */}
-          {showReceipt && currentTransaction && (
-            <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-              <div className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full max-h-[90vh] overflow-y-auto">
-                <div className="p-4 border-b dark:border-gray-700 flex justify-between items-center">
-                  <h3 className="font-semibold">
-                    {isFiscal(currentTransaction) ? "Tax invoice" : "Receipt"}
-                  </h3>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={printReceipt}
-                      className="btn btn-primary btn-sm"
-                    >
-                      <Printer size={14} /> Print
-                    </button>
-                    <button
-                      onClick={() => setShowReceipt(false)}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-white dark:bg-gray-800 rounded"
-                    >
-                      <X size={20} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-5 bg-white">
-                  <PosReceipt
-                    paper={receiptRef}
-                    sale={currentTransaction}
-                    business={{
-                      ...etrConfig,
-                      name: etrConfig.businessName,
-                      pin: etrConfig.kraPin,
-                      logo: state.companyData?.logo,
-                    }}
-                    kenya={kenyaStation}
-                    vatPercent={vatPercent}
-                    symbol={currencySymbol}
-                    when={formatDate(currentTransaction.timestamp)}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+          </div>
+        )}
+      </>
 
       {/* Success celebration overlay (Peak-End rule, design spec file 7) */}
       <SuccessCelebration

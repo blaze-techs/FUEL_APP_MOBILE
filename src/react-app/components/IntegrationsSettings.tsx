@@ -1,3 +1,4 @@
+import GatewayTest from "@/react-app/components/pos/GatewayTest";
 import { useState, useEffect } from "react";
 import { useAuth } from "@/react-app/context/AuthContext";
 import { useStations } from "@/react-app/context/StationContext";
@@ -274,8 +275,12 @@ function MpesaSetup({
       setError("Consumer Key and Consumer Secret are required.");
       return;
     }
-    if (!config.shortcode.trim()) {
-      setError("Business Shortcode is required.");
+    if (!/^\d{5,7}$/.test(config.shortcode.trim())) {
+      setError("The till or paybill number has 5 to 7 digits.");
+      return;
+    }
+    if (!config.passkey.trim()) {
+      setError("The passkey is required: without it no payment can be asked.");
       return;
     }
     setSaving(true);
@@ -429,8 +434,7 @@ function MpesaSetup({
             </Field>
             <Field
               label="Initiator Name"
-              required
-              hint="Username for initiating transactions"
+              hint="Not needed to take payments. Leave it empty if you have none."
             >
               <input
                 type="text"
@@ -442,8 +446,7 @@ function MpesaSetup({
             </Field>
             <Field
               label="Initiator Password"
-              required
-              hint="Password for the initiator"
+              hint="Not needed to take payments."
             >
               <div className="relative">
                 <input
@@ -526,8 +529,8 @@ function MpesaSetup({
                 }
                 className={inputCls}
               >
-                <option value="sandbox">Sandbox (Testing)</option>
-                <option value="production">Production (Live)</option>
+                <option value="sandbox">Test: no money moves</option>
+                <option value="production">Live: real payments</option>
               </select>
             </Field>
             <Field
@@ -574,6 +577,7 @@ function MpesaSetup({
               </>
             )}
           </button>
+          <GatewayTest provider="mpesa" stationId={stationId} />
         </>
       )}
     </div>
@@ -1257,6 +1261,7 @@ function PayheroSetup({
                 </>
               )}
             </button>
+            <GatewayTest provider="payhero" stationId={stationId} />
           </div>
         </>
       )}

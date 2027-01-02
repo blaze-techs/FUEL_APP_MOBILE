@@ -10,7 +10,9 @@ import type { IncomingMessage, ServerResponse } from "http";
 import { dispatchIntegration } from "./_lib/integrations-core.js";
 import {
   findPaymentByKey,
-  recordPendingPayment,
+  linkPayment,
+  releasePayment,
+  reservePayment,
   settlePayment,
   type PaymentOutcome,
 } from "./_lib/payment-ledger.js";
@@ -269,42 +271,68 @@ export default async function handler(
           String(body.idempotencyKey || "").trim(),
         )
       : null;
-    if (sent) {
-      out.status(200).json({
-        success: true,
-        duplicate: true,
-        reference: sent.provider_reference,
-        checkout_request_id: sent.checkout_request_id,
-        merchant_request_id: sent.merchant_request_id,
-      });
-      return;
-    }
+    const again = (row: NonNullable<typeof sent>) => {
+      // Written down but without an answer yet: nothing to ask about.
+      const waiting = String(row.provider_reference || "").startsWith(
+        "request:",
+      );
+      out.status(waiting ? 409 : 200).json(
+        waiting
+          ? {
+              success: false,
+              uncertain: true,
+              error:
+                "This request was already sent. Check the customer's phone before sending another.",
+            }
+          : {
+              success: true,
+              duplicate: true,
+              reference: row.provider_reference,
+              checkout_request_id: row.checkout_request_id,
+              merchant_request_id: row.merchant_request_id,
+            },
+      );
+    };
+    if (sent) return again(sent);
 
-    const result = await dispatchIntegration(action, body);
     // Sandbox payments are not money and never enter the ledger.
     const live =
       (body.creds as { environment?: string } | undefined)?.environment ===
         "production" || String(action).startsWith("payhero");
 
-    if (provider && result.success && live) {
+    const held =
+      provider && live && stationId
+        ? await reservePayment({ provider, body, userId })
+        : null;
+    if (held?.taken) {
+      const first = await findPaymentByKey(
+        stationId,
+        String(body.idempotencyKey || "").trim(),
+      );
+      if (first) return again(first);
+    }
+
+    const result = await dispatchIntegration(action, body);
+    if (provider) result.live = live;
+
+    if (held) {
       const reference = String(
         result.reference || result.checkout_request_id || "",
       ).trim();
-      if (stationId && reference) {
-        const problem = await recordPendingPayment({
-          provider,
-          body,
+      let problem = held.id ? null : held.problem || "not recorded";
+      if (held.id && result.success && reference)
+        problem = await linkPayment(held.id, {
           reference,
           checkoutRequestId: String(result.checkout_request_id || ""),
           merchantRequestId: String(result.merchant_request_id || ""),
-          userId,
         });
-        // The customer has already been prompted, so this is not a failure:
-        // reporting one would invite a second request.
-        if (problem) {
-          console.error("[integrations] payment not recorded:", problem);
-          result.ledger_error = problem;
-        }
+      else if (held.id && !result.success && !result.uncertain)
+        await releasePayment(held.id, String(result.error || "refused"));
+      // The customer has already been prompted, so this is not a failure:
+      // reporting one would invite a second request.
+      if (problem && result.success) {
+        console.error("[integrations] payment not recorded:", problem);
+        result.ledger_error = problem;
       }
     }
 

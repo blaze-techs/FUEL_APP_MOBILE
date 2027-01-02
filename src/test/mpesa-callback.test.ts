@@ -9,9 +9,11 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../server/vercel-api/_lib/mpesa.js", () => ({
   auditServer: vi.fn(async () => {}),
-  verifyStkPayment: async () => ({ outcome: state.outcome, remote: null }),
   callbackMetadata: (items: { Name: string; Value: unknown }[]) =>
     Object.fromEntries(items.map((i) => [i.Name, i.Value])),
+}));
+vi.mock("../server/vercel-api/_lib/station-gateway.js", () => ({
+  askSafaricom: async () => state.outcome,
 }));
 vi.mock("../server/vercel-api/_lib/supabase-admin.js", () => ({
   supabaseAdmin: {

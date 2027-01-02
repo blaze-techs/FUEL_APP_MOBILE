@@ -525,6 +525,19 @@ export async function uploadCustomerMiniSiteFile(
   }
 }
 
+/** Where a payment of a customer stands, asked at M-PESA itself. */
+export async function customerPaymentResult(
+  token: string,
+  transactionId: string,
+): Promise<{ status: string; receipt?: string } | null> {
+  const r = await customerMiniSiteRequest<{
+    success?: boolean;
+    status?: string;
+    receipt?: string;
+  }>(token, { action: "payment-status", transactionId });
+  return r?.status ? { status: r.status, receipt: r.receipt } : null;
+}
+
 export async function requestCustomerMiniSitePayment(
   token: string,
   input: { amount: number; phoneNumber: string; idempotencyKey?: string },

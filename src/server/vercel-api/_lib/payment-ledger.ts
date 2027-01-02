@@ -22,37 +22,92 @@ export async function findPaymentByKey(stationId: string, key: string) {
   return data;
 }
 
-export async function recordPendingPayment(input: {
+interface Requested {
   provider: "mpesa" | "payhero";
   body: Record<string, any>;
-  reference: string;
-  checkoutRequestId?: string;
-  merchantRequestId?: string;
   userId: string;
-}): Promise<string | null> {
+  /** Whatever the page that asked needs to find it again. */
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * Write the request down before it is sent. Two taps at the same moment both
+ * find nothing to repeat, but only one of them can write the row, so the
+ * customer is asked once.
+ *
+ * `taken`: somebody else holds the key. `id` is null when the ledger could not
+ * be written for another reason; the payment may still go on.
+ */
+export async function reservePayment(
+  input: Requested,
+): Promise<{ id: string | null; taken?: boolean; problem?: string }> {
+  if (!supabaseAdmin)
+    return { id: null, problem: "Payment ledger unavailable" };
+  const { body } = input;
+  const key = text(body.idempotencyKey) || crypto.randomUUID();
+  const { data, error } = await supabaseAdmin
+    .from("payment_transactions")
+    .insert({
+      station_id: text(body.stationId),
+      ledger_sale_id: body.saleId || null,
+      shift_id: body.shiftId || null,
+      provider: input.provider,
+      provider_reference: `request:${crypto.randomUUID()}`,
+      payment_method: "mpesa",
+      amount: Math.round(Number(body.amount)),
+      currency: "KES",
+      status: "pending",
+      customer_phone: text(body.phoneNumber),
+      idempotency_key: key,
+      metadata: {
+        account_reference: body.accountReference || null,
+        requested_by: input.userId || null,
+        source: text(body.source) || null,
+        ...(input.meta || {}),
+      },
+    })
+    .select("id")
+    .single();
+  if (!error) return { id: String(data.id) };
+  return {
+    id: null,
+    taken: error.code === "23505",
+    problem: error.message,
+  };
+}
+
+/** The provider took the request: keep its numbers, to ask for the result. */
+export async function linkPayment(
+  id: string,
+  refs: {
+    reference: string;
+    checkoutRequestId?: string;
+    merchantRequestId?: string;
+  },
+): Promise<string | null> {
   if (!supabaseAdmin) return "Payment ledger unavailable";
-  const { body, reference } = input;
-  const { error } = await supabaseAdmin.from("payment_transactions").insert({
-    station_id: text(body.stationId),
-    ledger_sale_id: body.saleId || null,
-    shift_id: body.shiftId || null,
-    provider: input.provider,
-    provider_reference: reference,
-    checkout_request_id: input.checkoutRequestId || reference,
-    merchant_request_id: input.merchantRequestId || null,
-    payment_method: input.provider,
-    amount: Math.round(Number(body.amount)),
-    currency: "KES",
-    status: "pending",
-    customer_phone: text(body.phoneNumber),
-    idempotency_key: text(body.idempotencyKey) || reference,
-    metadata: {
-      external_reference: reference,
-      account_reference: body.accountReference || null,
-      requested_by: input.userId,
-    },
-  });
+  const { error } = await supabaseAdmin
+    .from("payment_transactions")
+    .update({
+      provider_reference: refs.reference,
+      checkout_request_id: refs.checkoutRequestId || refs.reference,
+      merchant_request_id: refs.merchantRequestId || null,
+    })
+    .eq("id", id);
   return error ? error.message : null;
+}
+
+/** It was refused, so nobody was asked: the same key may be used again. */
+export async function releasePayment(id: string, why: string): Promise<void> {
+  if (!supabaseAdmin) return;
+  await supabaseAdmin
+    .from("payment_transactions")
+    .update({
+      status: "failed",
+      idempotency_key: null,
+      result_description: why.slice(0, 300),
+    })
+    .eq("id", id);
 }
 
 /**

@@ -3,21 +3,14 @@
  * Public capability token -> station/customer-scoped data only.
  *
  * POST /api/external-mini-site
- * Actions: list-files, request-upload, complete-upload, stk-push
+ * Actions: list-files, request-upload, complete-upload, stk-push,
+ * payment-status, ask
  */
 import type { IncomingMessage, ServerResponse } from "http";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { supabaseAdmin } from "./_lib/supabase-admin.js";
-import {
-  auditServer,
-  mpesaBaseUrl,
-  mpesaConfig,
-  mpesaPassword,
-  mpesaTimestamp,
-  mpesaToken,
-  normalizeKenyanPhone,
-} from "./_lib/mpesa.js";
+import { auditServer, normalizeKenyanPhone } from "./_lib/mpesa.js";
 
 const PREFIX = "external_mini_site_";
 const FILE_PREFIX = "external_mini_site_files_";
@@ -437,149 +430,29 @@ async function paymentAction(
     return;
   }
 
-  const { livePartnerPage } = await import("./_lib/partner-page.js");
-  const live = await livePartnerPage(
-    r.doc as never,
-    r.ownerId,
-    r.stationId,
-    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
-  );
-  // The station's number as it is now, not as it was when the link was made.
-  const configured = (
-    (live?.paymentMethods || []) as NonNullable<SiteDoc["paymentMethods"]>
-  ).find(
-    (m) =>
-      (m.kind === "paybill" || m.kind === "till") &&
-      String(m.number || "").trim(),
-  );
-  if (!configured) {
-    json(res, 409, { success: false, reason: "payment_not_configured" });
+  const { askCustomerToPay } = await import("./_lib/customer-payment.js");
+  const r2 = await askCustomerToPay({
+    ownerId: r.ownerId,
+    stationId: r.stationId,
+    token: String(r.doc.token || ""),
+    accountId: String(r.doc.entityId || ""),
+    customer: String(r.doc.entityName || "Customer"),
+    amount,
+    phone,
+    key: String(body.idempotencyKey || crypto.randomUUID()).slice(0, 100),
+  });
+  if ("reason" in r2) {
+    json(res, r2.status, { success: false, reason: r2.reason, say: r2.say });
     return;
   }
-
-  let config;
-  try {
-    config = mpesaConfig();
-  } catch {
-    json(res, 503, {
-      success: false,
-      reason: "payment_credentials_unavailable",
-    });
-    return;
-  }
-
-  if (String(config.shortcode).trim() !== String(configured.number).trim()) {
-    json(res, 409, { success: false, reason: "payment_station_mismatch" });
-    return;
-  }
-
-  const idempotencyKey = String(
-    body.idempotencyKey || crypto.randomUUID(),
-  ).slice(0, 100);
-  const { data: existing } = await supabaseAdmin!
-    .from("payment_transactions")
-    .select("id,checkout_request_id")
-    .eq("provider", "mpesa")
-    .eq("idempotency_key", idempotencyKey)
-    .maybeSingle();
-  if (existing) {
-    json(res, 200, {
-      success: true,
-      duplicate: true,
-      transactionId: existing.id,
-      checkoutRequestId: existing.checkout_request_id,
-    });
-    return;
-  }
-
-  const accessToken = await mpesaToken();
-  const timestamp = mpesaTimestamp();
-  const response = await fetch(
-    `${mpesaBaseUrl()}/mpesa/stkpush/v1/processrequest`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        BusinessShortCode: config.shortcode,
-        Password: mpesaPassword(timestamp),
-        Timestamp: timestamp,
-        TransactionType:
-          configured.kind === "till"
-            ? "CustomerBuyGoodsOnline"
-            : "CustomerPayBillOnline",
-        Amount: amount,
-        PartyA: phone,
-        PartyB: config.shortcode,
-        PhoneNumber: phone,
-        CallBackURL: config.callbackUrl,
-        AccountReference: String(r.doc.entityId || "Customer").slice(0, 12),
-        TransactionDesc: "FuelPro customer account payment",
-      }),
-    },
-  );
-  const daraja = (await response.json()) as Record<string, unknown>;
-  if (!response.ok || String(daraja.ResponseCode || "") !== "0") {
-    json(res, 502, {
-      success: false,
-      reason: String(
-        daraja.errorMessage || daraja.ResponseDescription || "stk_push_failed",
-      ),
-    });
-    return;
-  }
-
-  const providerRef = String(daraja.CheckoutRequestID || "");
-  const merchantRef = String(daraja.MerchantRequestID || "");
-  const { data: tx, error } = await supabaseAdmin!
-    .from("payment_transactions")
-    .insert({
-      station_id: r.stationId,
-      ledger_sale_id: null,
-      shift_id: null,
-      provider: "mpesa",
-      provider_reference: providerRef,
-      checkout_request_id: providerRef,
-      merchant_request_id: merchantRef,
-      payment_method: "mpesa",
-      amount,
-      currency: "KES",
-      status: "pending",
-      customer_phone: phone,
-      idempotency_key: idempotencyKey,
-      metadata: {
-        source: "customer_mini_site",
-        site_token: r.doc.token,
-        account_id: r.doc.entityId || null,
-      },
-    })
-    .select("id,checkout_request_id")
-    .single();
-
-  if (error || !tx) {
-    json(res, 409, { success: false, reason: "payment_record_failed" });
-    return;
-  }
-
   await auditServer(
     r.stationId,
     "external_customer_payment_requested",
     "customer_account",
     String(r.doc.entityId || ""),
-    { transaction_id: tx.id, amount, site_token: r.doc.token },
+    { transaction_id: r2.transactionId, amount, site_token: r.doc.token },
   );
-
-  json(res, 200, {
-    success: true,
-    transactionId: tx.id,
-    checkoutRequestId: tx.checkout_request_id,
-    customerMessage: String(
-      daraja.CustomerMessage || daraja.ResponseDescription || "STK Push sent",
-    ),
-  });
+  json(res, 200, { success: true, transactionId: r2.transactionId });
 }
 
 export default async function handler(
@@ -675,6 +548,16 @@ export default async function handler(
     }
     if (action === "stk-push") {
       await paymentAction(wrap, resolution, body);
+      return;
+    }
+    if (action === "payment-status") {
+      const { customerPaymentStatus } =
+        await import("./_lib/customer-payment.js");
+      const found = await customerPaymentStatus(
+        String(body.transactionId || ""),
+        token,
+      );
+      json(wrap, found ? 200 : 404, { success: !!found, ...found });
       return;
     }
 

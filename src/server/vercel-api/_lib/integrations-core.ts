@@ -140,6 +140,9 @@ export async function mpesaConnectionTest(body: {
   }
 }
 
+const NO_ANSWER = (who: string) =>
+  `${who} did not answer. The customer may still have been asked, so check their phone before sending another request.`;
+
 export async function mpesaStkPush(body: {
   creds: DarajaCreds;
   phoneNumber: string;
@@ -165,6 +168,7 @@ export async function mpesaStkPush(body: {
   if (!Number.isFinite(amount) || amount < 1)
     return err("Amount must be at least KES 1.");
 
+  let sent = false;
   try {
     const token = await darajaToken(creds);
     const base = darajaBase(creds.environment);
@@ -172,6 +176,7 @@ export async function mpesaStkPush(body: {
     const password = toBase64(
       `${darajaSigner(creds)}${creds.passkey}${timestamp}`,
     );
+    sent = true;
     const res = await fetch(`${base}/mpesa/stkpush/v1/processrequest`, {
       method: "POST",
       headers: { ...JSON_HEADERS, Authorization: `Bearer ${token}` },
@@ -196,6 +201,9 @@ export async function mpesaStkPush(body: {
       }),
     });
     const data = await readJson(res);
+    // A server error of theirs says nothing about the customer's phone.
+    if (res.status >= 500 && data.ResponseCode == null && !data.errorMessage)
+      return err(NO_ANSWER("Safaricom"), { uncertain: true });
     const ok = data.ResponseCode === "0";
     return {
       success: ok,
@@ -214,7 +222,9 @@ export async function mpesaStkPush(body: {
           }),
     };
   } catch (e) {
-    return err(`Daraja STK push failed: ${(e as Error).message}`);
+    return sent
+      ? err(NO_ANSWER("Safaricom"), { uncertain: true })
+      : err(`Daraja STK push failed: ${(e as Error).message}`);
   }
 }
 
@@ -807,12 +817,14 @@ export async function payheroStkPush(body: {
   const externalRef =
     creds.accountReference ||
     `FUELPRO-${Date.now().toString(36).toUpperCase()}`;
+  let sent = false;
   try {
     const auth = toBase64(`${creds.apiUsername}:${creds.apiPassword}`);
     // Official PayHero API v2 (verified against the PayHero PHP package +
     // docs.payhero.co.ke): POST /api/v2/payments with
     // {amount, phone_number, channel_id, provider:"m-pesa", external_reference,
     //  callback_url}. Basic auth: base64(apiUsername:apiPassword).
+    sent = true;
     const res = await fetch(`${PAYHERO_BASE}/payments`, {
       method: "POST",
       headers: { ...JSON_HEADERS, Authorization: `Basic ${auth}` },
@@ -853,7 +865,9 @@ export async function payheroStkPush(body: {
           }),
     };
   } catch (e) {
-    return err(`PayHero STK push failed: ${(e as Error).message}`);
+    return sent
+      ? err(NO_ANSWER("PayHero"), { uncertain: true })
+      : err(`PayHero STK push failed: ${(e as Error).message}`);
   }
 }
 

@@ -1,4 +1,5 @@
 import { normalizeFuelType } from "@/react-app/config/pricing";
+import { mpesaOnFuel, type SalePayment } from "@/react-app/lib/sale-payments";
 import { shiftForTime } from "@/react-app/lib/dates";
 
 interface SaleItem {
@@ -11,6 +12,7 @@ export interface DeletableSale {
   id: string;
   items: SaleItem[];
   paymentMethod: string;
+  payments?: SalePayment[];
   timestamp: string;
 }
 
@@ -52,7 +54,10 @@ export function historyWithoutSale(
       next[`${side}Amount`] = less(next[`${side}Amount`], i.total);
     }
   }
-  const paid = fuel.reduce((s, i) => s + i.total, 0);
+  const paid = mpesaOnFuel({
+    ...sale,
+    total: sale.items.reduce((s, i) => s + i.total, 0),
+  });
   return {
     ...history,
     [key]: {
@@ -60,7 +65,7 @@ export function historyWithoutSale(
       posSales: next,
       // The Till of a closed shift was counted from the page, not from here.
       tillPayment:
-        sale.paymentMethod === "mpesa" && !entry.shiftClose
+        paid > 0 && !entry.shiftClose
           ? less(entry.tillPayment, paid)
           : entry.tillPayment,
     },

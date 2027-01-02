@@ -25,6 +25,8 @@ export async function saveAsk(
     about?: ChangeRequest["about"];
     /** Sections this person has. */
     tabs: string[];
+    /** Money that really came in waits longer than a wish. */
+    minutes?: number;
   },
   kind: unknown,
   data: unknown,
@@ -72,7 +74,7 @@ export async function saveAsk(
     ...(who.about && { about: who.about }),
     at: new Date(now).toISOString(),
     until: new Date(
-      now + waitMinutes(settings[0]?.data) * 60_000,
+      now + Math.max(waitMinutes(settings[0]?.data), who.minutes || 0) * 60_000,
     ).toISOString(),
     status: "waiting",
   };
