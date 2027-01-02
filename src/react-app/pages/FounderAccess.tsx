@@ -15,6 +15,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MonitorSmartphone,
   Receipt,
   ShieldCheck,
   Smartphone,
@@ -32,8 +33,9 @@ import {
 } from "@/react-app/lib/founder-auth";
 import { checkCode } from "@/react-app/lib/second-step";
 import { getSupabaseClient } from "@/supabase/client";
-import { founder, FounderError } from "./founder/api";
+import { founder, FounderError, onCodeNeeded } from "./founder/api";
 import { Notices, PagesOnOff } from "./founder/App";
+import Guard from "./founder/Guard";
 import { Payments, TillPayments } from "./founder/Money";
 import Overview from "./founder/Overview";
 import People from "./founder/People";
@@ -46,6 +48,7 @@ interface Me {
   id: string;
   email: string;
   role: string;
+  second?: boolean;
 }
 
 const MENU = [
@@ -89,6 +92,7 @@ const MENU = [
     label: "Safety",
     pages: [
       { id: "founders", label: "Founders and sign-in", icon: ShieldCheck },
+      { id: "guard", label: "Who was here", icon: MonitorSmartphone },
       { id: "audit", label: "Audit list", icon: History },
     ],
   },
@@ -124,9 +128,11 @@ const OLD: Record<string, string> = {
   maintenance: "notices",
   maintwindows: "notices",
   blocklist: "people",
-  sessions: "people",
+  sessions: "guard",
   rolematrix: "founders",
 };
+
+const IDLE = 20 * 60_000;
 
 export default function FounderAccess() {
   const go = useNavigate();
@@ -161,6 +167,57 @@ export default function FounderAccess() {
     });
     return () => data.subscription.unsubscribe();
   }, [look]);
+
+  // Guarded actions ask for a new code, wherever they are.
+  const [ask, setAsk] = useState<{ answer: (ok: boolean) => void } | null>(
+    null,
+  );
+  useEffect(() => {
+    onCodeNeeded(
+      () =>
+        new Promise((done) =>
+          setAsk({
+            answer: (ok) => {
+              setAsk(null);
+              done(ok);
+            },
+          }),
+        ),
+    );
+    return () => onCodeNeeded(async () => false);
+  }, []);
+
+  // A console that was left open closes by itself.
+  const signedIn = !!me;
+  const second = !!me?.second;
+  useEffect(() => {
+    if (!signedIn) return;
+    let last = Date.now();
+    const moved = () => {
+      last = Date.now();
+    };
+    const signs = ["pointerdown", "keydown", "scroll"] as const;
+    signs.forEach((n) =>
+      window.addEventListener(n, moved, { passive: true, capture: true }),
+    );
+    const timer = setInterval(() => {
+      if (Date.now() - last < IDLE) return;
+      setMe(null);
+      setGate(second ? "code" : "password");
+      setWhy("Nothing was done for 20 minutes, so the console closed.");
+    }, 15_000);
+    return () => {
+      clearInterval(timer);
+      signs.forEach((n) =>
+        window.removeEventListener(n, moved, { capture: true }),
+      );
+    };
+  }, [signedIn, second]);
+
+  // The second step can have been turned on a moment ago.
+  useEffect(() => {
+    if (signedIn && !second) void look();
+  }, [page, signedIn, second, look]);
 
   const open = (s: string, item?: string) => {
     setQ(item ? { s, id: item } : { s });
@@ -222,6 +279,7 @@ export default function FounderAccess() {
     errors: <Errors />,
     data: <Data open={open} />,
     founders: <Founders me={me} />,
+    guard: <Guard />,
     audit: <Traces />,
   };
 
@@ -275,8 +333,90 @@ export default function FounderAccess() {
             {nav}
           </div>
         )}
-        <main className="min-w-0 flex-1 p-3 sm:p-5">{PAGES[page]}</main>
+        <main className="min-w-0 flex-1 space-y-4 p-3 sm:p-5">
+          {!me.second && page !== "founders" && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 rounded-xl border-2 border-red-600 bg-white p-4 text-sm dark:border-red-400 dark:bg-gray-800"
+            >
+              <p className="min-w-0 flex-1 basis-60">
+                <b>Your password alone opens this console.</b> Turn on the
+                second step. Until then payment methods, founders, backups and
+                other guarded things stay locked.
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => open("founders")}
+              >
+                Turn it on
+              </button>
+            </div>
+          )}
+          {PAGES[page]}
+        </main>
       </div>
+      {ask && <NewCode answer={ask.answer} />}
+    </div>
+  );
+}
+
+/** A guarded action wants a code that is not old. */
+function NewCode({ answer }: { answer: (ok: boolean) => void }) {
+  const [code, setCode] = useState("");
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Enter your code"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    >
+      <form
+        className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 dark:bg-gray-800"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setWhy("");
+          const ok = await checkCode(code).catch(() => false);
+          setBusy(false);
+          if (ok) answer(true);
+          else setWhy("The code is not right. Try the newest one.");
+        }}
+      >
+        <h2 className="text-lg font-semibold">Enter your code</h2>
+        <p className="text-sm text-gray-700 dark:text-gray-200">
+          This is guarded. Enter the 6 numbers your app shows now.
+        </p>
+        <input
+          autoFocus
+          required
+          aria-label="Code from the app"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          className={inputClass}
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+        />
+        {why && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+            {why}
+          </p>
+        )}
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            Go on
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => answer(false)}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

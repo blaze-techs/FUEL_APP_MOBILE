@@ -18,6 +18,7 @@ import {
   when,
 } from "./api";
 import type { PaymentRow } from "./Money";
+import Records from "./Records";
 import { Again, BOX, HEAD, Loaded, Page, PayTag, Tag, TEXT } from "./parts";
 
 interface Row {
@@ -399,6 +400,7 @@ function One({ id, back }: { id: string; back: () => void }) {
                 ))}
               </dl>
             </section>
+            <Records station={id} key={id} />
             <section className={`${BOX} space-y-2`}>
               <h3 className={HEAD}>Payments for the plan</h3>
               {!s.payments.length && <Empty>None yet.</Empty>}

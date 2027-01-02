@@ -15,6 +15,13 @@ import {
   type PlatformSettings,
 } from "../../../react-app/lib/plans.js";
 import { mpesaStkPush, mpesaStkQuery } from "./integrations-core.js";
+import {
+  askCompany,
+  darajaOf,
+  openCheckout,
+  payKeys,
+  type Keys,
+} from "./pay-ways.js";
 import { normalizeKenyanPhone } from "./mpesa.js";
 import {
   db,
@@ -47,36 +54,18 @@ export type PaymentStatus =
 
 const subId = (stationId: string) => `sub:${stationId}`;
 
-export const cardKey = () => process.env.PAYSTACK_SECRET_KEY || "";
-/** The app's own M-PESA account, which gets the money for the plans. */
-export function platformDaraja() {
-  const c = {
-    consumerKey: process.env.MPESA_CONSUMER_KEY || "",
-    consumerSecret: process.env.MPESA_CONSUMER_SECRET || "",
-    passkey: process.env.MPESA_PASSKEY || "",
-    shortcode: process.env.MPESA_SHORTCODE || "",
-    type: (process.env.MPESA_ACCOUNT_TYPE === "buy_goods"
-      ? "buy_goods"
-      : "paybill") as "buy_goods" | "paybill",
-    environment: ((process.env.MPESA_ENVIRONMENT || "production") === "sandbox"
-      ? "sandbox"
-      : "production") as "sandbox" | "production",
-  };
-  return c.consumerKey &&
-    c.consumerSecret &&
-    c.passkey &&
-    c.shortcode &&
-    c.environment === "production"
-    ? c
-    : null;
-}
-
-/** The ways that work now: switched on, and set up on the server. */
-export function openWays(s: PlatformSettings): Record<PayWay, boolean> {
+/** The ways that work now: switched on, and with keys that open. */
+export function openWays(
+  s: PlatformSettings,
+  keys: Keys,
+): Record<PayWay, boolean> {
   const m = s.ways.manual;
   return {
-    card: s.ways.card.on && !!cardKey(),
-    mpesa: s.ways.mpesa.on && !!platformDaraja(),
+    card: s.ways.card.on && !!keys.card,
+    flutterwave: s.ways.flutterwave.on && !!keys.flutterwave,
+    stripe: s.ways.stripe.on && !!keys.stripe,
+    paypal: s.ways.paypal.on && !!keys.paypal,
+    mpesa: s.ways.mpesa.on && !!keys.mpesa,
     manual: m.on && !!(m.till || m.paybill || m.bank),
   };
 }
@@ -241,6 +230,7 @@ export async function settle(
   ownerId: string,
 ): Promise<{ status: PaymentStatus; why?: string }> {
   if (row.status !== "pending") return { status: row.status as PaymentStatus };
+  const { keys } = await payKeys();
   const mark = (status: PaymentStatus, why: string) =>
     putRecord({
       id: row.id,
@@ -250,7 +240,7 @@ export async function settle(
       data: { ...row.data, note: why },
     });
   if (row.data.gateway === "mpesa") {
-    const creds = platformDaraja();
+    const creds = darajaOf(keys.mpesa);
     if (!creds || !row.data.checkout) return { status: "pending" };
     const r = await mpesaStkQuery({
       creds,
@@ -267,44 +257,59 @@ export async function settle(
     }
     return { status: "pending" };
   }
-  const secret = cardKey();
-  if (!secret)
-    return { status: "pending", why: "Card payments are not set up yet." };
-  const res = await fetch(
-    `https://api.paystack.co/transaction/verify/${encodeURIComponent(row.id)}`,
-    { headers: { Authorization: `Bearer ${secret}` } },
-  );
-  const answer: any = await res.json().catch(() => ({}));
-  const t = answer?.data;
-  if (!res.ok || !answer?.status || !t)
-    return { status: "pending", why: answer?.message };
-  if (["failed", "abandoned", "reversed"].includes(String(t.status))) {
-    // Left open on the page of Paystack: it can still be paid for a while.
-    if (
-      t.status === "abandoned" &&
-      Date.now() - Date.parse(row.data.date) < 864e5
-    )
-      return { status: "pending", why: "It was not paid yet." };
-    await mark("failed", String(t.gateway_response || t.status));
-    return { status: "failed", why: String(t.gateway_response || t.status) };
-  }
-  if (t.status !== "success") return { status: "pending" };
-  const meta = t.metadata || {};
+  const way = row.data.gateway;
+  if (way === "manual" || way === "founder") return { status: "pending" };
+  const k = keys[way];
+  if (!k)
+    return { status: "pending", why: "This way of paying is not set up now." };
+  const v = await askCompany(way, k, {
+    reference: row.id,
+    checkout: row.data.checkout,
+    stationId: String(row.station_id),
+    old: Date.now() - Date.parse(row.data.date) > 864e5,
+  });
+  if (v.is === "open") return { status: "pending", why: v.why };
   const right =
-    String(t.reference) === row.id &&
-    String(meta.product) === "FuelPro" &&
-    String(meta.stationId) === String(row.station_id) &&
-    String(t.currency || "").toUpperCase() === row.data.currency &&
-    Math.abs(Number(t.amount) / 100 - row.data.amount) < 0.01;
+    v.is === "paid" &&
+    v.reference === row.id &&
+    v.currency.toUpperCase() === row.data.currency &&
+    Math.abs(v.amount - row.data.amount) < 0.01;
   if (!right) {
-    await mark("failed", "The payment does not match what was asked.");
-    return {
-      status: "failed",
-      why: "The payment does not match what was asked. Write to us.",
-    };
+    const why =
+      v.is === "failed" ? v.why : "The payment does not match what was asked.";
+    await mark("failed", why);
+    return { status: "failed", why };
   }
-  await applyPayment(row, s, ownerId);
+  await applyPayment(
+    v.receipt ? { ...row, data: { ...row.data, code: v.receipt } } : row,
+    s,
+    ownerId,
+  );
   return { status: "success" };
+}
+
+/** Looks at every payment that was started and not finished, of all stations. */
+export async function settleOpen(s: PlatformSettings) {
+  const rows = (await listRecords<PlanPayment>("payment", { limit: 2000 }))
+    .filter(
+      (p) =>
+        p.status === "pending" &&
+        Date.now() - Date.parse(p.data.date) < 14 * 864e5,
+    )
+    .slice(0, 40);
+  const out = { looked: rows.length, paid: 0, failed: 0 };
+  for (const p of rows) {
+    const { data } = await db()
+      .from("stations")
+      .select("owner_id")
+      .eq("id", String(p.station_id))
+      .maybeSingle();
+    if (!data?.owner_id) continue;
+    const r = await settle(p, s, String(data.owner_id)).catch(() => null);
+    if (r?.status === "success") out.paid += 1;
+    if (r?.status === "failed") out.failed += 1;
+  }
+  return out;
 }
 
 export async function start(
@@ -328,7 +333,9 @@ export async function start(
   amount: number;
   currency: Money;
 }> {
-  if (!openWays(s)[way]) throw fail("This way of paying is not open.", 503);
+  const { keys } = await payKeys();
+  if (!openWays(s, keys)[way])
+    throw fail("This way of paying is not open.", 503);
   const q = await quote(s, way, input.planId, input.period, input.coupon);
   const reference = `FUELPRO-${input.stationId}-${crypto.randomUUID()}`;
   const data: PlanPayment = {
@@ -385,7 +392,7 @@ export async function start(
     }
     await save("pending", { phone });
     const r = await mpesaStkPush({
-      creds: platformDaraja()!,
+      creds: darajaOf(keys.mpesa)!,
       phoneNumber: phone,
       amount: q.amount,
       accountReference: "FuelPro",
@@ -402,35 +409,29 @@ export async function start(
   }
 
   if (!input.email)
-    throw fail("A verified account email is required for card billing", 400);
+    throw fail(
+      "A verified account email is required for this way of paying",
+      400,
+    );
   await save("pending");
-  const res = await fetch("https://api.paystack.co/transaction/initialize", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cardKey()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      email: input.email,
-      amount: Math.round(q.amount * 100),
-      currency: q.currency,
+  try {
+    const page = await openCheckout(way, keys[way]!, {
       reference,
-      callback_url: input.callback,
-      metadata: {
-        product: "FuelPro",
-        stationId: input.stationId,
+      amount: q.amount,
+      currency: q.currency,
+      email: input.email,
+      back: input.callback,
+      stationId: input.stationId,
+      meta: {
         userId: input.userId,
         planId: input.planId,
         billingPeriod: input.period,
-        expectedAmount: q.amount,
       },
-    }),
-  });
-  const answer: any = await res.json().catch(() => ({}));
-  const url = answer?.data?.authorization_url;
-  if (!res.ok || !answer?.status || !url) {
-    await save("failed", { note: String(answer?.message || res.status) });
-    throw fail(answer?.message || "Paystack did not accept the request.", 502);
+    });
+    if (page.checkout) await save("pending", { checkout: page.checkout });
+    return { ...out, status: "pending", url: page.url };
+  } catch (e) {
+    await save("failed", { note: (e as Error).message.slice(0, 200) });
+    throw e;
   }
-  return { ...out, status: "pending", url };
 }

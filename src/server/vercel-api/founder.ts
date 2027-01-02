@@ -15,10 +15,22 @@ import {
   applyPayment,
   openWays,
   planOf,
-  platformDaraja,
   settle,
+  settleOpen,
   type PlanPayment,
 } from "./_lib/billing.js";
+import { mpesaStkPush, mpesaStkQuery } from "./_lib/integrations-core.js";
+import { normalizeKenyanPhone } from "./_lib/mpesa.js";
+import {
+  cleanKeys,
+  darajaOf,
+  isProvider,
+  payKeys,
+  PROVIDERS,
+  tryKeys,
+  type Provider,
+} from "./_lib/pay-ways.js";
+import { dropSecret, saveSecret } from "./_lib/vault.js";
 import { currentEpraTable } from "./_lib/epra-live.js";
 import { refreshTopLocations } from "./_lib/fuel-engine.js";
 import {
@@ -40,20 +52,101 @@ interface Me {
   id: string;
   email: string;
   role: "founder" | "admin";
+  /** The person has a second step. */
+  second: boolean;
+  /** When its code was last entered in this session, in milliseconds. */
+  codeAt: number;
+  session: string;
 }
 type Body = Record<string, any>;
 
-function levelOf(token: string): string {
+/** What the sign-in service wrote in a token it has just confirmed. */
+function claimsOf(token: string): Record<string, any> {
   try {
-    return String(
-      JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).aal,
-    );
+    return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
   } catch {
-    return "";
+    return {};
   }
 }
 
+const SITES = new Set([
+  "https://fuel-app-mobile.pages.dev",
+  "https://fuel-app-mobile.vercel.app",
+]);
+const QUIET = 15 * 60_000;
+const where = (request: Request) => ({
+  ip: (
+    request.headers.get("x-real-ip") ||
+    request.headers.get("x-forwarded-for") ||
+    ""
+  )
+    .split(",")[0]
+    .trim()
+    .slice(0, 60),
+  device: (request.headers.get("user-agent") || "").slice(0, 200),
+});
+
+/** Somebody who is signed in but no founder. Remembered, and slowed down. */
+async function turnAway(
+  user: { id: string; email?: string },
+  request: Request,
+): Promise<never> {
+  const id = `denied:${user.id}`;
+  const now = Date.now();
+  const old = (await getRecord<any>(id))?.data;
+  const again = old && now - Date.parse(old.last) < QUIET;
+  if (again && old.recent >= 10)
+    throw fail("Too many tries. Wait a quarter of an hour.", 429);
+  await putRecord({
+    id,
+    kind: "denied",
+    data: {
+      email: user.email || "",
+      total: (old?.total || 0) + 1,
+      recent: again ? old.recent + 1 : 1,
+      first: old?.first || new Date(now).toISOString(),
+      last: new Date(now).toISOString(),
+      ...where(request),
+    },
+  });
+  throw fail("This account does not have Founder access.", 403);
+}
+
+/** One device that has the console open. It can be thrown out. */
+async function visit(me: Me, request: Request) {
+  const id = `visit:${me.session}`;
+  const old = (await getRecord<any>(id))?.data;
+  if (old?.ended)
+    throw fail("This sign-in was ended by a founder. Sign in again.", 401);
+  const now = new Date();
+  if (old && now.getTime() - Date.parse(old.last) < 5 * 60_000) return;
+  const at = where(request);
+  await putRecord({
+    id,
+    kind: "visit",
+    data: {
+      user: me.id,
+      email: me.email,
+      first: old?.first || now.toISOString(),
+      last: now.toISOString(),
+      ...at,
+    },
+  });
+  if (!old)
+    await audit(
+      me,
+      "Console opened",
+      "sign-in",
+      me.session,
+      [at.device, at.ip].filter(Boolean).join(", "),
+      "warning",
+    );
+}
+
 async function founderOf(request: Request): Promise<Me> {
+  const from = request.headers.get("origin");
+  if (from && !SITES.has(from) && !/^http:\/\/localhost(:\d+)?$/.test(from))
+    throw fail("This site may not use the console.", 403);
   const token = (request.headers.get("authorization") || "").replace(
     /^Bearer\s+/i,
     "",
@@ -68,14 +161,59 @@ async function founderOf(request: Request): Promise<Me> {
     .eq("id", user.id)
     .maybeSingle();
   if (row?.role !== "founder" && row?.role !== "admin")
-    throw fail("This account does not have Founder access.", 403);
-  // getUser asked the sign-in service, so the token is genuine and its level too.
+    return await turnAway(user, request);
+  // getUser asked the sign-in service, so the token is genuine, with all in it.
+  const claims = claimsOf(token);
   const second = (user.factors || []).some((f) => f.status === "verified");
-  if (second && levelOf(token) !== "aal2")
+  if (second && claims.aal !== "aal2")
     throw Object.assign(fail("Enter the code of your second step.", 403), {
       needCode: true,
     });
-  return { id: user.id, email: user.email || "", role: row.role };
+  const codes = (Array.isArray(claims.amr) ? claims.amr : [])
+    .filter((m: any) => m?.method === "totp")
+    .map((m: any) => Number(m.timestamp) * 1000 || 0);
+  const me: Me = {
+    id: user.id,
+    email: user.email || "",
+    role: row.role,
+    second,
+    codeAt: Math.max(0, ...codes),
+    session: String(claims.session_id || user.id),
+  };
+  await visit(me, request);
+  return me;
+}
+
+/** What a stolen password, or an open laptop, must never be enough for. */
+const GUARDED = new Set([
+  "keys-save",
+  "keys-remove",
+  "mpesa-try",
+  "founder-set",
+  "name-set",
+  "user-block",
+  "user-reset",
+  "station-export",
+  "record-view",
+  "visit-end",
+]);
+const CODE_LASTS = 30 * 60_000;
+function guard(me: Me, action: string, b: Body) {
+  const money = action === "settings-save" && b.part === "ways";
+  if (!GUARDED.has(action) && !money) return;
+  if (!me.second)
+    throw Object.assign(
+      fail(
+        "Turn on your second step first, under Founders and sign-in. Without it a stolen password would be enough for this.",
+        403,
+      ),
+      { needSecond: true },
+    );
+  if (Date.now() - me.codeAt > CODE_LASTS)
+    throw Object.assign(
+      fail("Enter a new code of your second step for this.", 403),
+      { needFresh: true },
+    );
 }
 
 async function audit(
@@ -167,17 +305,6 @@ const payment = (p: PlatformRow<PlanPayment>, names: Map<string, string>) => ({
 });
 const ENV: Array<[string, string, string[]]> = [
   ["database", "Database and sign-in", ["SUPABASE_SERVICE_ROLE_KEY"]],
-  ["card", "Card payments (Paystack)", ["PAYSTACK_SECRET_KEY"]],
-  [
-    "mpesa",
-    "M-PESA for the plans (Daraja)",
-    [
-      "MPESA_CONSUMER_KEY",
-      "MPESA_CONSUMER_SECRET",
-      "MPESA_PASSKEY",
-      "MPESA_SHORTCODE",
-    ],
-  ],
   ["photo", "Photo reader (Gemini), on Vercel", ["GEMINI_API_KEY"]],
   ["jobs", "Jobs that run by themselves", ["CRON_SECRET"]],
   ["etims", "KRA eTIMS", ["ETIMS_BASE_URL", "ETIMS_AUTH_TOKEN"]],
@@ -654,7 +781,13 @@ const ACTIONS: Record<string, (me: Me, b: Body) => Promise<unknown>> = {
 
   settings: async () => {
     const s = await settings();
-    return { settings: s, open: openWays(s), daraja: !!platformDaraja() };
+    const { keys, info } = await payKeys();
+    return {
+      settings: s,
+      open: openWays(s, keys),
+      keys: info,
+      providers: PROVIDERS,
+    };
   },
 
   "settings-save": async (me, b) => {
@@ -671,7 +804,181 @@ const ACTIONS: Record<string, (me: Me, b: Body) => Promise<unknown>> = {
       String(b.what || "").slice(0, 200),
       part === "maintenance" || part === "hidden" ? "warning" : "info",
     );
-    return { settings: next, open: openWays(next) };
+    return { settings: next, open: openWays(next, (await payKeys()).keys) };
+  },
+
+  /** Keys of a payment company. They are tried before they are kept. */
+  "keys-save": async (me, b) => {
+    if (me.role !== "founder")
+      throw fail("Only a founder connects payment methods.", 403);
+    if (!isProvider(b.provider)) throw fail("Unknown payment method", 400);
+    const p: Provider = b.provider;
+    const values = cleanKeys(p, b.values || {});
+    const said = await tryKeys(p, values);
+    await saveSecret(p, values, me);
+    // Connected is meant to be used: offered at once.
+    const now = await settings();
+    await putRecord(
+      {
+        id: "settings",
+        kind: "settings",
+        data: cleanPlatform({
+          ...now,
+          ways: { ...now.ways, [p]: { ...now.ways[p], on: true } },
+        }),
+      },
+      me.id,
+    );
+    await audit(
+      me,
+      `Connected: ${PROVIDERS[p].name}`,
+      "payment method",
+      p,
+      "Keys saved and accepted",
+      "danger",
+    );
+    return { said };
+  },
+
+  "keys-remove": async (me, b) => {
+    if (me.role !== "founder")
+      throw fail("Only a founder removes payment methods.", 403);
+    if (!isProvider(b.provider)) throw fail("Unknown payment method", 400);
+    if (!(await dropSecret(b.provider)))
+      throw fail(
+        "These keys are not kept here. They are in the settings of Vercel.",
+        400,
+      );
+    await audit(
+      me,
+      `Disconnected: ${PROVIDERS[b.provider].name}`,
+      "payment method",
+      b.provider,
+      "",
+      "danger",
+    );
+    return {};
+  },
+
+  "keys-check": async (_me, b) => {
+    if (!isProvider(b.provider)) throw fail("Unknown payment method", 400);
+    const k = (await payKeys()).keys[b.provider];
+    if (!k) throw fail("No keys are saved for this.", 400);
+    return { said: await tryKeys(b.provider, k) };
+  },
+
+  /** KSh 1 from the founder's own phone: the only full test of M-PESA. */
+  "mpesa-try": async (me, b) => {
+    const creds = darajaOf((await payKeys()).keys.mpesa);
+    if (!creds) throw fail("Connect M-PESA first.", 400);
+    let phone = "";
+    try {
+      phone = normalizeKenyanPhone(String(b.phone || ""));
+    } catch {
+      throw fail("Enter a Kenyan phone number.", 400);
+    }
+    const r = await mpesaStkPush({
+      creds,
+      phoneNumber: phone,
+      amount: 1,
+      accountReference: "FuelPro",
+      transactionDesc: "Test",
+      callbackUrl: process.env.MPESA_CALLBACK_URL || undefined,
+    });
+    if (!r.success) throw fail(String(r.error || "M-PESA refused."), 502);
+    await audit(me, "M-PESA tested with KSh 1", "payment method", "mpesa", "");
+    return { checkout: String(r.checkout_request_id) };
+  },
+  "mpesa-try-check": async (_me, b) => {
+    const creds = darajaOf((await payKeys()).keys.mpesa);
+    if (!creds) throw fail("Connect M-PESA first.", 400);
+    const r = await mpesaStkQuery({
+      creds,
+      checkoutRequestId: String(b.checkout || ""),
+    });
+    return { outcome: r.outcome, why: String(r.result_desc || "") };
+  },
+
+  /** Who has the console open, and who tried to. */
+  visits: async (me) => {
+    const [open, denied] = await Promise.all([
+      listRecords<any>("visit", { limit: 100 }),
+      listRecords<any>("denied", { limit: 50 }),
+    ]);
+    const line = (r: PlatformRow<any>) => ({ id: r.id, ...r.data });
+    return {
+      visits: open
+        .map((r) => ({ ...line(r), mine: r.id === `visit:${me.session}` }))
+        .sort((a: any, b: any) => (b.last > a.last ? 1 : -1)),
+      denied: denied
+        .map(line)
+        .sort((a: any, b: any) => (b.last > a.last ? 1 : -1)),
+    };
+  },
+  "visit-end": async (me, b) => {
+    const row = await getRecord<any>(String(b.id || ""));
+    if (!row || row.kind !== "visit") throw fail("Not found", 404);
+    if (row.id === `visit:${me.session}`)
+      throw fail("This is the device in your hand. Sign out instead.", 400);
+    if (me.role !== "founder" && row.data.user !== me.id)
+      throw fail("Only a founder ends the sign-in of others.", 403);
+    await putRecord(
+      { id: row.id, kind: "visit", data: { ...row.data, ended: true } },
+      me.id,
+    );
+    await audit(
+      me,
+      "Sign-in ended",
+      "sign-in",
+      row.id,
+      row.data.email,
+      "danger",
+    );
+    return {};
+  },
+
+  /** What is saved for a station: names and sizes, not what is in it. */
+  records: async (_me, b) => {
+    const { data, error } = await db()
+      .from("app_kv")
+      .select("id,updated_at,data")
+      .eq("station_id", String(b.id || ""))
+      .order("updated_at", { ascending: false })
+      .limit(300);
+    if (error) throw fail(error.message, 500);
+    return {
+      rows: (data || []).map((r: any) => ({
+        id: r.id,
+        name: String(r.id).split("__")[0],
+        at: r.updated_at,
+        bytes: JSON.stringify(r.data ?? null).length,
+      })),
+    };
+  },
+  "record-view": async (me, b) => {
+    if (me.role !== "founder")
+      throw fail("Only a founder looks into the records of a station.", 403);
+    const { data, error } = await db()
+      .from("app_kv")
+      .select("id,station_id,data,updated_at")
+      .eq("id", String(b.id || ""))
+      .maybeSingle();
+    if (error) throw fail(error.message, 500);
+    if (!data?.station_id) throw fail("Not found", 404);
+    const text = JSON.stringify(
+      withoutSecrets(decodeStored(data.data)),
+      null,
+      2,
+    );
+    await audit(
+      me,
+      "Record looked at",
+      "station",
+      data.station_id,
+      String(data.id).split("__")[0],
+      "warning",
+    );
+    return { text: text.slice(0, 200_000), cut: text.length > 200_000 };
   },
 
   health: async () => {
@@ -770,6 +1077,13 @@ const ACTIONS: Record<string, (me: Me, b: Body) => Promise<unknown>> = {
   },
 
   "job-run": async (me, b) => {
+    if (b.name === "payments") {
+      const r = await settleOpen(await settings());
+      const detail = `${r.looked} looked at, ${r.paid} paid`;
+      await logJob("payments", true, detail, me.email);
+      await audit(me, "Open payments looked up", "payment", null, detail);
+      return { detail };
+    }
     if (b.name === "prices") {
       const t = await timed(() => refreshTopLocations(50));
       const detail = t.ok ? `${t.value} places` : t.why;
@@ -924,6 +1238,7 @@ export async function POST(request: Request): Promise<Response> {
     const me = await founderOf(request);
     const body = ((await request.json().catch(() => ({}))) || {}) as Body;
     const action = String(body.action || "");
+    guard(me, action, body);
     if (action === "station-export") return await exportStation(me, body);
     const run = Object.prototype.hasOwnProperty.call(ACTIONS, action)
       ? ACTIONS[action]
@@ -931,11 +1246,10 @@ export async function POST(request: Request): Promise<Response> {
     if (!run) throw fail("Unknown action", 400);
     return json({ success: true, ...((await run(me, body)) as object) });
   } catch (e) {
-    if ((e as { needCode?: boolean }).needCode)
-      return json(
-        { success: false, needCode: true, error: (e as Error).message },
-        403,
-      );
+    const x = e as Error & Partial<Record<string, boolean>>;
+    for (const need of ["needCode", "needSecond", "needFresh"])
+      if (x[need])
+        return json({ success: false, [need]: true, error: x.message }, 403);
     return errorResponse(e);
   }
 }

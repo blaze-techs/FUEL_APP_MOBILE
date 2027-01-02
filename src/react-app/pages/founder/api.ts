@@ -12,7 +12,24 @@ export class FounderError extends Error {
   }
 }
 
-async function send(action: string, body: object) {
+/** Asks for a new code of the second step; true when it was right. */
+let askCode: () => Promise<boolean> = async () => false;
+export const onCodeNeeded = (f: () => Promise<boolean>) => {
+  askCode = f;
+};
+
+/** Sends it, and once more after a new code when the server wants one. */
+async function send(action: string, body: object): Promise<Response> {
+  const res = await post(action, body);
+  if (res.status !== 403) return res;
+  const d = (await res
+    .clone()
+    .json()
+    .catch(() => ({}))) as { needFresh?: boolean };
+  return d.needFresh && (await askCode()) ? post(action, body) : res;
+}
+
+async function post(action: string, body: object) {
   const { data } = await getSupabaseClient().auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new FounderError("Sign in first.", 401);
@@ -97,12 +114,12 @@ export function useDo(after?: () => unknown) {
   const run = async (
     name: string,
     work: () => Promise<unknown>,
-    said: string,
+    said = "",
   ): Promise<boolean> => {
     setDoing(name);
     try {
       await work();
-      toastSuccess(said);
+      if (said) toastSuccess(said);
       await after?.();
       return true;
     } catch (e) {

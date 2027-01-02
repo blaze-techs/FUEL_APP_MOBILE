@@ -11,8 +11,14 @@ import { toastError, toastSuccess } from "@/react-app/lib/toast";
 const NAMES: Record<PayWay, string> = {
   mpesa: "M-PESA on my phone",
   manual: "Pay to your number",
-  card: "Card",
+  card: "Card (Paystack)",
+  flutterwave: "Card or bank (Flutterwave)",
+  stripe: "Card (Stripe)",
+  paypal: "PayPal",
 };
+
+const PAY_PAGES =
+  /^https:\/\/([\w-]+\.)*(paystack\.(com|co)|flutterwave\.com|stripe\.com|paypal\.com)\//;
 
 /** Paying for one plan, in one of the ways that are open. */
 export default function PlanPayment({
@@ -102,7 +108,12 @@ export default function PlanPayment({
         code,
         returnTo: location.origin,
       });
-      if (r.url) return location.assign(r.url);
+      if (r.url) {
+        // Only to the page of a payment company.
+        if (!PAY_PAGES.test(r.url))
+          throw new Error("The payment page has a wrong address.");
+        return location.assign(r.url);
+      }
       if (r.status === "waiting") {
         toastSuccess("Sent. Your plan starts when we have found the payment.");
         await reload();
@@ -113,7 +124,8 @@ export default function PlanPayment({
         await new Promise((next) => setTimeout(next, 5000));
         const s = await check(r.reference, true);
         if (s === "success") return close();
-        if (s === "failed") return setSaid("");
+        if (s === "failed")
+          return setSaid("It was not paid. You can try again.");
       }
       setSaid(
         'No answer from M-PESA yet. If you paid, press "I have paid" under Payments.',
